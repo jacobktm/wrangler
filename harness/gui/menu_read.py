@@ -35,6 +35,12 @@ ENTRY_GAP_PX = 12
 #: row bands exclude it.
 MARK_RIGHT_FRACTION = 0.16
 
+#: A menu entry has to be tall enough to be one.  Measured on the 26.04 applet: the three profile entries ink at 31,
+#: 32 and 32 px (a label plus its description), while the slider row below them - icon, track and the value text,
+#: whose "10%" reaches into the mark column - is 12 px.  Without this floor that value row is read as a fourth entry,
+#: its digits as mark ink inside it, and `10%` becomes the selected profile.  A pin caught exactly that.
+MIN_ENTRY_HEIGHT_PX = 20
+
 
 def _gray(frame: Any) -> np.ndarray:
     """Single-channel view of a frame, which may be HxW or HxWx3."""
@@ -76,24 +82,30 @@ def ink_bands(frame: Any, x0: int, x1: int, y0: int, y1: int, *,
     return _band_run(strip.any(axis=1), y0, min_pixels)
 
 
-def group_rows(bands: Sequence[tuple[int, int]], *, gap: int = ENTRY_GAP_PX) -> list[tuple[int, int]]:
+def group_rows(bands: Sequence[tuple[int, int]], *, gap: int = ENTRY_GAP_PX,
+               min_height: int = MIN_ENTRY_HEIGHT_PX) -> list[list[int]]:
     """Merge ink bands into menu entries: a label and its description are one entry.
 
     Measured on 26.04: bands `141-153, 160-171, 194-204, 214-225, 248-261, 268-279` are three entries, because the
     within-entry gap is 7-9 px and the between-entry gap is 23 px.
+
+    Bands shorter than `min_height` after merging are not entries.  That floor is what keeps the slider row's `10%`
+    (12 px) from becoming a fourth entry, which is how a first version of this read reported the *value text* as the
+    selected profile.
     """
-    rows: list[tuple[int, int]] = []
+    rows: list[list[int]] = []
     for start, end in bands:
         if rows and start - rows[-1][1] <= gap:
-            rows[-1] = (rows[-1][0], max(rows[-1][1], end))
+            rows[-1][1] = max(rows[-1][1], end)
         else:
-            rows.append((start, end))
-    return rows
+            rows.append([start, end])
+    return [row for row in rows if row[1] - row[0] + 1 >= min_height]
 
 
 def read_marked_row(frame: Any, menu_box: Sequence[int], *,
                     threshold: int = INK_THRESHOLD,
                     mark_right_fraction: float = MARK_RIGHT_FRACTION,
+                    min_entry_height: int = MIN_ENTRY_HEIGHT_PX,
                     expected_rows: int | None = None) -> dict[str, Any]:
     """Find which menu entry carries the mark, from a frame and the menu's box.
 
@@ -110,7 +122,7 @@ def read_marked_row(frame: Any, menu_box: Sequence[int], *,
     label_x0, label_x1 = x, x + max(1, int(w * (1.0 - mark_right_fraction)))
     mark_x0, mark_x1 = label_x1, x + w
     bands = ink_bands(gray, label_x0, label_x1, y, y + h, threshold=threshold)
-    rows = group_rows(bands)
+    rows = group_rows(bands, min_height=min_entry_height)
     marks = ink_bands(gray, mark_x0, mark_x1, y, y + h, threshold=threshold)
 
     marked: int | None = None

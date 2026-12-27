@@ -93,12 +93,20 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
         import re
 
         real = "/home/system76/gui-testing/.venv/bin/python /home/system76/gui-testing/.venv/bin/pytest system76-power"
+        found = 0
         for script in (WATCHER, DRIVER):
-            for quoted in re.findall(r"pgrep -fc '([^']+)'", script.read_text()):
-                checker = f"bash -c pgrep -fc '{quoted}' 2>/dev/null || echo 0"
-                assert re.search(quoted, real), f"{quoted!r} stopped matching a pytest process"
-                assert not re.search(quoted, checker), (
-                    f"{quoted!r} matches the command line that runs the check: {checker!r}")
+            for line in script.read_text().splitlines():
+                # The scripts *describe* the old pattern in comments, and a comment's pattern would fail the
+                # assertion it is meant to satisfy.  Only the patterns actually invoked count.
+                if line.lstrip().startswith("#") or "pgrep -fc" not in line:
+                    continue
+                for quoted in re.findall(r"pgrep -fc '([^']+)'", line):
+                    found += 1
+                    checker = f"bash -c pgrep -fc '{quoted}' 2>/dev/null || echo 0"
+                    assert re.search(quoted, real), f"{quoted!r} stopped matching a pytest process"
+                    assert not re.search(quoted, checker), (
+                        f"{quoted!r} matches the command line that runs the check: {checker!r}")
+        assert found >= 2, f"neither script invokes a bracketed process check any more ({found} found)"
 
     def test_a_boot_in_progress_is_not_read_as_a_run_that_died(self):
         """A reboot suite has no pytest process between boots, by design: 13 boots on the 26.04 graphics run."""
@@ -110,7 +118,7 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
         assert "gui-testing-resume.service" in text, (
             "the unit that continues a run after a boot is the strongest sign the run is still alive, and on "
             "2026-12-27 `activating` was the only such sign on either box")
-        death = text.split("the run's process is gone")[0].rsplit("if ", 1)[-1]
+        death = text.split("it did not finish")[0].rsplit("if ", 1)[-1]
         assert "stopped_for_good" in death, (
             f"the break must go through the one place that knows what a real answer looks like: {death.strip()[:200]}")
 

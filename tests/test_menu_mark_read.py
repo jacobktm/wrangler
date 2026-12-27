@@ -29,8 +29,12 @@ MARK_BAND = (258, 265)
 MARK_X = (2505, 2545)
 
 
-def _frame(entries=ENTRY_ROWS, marks=((MARK_BAND, 0),), size=(1440, 2560)) -> np.ndarray:
+def _frame(entries=ENTRY_ROWS, marks=((MARK_BAND, 2),), size=(1440, 2560)) -> np.ndarray:
     """A dark panel with entry ink and mark ink, matching the measured geometry.
+
+    The slider row the real menu carries below the profiles is drawn too - track at x 2240-2420, value digits at x
+    2470-2530, both at y 319-330 - because that row's digits reach into the mark column, and a first version of the
+    read counted the row as a fourth entry and the digits as its mark.
 
     `marks` entries are `(band, which entry)`; the band is drawn inside that entry, as the real menu draws its
     check mark beside the selected row.
@@ -38,6 +42,8 @@ def _frame(entries=ENTRY_ROWS, marks=((MARK_BAND, 0),), size=(1440, 2560)) -> np
     frame = np.full((size[0], size[1], 3), 28, dtype=np.uint8)
     for start, end in entries:
         frame[start:end + 1, 2170:2420] = 235
+    frame[319:331, 2240:2420] = 150   # the measured slider track
+    frame[319:331, 2470:2530] = 235   # the measured "10%" value text
     for (start, end), which in marks:
         if which < 0 or which >= len(entries):
             continue
@@ -93,16 +99,18 @@ class TestTheMarkIsMeasuredNotRead:
         assert "expected 3" in (result["note"] or ""), (
             f"three rows were asked for and two were found: {result['note']!r}")
 
-    def test_the_mark_column_excludes_the_value_text_below_the_rows(self):
-        """Measured: '10%'/'0%' sit in the same x range as the mark, below the entries.
+    def test_the_slider_row_is_neither_an_entry_nor_a_mark(self):
+        """Measured: the profile entries ink 31-32 px; the slider row is 12 px and its `10%` reaches the mark column.
 
-        Restricting mark ink to entry bands is what keeps slider readouts from being read as selections.
+        A first version of this read had no height floor, counted that row as a fourth entry, found its digits inside
+        it, and reported the **value text** as the selected profile.  The pin is the failure.
         """
-        frame = _frame()
-        frame[319:331, 2470:2530] = 235  # the measured '10%' row
-        result = read_marked_row(frame, MENU_BOX, expected_rows=3)
+        result = read_marked_row(_frame(), MENU_BOX, expected_rows=3)
 
-        assert result["marked"] == 2, f"the percent text is not a mark: {result['mark_bands']}"
+        assert len(result["rows"]) == 3, f"the 12 px slider row is not a menu entry: {result['rows']}"
+        assert result["marked"] == 2, f"the value digits are not a mark: {result['mark_bands']}"
+        assert (319, 330) in [tuple(band) for band in result["mark_bands"]], (
+            "the digits do ink the mark column - what excludes them is that no entry covers that y range")
 
     def test_ink_bands_report_frame_coordinates_not_slice_offsets(self):
         bands = ink_bands(_frame(), 2160, 2440, 40, 620)
