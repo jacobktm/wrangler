@@ -177,6 +177,12 @@ human-readable version written at the end. `resume/pytest-output.log` is the
 run's full output across every boot. See
 [Testing Guide](testing.md#view-artifacts).
 
+A multi-boot run's later half is only the same run if the boot did not change what it was asked to do, so the generated
+resume script re-exports the run's opt-ins - measured on both boxes on 2026-12-27, `resume/resume.sh` carries
+`RUN_DESTRUCTIVE_TESTS=1` (along with `GUI_TESTING_RESUME_RUN`, `GUI_TESTING_RESUMED` and the helper path).  A resume
+path that lost that flag would finish a 13-boot graphics run with a plausible "passed" covering only the items that
+needed no boot, and nothing in the bundle would say so.
+
 ## New target: the COSMIC Settings regression checklist
 
 <https://github.com/pop-os/cosmic-settings/blob/master/TESTING.md> - 36 checkboxes in 14

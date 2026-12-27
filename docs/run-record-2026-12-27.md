@@ -38,10 +38,73 @@ already recorded once), and its closing summary printed `'D': None, 'E': None` o
 
 * `watch_run.sh` had `no pytest process` as its "did not finish" test, which would have declared every multi-boot
   suite dead in the gap between its boots - the 26.04 graphics run takes 13 of them.  The break now also requires that
-  nothing awaits a boot (`<bundle>/reboot-marker`, `~/.local/share/gui-testing/run-active`), and the pin checks that
-  the break needs both.
+  nothing awaits a boot (`<bundle>/reboot-marker`, `~/.local/share/gui-testing/run-active`, and the state of
+  `gui-testing-resume.service`), and the pin checks that the break needs all three.
 * `RUN_DESTRUCTIVE_TESTS=1` can be set once on the workstation and forwarded by `lab-run.sh`, because the reboot suite
   is the only way to exercise the resume ledger and cross-boot verdict stamping.  The default stays "0".
+
+## Four collector faults of mine, all found while both power suites were in flight
+
+Recording these at the same length as product findings, because each one produced a wrong statement about a run:
+
+1. **`pgrep -fc 'bin/pytest'` counts the check itself.** `pgrep -f` matches whole command lines, and the remote
+   `bash -c` line quoting that pattern is itself a match, so **an idle box answered 2**.  That number was `lab-run.sh`'s
+   evidence that a run had started, and the watcher's evidence that one had died: the driver printed `started / 2` for a
+   launch whose bundle I then could not find, and the "did not finish" branch was unreachable.  Both scripts now ask for
+   `[b]in/pytest`, which matches real pytest command lines and cannot match the shell that asks.  Pinned by pulling the
+   pattern out of each script and matching it against a real pytest line and against the checker's own command line.
+   (The same bug in my own hands: `pkill -f "watch_run.sh …"` matched the shell running it and killed that shell,
+   `rc=143`.)
+2. **An unreachable box was read as a dead run.** 24.04's first poll landed inside a reboot: every probe failed, the
+   values came back empty, and the watcher announced *"the run's process is gone, nothing awaits a boot, and no report
+   exists - it did not finish"* for a run whose resume unit I then measured as `activating`.  A failed probe is not a
+   negative answer.  Each probe now yields a value or the word `unreachable`; `stopped_for_good` requires a numeric
+   count and real words; and a box that does not answer ends the poll, never the watch - being unreachable is the
+   expected middle of a reboot suite.
+3. **A pin of mine was wrong, and said so on the box.**
+   `test_the_suite_is_started_detached_rather_than_held_in_a_foreground_ssh` forbade the word `timeout` on any line
+   naming `pytest.sh`, which also forbids the 200 s cap on the ssh that *starts* a detached run - a handshake bound,
+   not a run cap.  The rule it means to hold is: no timeout around a **foreground** suite, and any cap on a detached
+   launch short enough (≤300 s) that it cannot be mistaken for a run limit.  The 24.04 self-test run went
+   `1 failed, 210 passed` over exactly that, which is the pin doing its job on the wrong sentence.
+4. **I misdiagnosed the detached launch as broken.**  A probe of `nohup setsid` produced a missing marker file and an
+   ssh that died mid-test; I read that as the mechanism failing.  What actually happened is that the run I had started
+   rebooted the box *during* the probe, which clears `/tmp`.  The mechanism was fine: within minutes both boxes had new
+   bundles on the pointer, `power-2604-full.log` and `power-2404-full.log` had content, and both resume units were
+   `activating`.  A test whose control is disturbed by the thing under test measures nothing - here, my own run.
+5. **And I attached a four-day-old log line to today's arming.**  I wrote that the 26.04 arm had failed with
+   `sudo: a terminal is required`.  That message is real - but it is in captured output from **2026-12-24**, before the
+   `GUI_TESTING_SUDO_STDIN` path existed.  Today's `~/logs/arm.log` line 18 says the opposite: `authenticated once for
+   this run, from stdin, as asked`, with no `not armed` anywhere in the file, and the run went on to reboot and resume -
+   which needs the grant that arming installs.  The related trap while checking: `sudo -n true` answers `interactive
+   authentication is required` on these boxes **normally**, because the harness grants a narrow rule for
+   `/usr/local/libexec/gui-testing-privileged` and not blanket NOPASSWD.  The probe that answers the question is
+   `sudo -n /usr/local/libexec/gui-testing-privileged status`, which on 26.04 mid-run returned its JSON state, grant
+   live.
+
+## The resume path, measured rather than read from the code
+
+Both boxes were inspected read-only mid-run (one ssh per host):
+
+```
+10.17.90.120  boot 03:45:59  resume.sh carries RUN_DESTRUCTIVE_TESTS=1: yes   resume log 155 lines
+              … system76-power graphics integrated: rc=0; [persist_state] saved graphics_transition.nvidia_to_integrated
+10.17.91.235  boot 03:46:55  resume.sh carries RUN_DESTRUCTIVE_TESTS=1: yes   resume log 216 lines
+              … [get_graphics_mode] parsed mode='compute'
+              … transition nvidia->integrated: current (source) mode = 'compute'
+```
+
+Three things that were previously only code-level assumptions:
+
+* the opt-in survives the boot - the generated `resume.sh` exports `RUN_DESTRUCTIVE_TESTS=1`, so the post-boot half of
+  a destructive run is not silently deselected.  A resume path that lost that flag would end a 13-boot run with a
+  plausible-looking "passed" over a fraction of the items;
+* the run does come back by itself: `gui-testing-resume.service` was `activating` on both boxes, which for a while was
+  the only sign either run was alive;
+* the hybrid-graphics product finding is reproducing inside this run too: on 26.04, `nvidia -> integrated` starts from
+  `current (source) mode = 'compute'`, the same shape as the three failures recorded in bundle
+  `20261226T000157Z-6a6f54`.
+
 
 Both power suites are being run at the current digest with that opt-in on: `power-2404-full` on 24.04 and
 `power-2604-full` on 26.04, one driver per desktop.
