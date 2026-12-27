@@ -1921,3 +1921,63 @@ and hit garbage - after it had already launched the suite.  The suite completed 
 Two rules follow.  The immediate one is procedural: while a `lab-run.sh` is in flight, its file is read-only to me.
 The durable one is that the script should not depend on that - it should copy itself to a stable path and re-exec, so a
 deploy landing mid-run cannot corrupt it.  Recorded here before that change so the reason travels with it.
+
+## Both COSMIC collections at the current digest, and 24.04 is 33/33 with no skips
+
+**24.04, whole `cosmic-settings` collection** (bundle `20261227T045247Z-055fd3`, digest `6a1348b2d2d600f5`):
+
+```
+Run status: passed
+passed: 33   not_run: 0   total: 33        (0 failed, 0 skipped)
+items with no verdict behind them:  (none)
+```
+
+Both `test_display_rearrange` halves ran and passed (two enabled outputs), the two `Device name` items passed, all
+eight `test_time_format` items passed, and the added balance-after-volume probe passed too - so the last 24.04 skip is
+closed. `not_run: 0` and `deselected: 0`, i.e. nothing was filtered away and nothing was left behind.
+
+**26.04** (bundle `20261227T023558Z-b684db`, digest `367918661e5fcd09`): **31 passed, 2 skipped, 0 failed,
+`not_run: 0`, `Run status: passed`** - the two skips being the display-rearrange halves that a deliberately
+single-output 26.04 box cannot run, stated as such in the bundle.
+
+The attribution fix is what let the 24.04 run be read at all: the same selection an hour earlier reported
+`Run status: unknown` over 2 passed and 1 skipped because fixture evidence carried no test, and this run's report says
+"items with no verdict behind them: (none)".
+
+## The collector capped the run at an hour, and `rc=124` is not a verdict
+
+The whole-collection ssh was `timeout 3600 ssh … 'bash -s'`.  It fired at one hour with `rc=124`, my watcher waited 12
+more minutes for a report that did not exist yet, and printed `VERDICT: UNKNOWN`.  Meanwhile pytest on the box was
+**still running** (`pytest.sh` pid 3980, pytest pid 4483) and finished cleanly afterwards.  So the cap was mine, not
+the suite's: the 24.04 collection takes over an hour, and a foreground ssh that long was against my own rule.
+
+`lab-run.sh` now starts the suite with `nohup setsid` and no timeout around the launch, and hands the waiting to
+`scripts/watch_run.sh`, which can also join a run it did not start.  Its three states are stated apart: pointer moved
+and report exists (verdict), pointer moved and pytest processes still alive (*in flight*, with the count), and pointer
+moved but no processes and no report (*it did not finish*).  The reason a run has no verdict is then printed through
+`scripts/why_unknown.py`, which names attribution as well as verdicts.
+
+Pinned: no `timeout` may appear on the same line as the suite's own launch, the driver re-execs from a stable copy so
+a commit cannot corrupt it mid-run, and the watcher's "still going" branch must check for the process - because a slow
+suite and a silent death must not print the same line.
+
+## The slider plumbing earned its keep on its first run
+
+The same volume row that had skipped (`the volume drag did not land`) passed this run, and the saved report now says
+what the tier structure actually is on this box:
+
+```
+control Output volume  target 91  value 91  reached True
+note: the press cannot be aimed: the span is not both ends of one control - no ratio: this track is the accent
+      fill alone, whose right end is the handle itself, so it would read 1.0 at any value; the unfilled remainder
+      of the groove was not seen
+step 0  dx 22  by model  worked drag  -> 81
+step 1                        -> 91  (target)
+```
+
+Two findings, one of them standing.  The drag tier works here (81 -> 91 in one step), so the earlier
+`84 -> 60 -> 85 -> 59` was the jump-on-press mechanism, not a dead control.  And the **accurate tier - an absolute
+press at the fraction of a measured track - is systematically unavailable on this row on 24.04**, because the pixel
+read sees only the accent fill and never the unfilled remainder, so `track_complete` is false.  That is a locator gap
+with a stated reason, recorded in the bundle instead of being reconstructed by me from a sibling JSON, which is what
+the whole change was for.
