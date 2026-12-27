@@ -34,7 +34,7 @@ echo "### pointer before this run: ${BEFORE:-none}"
 echo "### $HOST: running ${ARGS[*]}"
 timeout 3600 "${SSH[@]}" "$HOST" 'bash -s' <<EOS
 cd ~/gui-testing || exit 1
-./pytest.sh ${ARGS[*]} > ~/logs/$LOG 2>&1
+./pytest.sh $ARGS > ~/logs/$LOG 2>&1
 echo "pytest.sh rc=\$?"
 EOS
 echo "run ssh rc=$? (255 = the run's own cleanup reboot cut it, which is normal)"
