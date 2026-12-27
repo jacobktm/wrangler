@@ -281,13 +281,19 @@ class TestAModelWordAloneCannotCarryAVerdict:
         """
         source = (REPO / "workflows" / "system76_power" / "gui.py").read_text()
         body = source.split("def set_power_profile_gui")[1].split("def set_graphics_mode_gui")[0]
+        # The comment explaining the divisor fault names `get_display_resolution` on purpose; strip comments
+        # before judging which calls the code makes (the same lesson as the guard pin's `python3`).
+        code = "\n".join(line for line in body.splitlines() if not line.strip().startswith("#"))
 
         assert "_open_verified_menu" in body and "read_marked_row" in body, (
             "both the panel and the row must be measured before a click happens")
-        assert "get_profile_coords" not in body, (
+        assert "get_profile_coords" not in code, (
             "a stored fraction may not click the menu: the tray drifts between sessions")
         assert 'outcome["tooling"] = True' in body, (
             "a locator gap must be marked tooling - never product success, never product refusal")
+        assert "opened.shape" in code and "get_display_resolution" not in code, (
+            "frame pixels divide by frame dimensions: get_display_resolution differs from the frame on"
+            " scaled outputs and pushed the click past 1.0 to a clamped screen edge (bundle bb13a5)")
         assert "row_band" in body and "archive(" in body, "the measured click's geometry must be archived"
 
         transition = source.split("def transition_perf_profile")[1].split("def _record_verdict")[0]

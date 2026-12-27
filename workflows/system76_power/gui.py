@@ -414,12 +414,17 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
                 archive()  # the failed search is the read that most needs its frame kept
                 return WorkflowResult(success=False, item_id=item_id, summary=outcome["note"], data=outcome)
 
-            from harness.gui.coords import get_display_resolution
-
-            dw, dh = get_display_resolution()
+            # Divide by the FRAME's own dimensions.  The click space and the frame space are the same
+            # fraction space - measured by `probes/tray_locator.py`: clicks at 0.94/0.96/0.98 opened three
+            # different tray icons at frame x 3610/3709/3783 (each click lands at fraction x frame-width), and
+            # the flavor's stored fractions (0.955, 0.12) land inside the frame-measured menu box.  Dividing
+            # frame pixels by get_display_resolution() instead is wrong wherever that differs from the frame
+            # (26.04: 1.5x scaling; 24.04: scale 2) - it pushed x past 1.0 and the clamp sent the click to the
+            # screen edge (measured in bundle `bb13a5`: five of six setter clicks missed, one happened to land).
+            fh, fw = opened.shape[:2]
             bx, by, bw, _bh = menu_box
             y0, y1 = row["band"]
-            click = (min(max((bx + bw * 0.5) / dw, 0.0), 0.999), min(max((by + (y0 + y1) / 2) / dh, 0.0), 0.999))
+            click = (min(max((bx + bw * 0.5) / fw, 0.0), 0.999), min(max((by + (y0 + y1) / 2) / fh, 0.0), 0.999))
             outcome["click"] = [round(click[0], 4), round(click[1], 4)]
             outcome["row_band"] = list(row["band"])
             print(f"[set_power_profile_gui] {profile}: menu_box={menu_box} band={row['band']} "
