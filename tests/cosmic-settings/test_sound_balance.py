@@ -204,7 +204,12 @@ def test_a_volume_drag_does_not_reset_the_balance(settings, sound_page):
 
         moved = settings.set_slider_value(OUTPUT_ROW, target=target, item_id=f"{ADDED_KEPT}.volume",
                                           band=row["band"], scale=SCALE, max_steps=3)
-        readings["volume"] = {"target": target, "reached": moved.get("reached"), "value": moved.get("value")}
+        readings["volume"] = {"target": target, "reached": moved.get("reached"), "value": moved.get("value"),
+                              # The workflow's own account, carried into this item's readings: which tier ran,
+                              # which was refused and why.  The channel numbers alone said "the drag did not
+                              # land" without saying that the accurate press tier had been refused for an
+                              # incomplete track, which is a different finding about a different component.
+                              "note": moved.get("note"), "steps": len(moved.get("steps") or [])}
         # "did the volume move" is checked on the **loud channel moving toward the target**, not on the mean
         # percent settled_state would otherwise compare: with the balance leaning, the mean legitimately differs
         # from the row's number (a row at 50 over channels 50/44 means 47), and a tolerance wide enough for
@@ -218,7 +223,7 @@ def test_a_volume_drag_does_not_reset_the_balance(settings, sound_page):
         if not after_state["settled"]:
             pytest.skip(f"the volume drag did not land (target {target}, channels {after}) - the row's own "
                         f"verdict belongs to test_sound_volume.py, and with no volume move there is nothing "
-                        f"here that could have reset anything")
+                        f"here that could have reset anything.  The workflow's account: {moved.get('note')}")
         assert after[LEFT] - after[RIGHT] >= MOVED, (
             f"the volume slider reset the balance: it was witnessed leaning left by >= {MOVED} "
             f"({readings['off-centre']}) and after the drag to {target} the channels are {after}.  The "

@@ -1873,12 +1873,36 @@ note: stopped at 59, wanted 94, after 3 step(s) - the row's range and step size 
 
 What that rules out: "the drag does nothing".  Every drag moved the value, and `worked: drag` is the workflow's own
 measurement of displacement.  What it shows instead is **no convergence** - 84, 60, 85, 59 for a target of 94, with a
-74 px drag moving the value *down* while a 22 px drag moved it up.  One observation worth recording without claiming
-it: the loop's final read (`value 59`) equals the ALSA channel meter reported in the skip message
-(`front-left: 59`), so the loop may be reading a **meter** rather than the row's printed value - which would explain a
-number that bounces while audio plays.  That is a hypothesis; the measurement that would settle it is a run that reads
-the row's band and the channel meter side by side, and this probe is an added regression probe, not a checklist item,
-with `test_sound_volume.py` covering the volume row itself on both boxes.
+74 px drag moving the value *down* while a 19 px drag moved it up.
+
+I wrote, from those numbers alone, that the loop might be reading a **meter** rather than the row, because the final
+read (59) equalled the `front-left` channel in the skip message.  **That was wrong**, and the item's own `readings`
+record - which was in the bundle the whole time - disproves it:
+
+```
+start        {'front-left': 84, 'front-right': 84}      row_value  84
+off-centre   {'front-left': 84, 'front-right': 70}      (the balance press worked: right channel -14)
+volume       target 94, reached False, value 59
+after-volume {'front-left': 59, 'front-right': 49}      settled False
+```
+
+The row's read (84) and the server's channels (84/84) **agree** at the start, so the read is not a bouncing meter;
+the equality at 59 was a coincidence of the number the row really had reached.  What the readings do show is that the
+volume went **down** to 59/49 while the aim was **up** to 94 - the control was actuated, in the wrong direction, twice.
+
+And the mechanism is already documented in the code that made those numbers, from a 2026-12-24 measurement I had not
+looked at: **a press on these sliders jumps the value to the press point**, and `slide`'s button-down lands wherever
+the handle pick said - which is why the proportional-only restore ping-ponged `46 -> 4 -> 46 -> 4` that day.  A drag
+here therefore starts with an unintended set.  The accurate tier is the **absolute press** at the fraction of the
+measured track (the balance row proved presses land where aimed: 0.3 -> 0.293, 0.7 -> 0.689, 0.5 -> 0.491), and on
+this row that tier was **refused** - the track was not measured complete - but the report only said "stopped at 59,
+wanted 94", because the drag tier's note overwrote the press refusal.
+
+So the change from this finding is plumbing, not behaviour: the slider report now keeps `press_refused` and the
+`track_read` state alongside the drag note, records the **aim** and the per-method displacement for every drag step
+(method, aim, dx, moved, focus-click dx, frame pixels), and the balance probe carries the workflow's account into its
+own readings and skip reason.  The next run should say which tier ran, which was refused and why, and where each press
+landed - instead of me reconstructing that from a `groove_note` in a sibling JSON, as I did here.
 
 ## I broke my own collector, by editing it while it ran
 

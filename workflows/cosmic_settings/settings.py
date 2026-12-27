@@ -2525,6 +2525,15 @@ class CosmicSettingsWorkflow(Workflow):
                                      else "the span is not both ends of one control - "
                                           + str(track.get("ratio_note") or track.get("track_note")) + ". ")
                                   + str(track.get("note")))
+                # Kept under its own key because the drag tier runs next and rewrites `note`, and the two
+                # questions are different.  24.04 bundle `20261227T024546Z-2edb05` is the case: the only thing
+                # the saved report said was "stopped at 59, wanted 94", and the reason the accurate tier was
+                # never used - the track was not measured complete - had been overwritten.  Reading the sibling
+                # `press-track` detection is the only way to get it back, which is not "in the report".
+                report["press_refused"] = report["note"]
+                report["track_read"] = {"span": span, "complete": bool(track.get("track_complete")),
+                                        "groove_note": track.get("groove_note"),
+                                        "track_note": track.get("track_note")}
         for step in range(max_steps + 1):
             current = self.slider_value(label, item_id=f"{item_id}.aim{step}", band=band_row)
             report["value"] = current.get("value")
@@ -2565,9 +2574,25 @@ class CosmicSettingsWorkflow(Workflow):
             if again.get("found"):
                 band_row = again["band"]
             time.sleep(0.4)
-            report["steps"][-1].update({"dx": dx, "worked": moved.get("worked")})
+            report["steps"][-1].update({"dx": dx, "worked": moved.get("worked"),
+                                        # Where the pointer actually went, and what each input method did there.
+                                        # The reason is the 24.04 volume row (`20261227T024546Z-2edb05`): the
+                                        # value sequence was 84 -> 60 -> 85 -> 59 for a target of 94, i.e. the
+                                        # drag *acts* on the control but not in the direction aimed.  A dx alone
+                                        # cannot tell "the press landed beside the handle and jumped the value"
+                                        # (measured behaviour of these controls) from "the drag moved it the wrong
+                                        # way", so the aim and the per-method displacement go with the numbers.
+                                        "aim": moved.get("aim"),
+                                        "attempts": [
+                                            {k: a.get(k) for k in
+                                             ("method", "aim", "dx", "moved", "focus_click_dx",
+                                              "frame_changed_px", "note")}
+                                            for a in (moved.get("attempts") or [])][-4:]})
         report["note"] = (f"stopped at {report['value']!r}, wanted {target}, after {max_steps} step(s) - "
                           f"the row's range and step size are unknown to this harness")
+        if report.get("press_refused"):
+            # Both claims, in one line: which tier was tried, and why the accurate tier was not available.
+            report["note"] += f"; the press tier was refused first: {report['press_refused']}"
         print(f"  [cosmic] slider {label!r}: {report['note']}", flush=True)
         return report
 
