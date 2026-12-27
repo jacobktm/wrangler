@@ -220,6 +220,15 @@ stored key instead of effective state.  Re-running exactly those items, bundle `
 **4 passed, 0 failed, 0 skipped**, with the panel evidence in the bundle - `Workspaces Applications Dec 25,
 10:30PM` before the toggle and `Dec 25, 22:30` after it, so the 24-hour claim is witnessed on 26.04 as well.
 
+**24.04's whole collection at the current digest** (bundle `20261226T063438Z-eaa5ff`, digest `93b92bc`): **31
+passed, 1 failed, 1 skipped, `not_run: 0`**, and its placement record shows no placement problem anywhere - all 33
+settings sessions opened in one launch on eDP-1 at scale 2.  Both non-passing items were traced to this harness and
+not to cosmic-settings: the failure was my seconds pattern rejecting the clock `1:12:;04AM` that the page was
+drawing (fixed by `_seconds_in`: punctuation-only tolerance, and `True`/`False`/`None` so "no seconds" and "cannot
+read the seconds" remain different claims), and the skip is the added volume-drag probe on this box, reported with
+the aim numbers it produced (`target 94, channels {'front-left': 49, 'front-right': 41}`) rather than as a sound
+finding.
+
 **Which output the settings window opens on is a precondition of this suite, not a cosmetic detail.**  On 24.04
 the same 33 items, same box, same arrangement: window on eDP-1 (scale 2) - 31 passed / 2 skipped / 0 failed
 (`20261225T215842Z-a86baa`) and again 5 passed / 0 skipped on the modules that had been red (`20261226T061954Z-cd9854`);
