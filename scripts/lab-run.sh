@@ -1,9 +1,23 @@
 #!/usr/bin/env bash
-# One box, one driver: deploy, prove the offline self-tests, arm, run the items that were not green, and read the
-# verdict from the pointer the run wrote for itself (never from `ls -1dt`).
+# One box, one driver: deploy, prove the offline self-tests, arm, start the run, and read **that run's** verdict from
+# the pointer it wrote for itself (never from `ls -1dt`).
 #
 # usage: lab-run.sh <host> <log-name> "<pytest.sh args, one string>"
 set -u
+
+# bash reads a script **lazily, by byte offset**.  On 2026-12-27 I committed a new `scripts/lab-run.sh` while an older
+# invocation was still executing, and the running shell resumed at an offset into the *new* file and died:
+# `line 45: syntax error near unexpected token )' - after it had already launched a 33-item suite on a lab box.  The
+# suite and its bundle were fine; the thing that would have read them was not.  So the driver re-execs from a copy
+# that cannot move under it.
+if [[ -z "${LAB_RUN_STABLE:-}" ]]; then
+  mkdir -p /tmp/opencode
+  STABLE="/tmp/opencode/lab-run-stable-$$-$(date +%s).sh"
+  cp "$(readlink -f "$0")" "$STABLE"
+  export LAB_RUN_STABLE="$STABLE"
+  exec bash "$STABLE" "$@"
+fi
+
 HOST="$1"; shift
 LOG="$1"; shift
 LOG="${LOG%.log}.log"            # always an explicit extension: guessing it is how a log gets "missing"
@@ -32,47 +46,24 @@ timeout 400 "${SSH[@]}" "$HOST" 'cd ~/gui-testing && bash scripts/wait_for_sessi
 BEFORE="$(timeout 120 "${QUIET[@]}" "$HOST" 'cat ~/.local/share/gui-testing/last-run 2>/dev/null')"
 echo "### pointer before this run: ${BEFORE:-none}"
 
-echo "### $HOST: running ${ARGS[*]}"
-timeout 3600 "${SSH[@]}" "$HOST" 'bash -s' <<EOS
-cd ~/gui-testing || exit 1
-./pytest.sh $ARGS > ~/logs/$LOG 2>&1
-echo "pytest.sh rc=\$?"
-EOS
-echo "run ssh rc=$? (255 = the run's own cleanup reboot cut it, which is normal)"
+# Start the suite **detached** and then poll.  A foreground ssh for the whole suite is the shape this script used, and
+# it fails twice over: the 24.04 collection runs longer than any sane ssh cap (measured 2026-12-27: `timeout 3600`
+# fired at an hour, `rc=124`, while pytest on the box carried on to the end), and a cap firing looks like a run
+# outcome when it is the collector's own limit.  Detached, the run survives its watcher, and `watch_run.sh` can join
+# it at any point.
+echo "### $HOST: starting ${ARGS} detached"
+timeout 200 "${QUIET[@]}" "$HOST" "cd ~/gui-testing && nohup setsid bash -c './pytest.sh $ARGS > ~/logs/$LOG 2>&1' \
+  > /dev/null 2>&1 < /dev/null & echo started; sleep 3; pgrep -fc 'bin/pytest' || echo 0"
+echo "launch ssh rc=$? (255 would mean the box rebooted under us; 0 with a process count above is the normal ending)"
 
 # A selection that matches nothing is a different failure from a suite that ran and failed, and it looks like one
 # in the log: setup happened, cleanup happened, the box rebooted.  Measured on 24.04, log `cosmic-2404-focus5`.
+sleep 90
 if timeout 120 "${QUIET[@]}" "$HOST" "grep -q 'collected 0 items' ~/logs/$LOG" 2>/dev/null; then
   echo "VERDICT: NO TESTS COLLECTED - the selection matched nothing, so no bundle exists. Selection was: $ARGS"
   exit 1
 fi
 
-echo "### waiting for the pointer to name a bundle other than $BEFORE"
-# The rule this whole block exists for: the bundle must be **this run's**, and "no bundle" must be reported as
-# unknown rather than quietly resolved to whatever is newest.  On 2026-12-26 a collector built on
-# `ls -1dt artifacts/*/ | head -1` printed a previous run's `passed: 4, not_run: 29` as the verdict of a run that
-# had been refused and had created nothing.  So: read the pointer the run wrote, require it to have changed,
-# require its report to exist, and otherwise say UNKNOWN.
-NEW=""
-for i in $(seq 1 24); do
-  CAND="$(timeout 60 "${QUIET[@]}" "$HOST" 'cat ~/.local/share/gui-testing/last-run 2>/dev/null' 2>/dev/null)"
-  if [[ -n "$CAND" && "$CAND" != "$BEFORE" ]]; then
-    if timeout 60 "${QUIET[@]}" "$HOST" "[ -f '$CAND/test_report.txt' ]" 2>/dev/null; then
-      NEW="$CAND"; echo "  pointer names a finished bundle: $NEW"; break
-    fi
-    echo "  pointer names a run still in flight: $CAND"
-  fi
-  sleep 30
-done
-
-if [[ -z "$NEW" ]]; then
-  echo "VERDICT: UNKNOWN - no new bundle on the pointer.  Not the old bundle's verdict.  Log tail:"
-  timeout 200 "${QUIET[@]}" "$HOST" "tail -8 ~/logs/$LOG" 2>&1
-  exit 1
-fi
-
-timeout 500 "${SSH[@]}" "$HOST" "b='$NEW'; echo \"bundle \$b\"; sed -n '6,14p' \$b/test_report.txt; \
-  echo '=== per item'; grep -E '\[(PASSED|FAILED|SKIPPED)\] tests/' \$b/test_report.txt; \
-  echo '=== reasons'; awk '/^Skipped:/,/^Evidence/' \$b/test_report.txt | head -10 | cut -c1-330; \
-  awk '/^Failures:/,/^Skipped:/' \$b/test_report.txt | head -8 | cut -c1-330; \
-  echo '=== harness lines'; grep -hE '\[time\]|\[band\]|MoveToOutput' ~/logs/$LOG | head -6"
+# Everything after this point is the watcher: it requires the pointer to have **moved** from $BEFORE and requires that
+# bundle's report to exist, and says VERDICT: UNKNOWN otherwise.  The rules and their reasoning live in watch_run.sh.
+bash scripts/watch_run.sh "$HOST" "$LOG" "$BEFORE"
