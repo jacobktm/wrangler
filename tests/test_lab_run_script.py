@@ -111,8 +111,26 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
             "the unit that continues a run after a boot is the strongest sign the run is still alive, and on "
             "2026-12-27 `activating` was the only such sign on either box")
         death = text.split("the run's process is gone")[0].rsplit("if ", 1)[-1]
-        assert "WAITING" in death and "RESUME" in death, (
-            f"the break must require no process, no markers, and no resume unit: {death.strip()[:200]}")
+        assert "stopped_for_good" in death, (
+            f"the break must go through the one place that knows what a real answer looks like: {death.strip()[:200]}")
+
+    def test_a_box_that_is_not_answering_gives_no_verdict_about_the_run(self):
+        """Measured on 2026-12-27: the 24.04 run's first poll landed inside a reboot.
+
+        Every probe failed, the values came back empty, and the watcher printed "the run's process is gone, nothing
+        awaits a boot" for a run whose resume unit was `activating`.  A failed probe is not a negative answer, so each
+        one now yields either a value or the word `unreachable`, and a break requires numbers and words.
+        """
+        text = WATCHER.read_text()
+        guard = text.split("stopped_for_good()")[1].split("}\n")[0]
+        assert "unreachable" in guard, (
+            "the function that decides 'this run is over without a report' has to reject a probe that never answered")
+        assert "^[0-9]+$" in guard, (
+            "and it has to reject a process count that is not a number rather than compare it arithmetically")
+        branch = text.split("the box is not answering")[1].split("\n  fi")[0]
+        assert "break" not in branch, (
+            f"an unreachable box ends the poll, not the watch: {branch.strip()[:160]}")
+        assert "continue" in branch
 
     def test_a_reboot_cutting_the_ssh_is_not_treated_as_a_failed_run(self):
         """The suite's last act is a reboot, so the watching ssh dies with rc=255 on a *successful* run."""
@@ -129,9 +147,24 @@ class TestTheDriverDoesNotDecideHowLongARunMayTake:
         text = DRIVER.read_text()
         assert "nohup" in text and "setsid" in text, (
             "the suite has to outlive the ssh that started it")
-        launch = [line for line in _code_lines(text) if "pytest.sh" in line]
-        assert launch and all("timeout" not in line for line in launch), (
-            f"a timeout wrapped around the suite's own launch is the shape that truncated the 24.04 run: {launch}")
+        launch = [line for line in _code_lines(text) if "pytest.sh" in line and "nohup" in line]
+        assert launch, (
+            "the launch itself has to be visible in the script - a detached start is what the rest of these "
+            "assertions are about")
+        foreground = [line for line in _code_lines(text)
+                      if "pytest.sh" in line and "timeout" in line and "nohup" not in line]
+        assert not foreground, (
+            f"a timeout wrapped around a *foreground* suite is the shape that truncated the 24.04 run: {foreground}")
+        import re
+
+        for line in launch:
+            cap = re.search(r"timeout (\d+)", line)
+            # Allowed, because the ssh returns in seconds: the process is detached inside the remote shell, so the cap
+            # bounds the handshake and cannot truncate the suite.  What is forbidden is a cap long enough to be a run
+            # limit - `timeout 3600 ssh ... ./pytest.sh` is the one that fired at an hour on a healthy run.
+            assert not cap or int(cap.group(1)) <= 300, (
+                f"the only timeout on a detached launch has to be too short to be mistaken for a run cap: "
+                f"{cap.group(0)} on {line[:90]}")
 
     def test_the_launch_is_followed_by_polling_not_by_waiting_on_a_pipe(self):
         text = DRIVER.read_text()

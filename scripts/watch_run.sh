@@ -30,7 +30,6 @@ SLEEP="${WAIT_SLEEP:-30}"
 # `pgrep -f` matches command **lines**, so an unbracketed pattern matches the check itself: the remote shell running
 # `pgrep -fc 'bin/pytest'` has that text in its own command line.  Measured on both boxes on 2026-12-27 - an idle
 # box answered `2`.  `[b]in/pytest` matches the same real processes and cannot match itself.
-PROC_PATTERN='[b]in/pytest'
 # The user unit the harness installs to continue a run after a boot.  Its state is the strongest sign of life in the
 # gap between boots: measured 2026-12-27 on both boxes, `activating` was the only sign either run was still alive.
 RESUME_STATE="XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
@@ -48,41 +47,69 @@ echo "### watching $HOST; pointer before this watcher: ${BEFORE:-none}$(
 # What a box does when a run is mid-boot: no pytest process, markers left behind, resume unit coming up.  Printed as
 # three separate answers because each one rules out a different failure, and "0 processes" alone matches a dead run,
 # a boot in progress, and a run that never started.
+#
+# "No answer" is a fourth state, and it is not evidence about the process.  Measured on 2026-12-27: the 24.04 run's
+# first poll landed inside a reboot, every probe failed, the three values came back empty, and the watcher printed
+# "the run's process is gone, nothing awaits a boot" for a run whose resume unit was in fact `activating`.  So a
+# probe's answer is either a real value or the word `unreachable`, and only real values can satisfy a break.
 in_flight() {  # $1 = bundle
+  local procs markers resume rc
+  procs="$(timeout 60 "${QUIET[@]}" "$HOST" "pgrep -fc '[b]in/pytest' 2>/dev/null" 2>/dev/null)"; rc=$?
+  [[ $rc -ne 0 || -z "$procs" || "$procs" != *[0-9]* ]] && procs="unreachable"
+  markers="$(timeout 60 "${QUIET[@]}" "$HOST" "[ -f '$1/reboot-marker' ] || [ -e ~/.local/share/gui-testing/run-active ] && echo yes || echo no" 2>/dev/null)"; rc=$?
+  [[ $rc -ne 0 || -z "$markers" ]] && markers="unreachable"
+  resume="$(timeout 60 "${QUIET[@]}" "$HOST" "$RESUME_STATE" 2>/dev/null)"; rc=$?
+  [[ $rc -ne 0 || -z "$resume" ]] && resume="unreachable"
+  echo "$procs $markers $resume"
+}
+
+# Only a box that answered every probe may be called finished-but-unnamed.
+stopped_for_good() {  # $1 = "procs markers resume"
   local procs markers resume
-  procs="$(timeout 60 "${QUIET[@]}" "$HOST" "pgrep -fc '$PROC_PATTERN' 2>/dev/null || echo 0" 2>/dev/null)"
-  markers="$(timeout 60 "${QUIET[@]}" "$HOST" "[ -f '$1/reboot-marker' ] || [ -e ~/.local/share/gui-testing/run-active ] && echo yes || echo no" 2>/dev/null)"
-  resume="$(timeout 60 "${QUIET[@]}" "$HOST" "$RESUME_STATE" 2>/dev/null)"
-  echo "${procs:-0} ${markers:-no} ${resume:-unknown}"
+  read -r procs markers resume <<<"$1"
+  [[ "$procs" =~ ^[0-9]+$ && "$procs" -eq 0 && "$markers" == "no" \
+     && "$resume" != "active" && "$resume" != "activating" && "$resume" != "unreachable" ]]
 }
 
 NEW=""
 PREDECESSOR=""
 for i in $(seq 1 "$ITERS"); do
   CAND="$(timeout 60 "${QUIET[@]}" "$HOST" 'cat ~/.local/share/gui-testing/last-run 2>/dev/null' 2>/dev/null)"
-  if [[ -n "$CAND" && "$CAND" != "$BEFORE" ]]; then
+  if [[ -z "$CAND" ]]; then
+    # Nothing came back, which is what a box in the middle of a reboot looks like from here.  It is not a statement
+    # about the run, so it cannot end the watch; the reboot suite takes every box down several times.
+    echo "  [$i] the box is not answering (booting, or down) - not a verdict about the run"
+    sleep "$SLEEP"
+    continue
+  fi
+  if [[ "$CAND" != "$BEFORE" ]]; then
     if timeout 60 "${QUIET[@]}" "$HOST" "[ -f '$CAND/test_report.txt' ]" 2>/dev/null; then
       NEW="$CAND"; echo "  pointer moved and names a finished bundle: $NEW"; break
     fi
-    read -r PROCS MARKERS RESUME <<<"$(in_flight "$CAND")"
-    echo "  [$i] in flight: $CAND (pytest processes: $PROCS, markers awaiting a boot: $MARKERS, resume unit: $RESUME)"
-    if [[ "$PROCS" -eq 0 && "$MARKERS" != "yes" && "$RESUME" != "active" && "$RESUME" != "activating" ]]; then
-      echo "  the run's process is gone, nothing awaits a boot, and no report exists - it did not finish"
+    STATE="$(in_flight "$CAND")"
+    echo "  [$i] in flight: $CAND ($STATE)"
+    if stopped_for_good "$STATE"; then
+      echo "  the box answered every probe: no pytest process, nothing awaiting a boot, and no report - it did not finish"
       break
     fi
-  elif [[ -n "$CAND" && "$BASE_EXPLICIT" == "0" ]]; then
+  elif [[ "$BASE_EXPLICIT" == "0" ]]; then
     # The pointer has not moved since this watcher attached.  That is expected when joining a run whose bundle was
     # written first, so "unchanged" is not evidence either way; what settles it is whether the box is still working.
-    read -r PROCS MARKERS RESUME <<<"$(in_flight "$CAND")"
-    if [[ "$PROCS" -eq 0 && "$MARKERS" != "yes" && "$RESUME" != "active" && "$RESUME" != "activating" ]] \
-       && timeout 60 "${QUIET[@]}" "$HOST" "[ -f '$CAND/test_report.txt' ]" 2>/dev/null; then
+    STATE="$(in_flight "$CAND")"
+    if stopped_for_good "$STATE" && timeout 60 "${QUIET[@]}" "$HOST" "[ -f '$CAND/test_report.txt' ]" 2>/dev/null; then
       PREDECESSOR="$CAND"
       echo "  the box is idle and the pointer still names $CAND, which existed before this watcher started"
       break
     fi
-    echo "  [$i] pointer unchanged ($CAND) and the box still looks busy (pytest: $PROCS, markers: $MARKERS, resume: $RESUME)"
+    echo "  [$i] pointer unchanged ($CAND) and the box is not idle ($STATE)"
   else
-    echo "  [$i] pointer has not moved yet (${CAND:-none})"
+    # Baseline captured before the launch, and the pointer has not moved: this run has not created a bundle yet.
+    STATE="$(in_flight "$CAND")"
+    echo "  [$i] pointer still names the previous run ($CAND); this run has written no bundle yet ($STATE)"
+    if stopped_for_good "$STATE"; then
+      echo "  the box answered every probe and looks idle, so this run produced nothing to follow"
+      break
+    fi
   fi
   sleep "$SLEEP"
 done
