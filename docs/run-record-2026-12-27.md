@@ -322,6 +322,38 @@ The lesson is the day's recurring one: a gate is only as good as the question it
 intends to come back?" and "is this desktop busy?" are different questions, and only during cleanup do they differ -
 which is exactly when it costs a run.
 
+## The full 26.04 suite at the guard digest, and the two witnesses that still leaned on a model's word
+
+Bundle `20261227T205649Z-58fe5e` (26.04, all 53 items): the **reboot guard worked under real boots** - the log's
+harness lines carry `Reboot in flight: leaving autologin, linger, the kernel guard, the grant and the resume unit
+armed.` and the run resumed every time: `outcomes: 53, not_run: 0`.  Four failures, cleanly split:
+
+* **product** (kept failing, sixth corroboration): `test_graphics_transition[hybrid_to_integrated]` and
+  `[compute_to_integrated]` both end `actual: compute` - on 26.04 every transition *to* `integrated` lands on
+  `compute`, the finding recorded since 2026-12-26; the other seven graphics edges pass.
+* **my witnesses** (two false failures): `test_gui_perf_profile_transition[battery_to_performance]` failed with
+  `detected=battery` from the transition leg's old vision `look()` - the item's archived model answers are
+  scattered words that normalize to nothing - and `test_cli_profile_change_reflected_in_extension` failed as
+  `summary='profile=battery', normalized: None`, the legacy settings-page detector's word treated as a product
+  claim.  The identical claims read correctly from ink in `fa5199`/`8292e1`.
+
+So the last model-word witnesses fell.  `transition_perf_profile`'s GUI leg now asks `read_menu_selection` -
+verified open, label-classified rows, mark measured - with re-read arbitration kept: two agreeing pixel reads
+against the CLI is a product disagreement, two disagreeing reads a tooling failure.  The applet test reads the
+**panel menu** (the checklist's applet, not the settings page) with the aggregate's three states: mark=target
+pass, mark=other product failure, **no readable mark skip**.  Pinned: `detect_from_ui` may not appear in the
+transition leg; the applet test must skip without a witness and may not call the settings-page detector.
+
+The re-run, bundle `20261227T215817Z-f55c0f` (26.04, `test_gui_profile.py`): **run status passed, 24 outcomes,
+not_run: 0** - all six perf transitions **confirmed by the measured mark** (the log carries no re-read and no
+`deciding on cli` line, and the archived marked-rows show each mark inside its target row's label band:
+battery_to_performance on `performance` [248,279], performance_to_battery on `battery` [141,171], the balanced
+pair on `balanced` [194,225]; `se`, `vag 3`, the GPU notice and the NVIDIA row carry mark ink but are excluded
+because what they say is not a profile name), the applet reflection test passed, and the ten graphics items
+skipped by design.  That run also exposed an evidence flaw worth fixing: every archived
+`menu-mark-measured.json` said `selected: None` even for the confirmed reads, because the archive was written
+before the decided value was computed - now the label is folded in before the write, pinned by source order.
+
 ## The tray itself drifts, so the menu read finds the panel by reading it - and 24.04 goes 7/7 with pixel witnesses
 
 `probes/tray_locator.py` mapped the 24.04 panel in one session: **power menu at x 0.94** (`[3480,44,360,557]`, OCR read
