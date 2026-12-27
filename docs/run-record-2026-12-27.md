@@ -230,6 +230,42 @@ Two things were fixed after that deploy and still need one box run: `read_words`
 line, and `validate_profile` measuring the mark on the **agreement** path too, so a hallucinated match no longer
 carries the item on one word.
 
+## The reboot-in-flight guard lost a race with the kill wave, and three pgrep/bash traps came out with it
+
+The full 26.04 power suite (bundle `20261227T161632Z-1e9bf4`) died **four items into 53**: the log's last act is the
+run's own `reboot-graceful`, then the teardown - `autologin restored: True; resume unit removed: True` - so when boot
+`0` came up there was nothing to resume.  The guard that has existed since 2026-12-11 precisely to prevent that
+answered *false at shutdown*, and four facts settle why:
+
+* replayed afterwards on the same box with the same marker files (the durable one still held boot id `199efd24`,
+  written before the reboot), the guard answers True;
+* the same code cleared nine reboots on 24.04 the same day;
+* the helper's `reboot-graceful` touches no marker;
+* the guard's only fragile part is that it **spawned python3 inside a cgroup systemd was actively stopping** - the
+  kill wave can take the interpreter before it answers, and `if python3 ...` reads that as false.
+
+A guard that can lose a race is not a guard, so the comparison is now bash builtins and file reads: current boot id
+from `/proc`, against `/tmp/gui-testing-reboot-marker`, `~/.local/share/gui-testing/boot-id` and the run's own
+`reboot-marker`.  Then the fix itself was caught by its own test: replacing `cat` with the builtin read gave
+`cur=$(</proc/...boot_id 2>/dev/null)`, and **the `<word` reduction only applies when nothing follows it** - measured
+`len=0`, guard would never have guarded.  Re-measured on the box in three directions (fresh → teardown; marker=this
+boot → "Reboot in flight", everything stays armed; marker=another boot → teardown).  Pinned in
+`tests/test_pytest_sh_reboot_guard.py`.
+
+Proof, same day: bundle `20261227T184659Z-2588f6` on 26.04 - `test_brightness_preserved_across_reboot` **passed**:
+reboot, resume unit ran, test finished across the boot, pointer named a finished bundle.
+
+The same bundle's watch also exposed the **watcher** failing the identical pgrep exit-code trap: `pgrep -c` prints 0
+**and exits 1** with no match, so the process probe judged an answering idle box `unreachable` - 46 consecutive
+polls of `(unreachable no inactive)` on a box that ssh-answered every one - and `stopped_for_good()`, which requires
+a numeric count, could then never be true on a live box.  Report-less runs burned their whole watch budget (this one
+2.2 hours) instead of breaking early with an honest UNKNOWN.  Fixed to judge the printed value, pinned like the other
+two pgrep rules: bracketed patterns, no `|| echo 0` inside substitutions, no exit-code logic on `pgrep -c`.
+
+Three pgrep/bash traps in one day, all silent, all found by testing the **directions** of a check rather than its
+existence: pattern matching its own command line; exit code standing in for a printed value; a builtin read quietly
+returning empty.  Each now has a pin that says which.
+
 ## The self-tests on the boxes caught five things, one of them a real flaw
 
 Both boxes ran the offline self-tests at the new digest: `5 failed, 224 passed`.  I wrote four of the five failures,

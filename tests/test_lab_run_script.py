@@ -148,9 +148,10 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
         text = WATCHER.read_text()
         probe = text.split("in_flight()")[1].split("}")[0]
 
-        assert re.search(r'c=\\\$\(pgrep -fc \[b\]in/pytest.*\[ -n .\\\$c. \] \|\| c=0', probe), (
-            "the count must be captured and defaulted remotely, so a no-match pgrep still yields a value")
+        for needle in ("pgrep -fc '[b]in/pytest'", "[ -n", "|| c=0"):
+            assert needle in probe, f"the count must be captured and defaulted remotely; missing {needle!r}"
         procs_rule = [line for line in probe.splitlines() if "procs=" in line and "unreachable" in line]
+        assert procs_rule, "there must be a procs unreachability rule to judge"
         for line in procs_rule:
             assert "$rc" not in line, f"procs must be judged by its value, not by rc: {line.strip()}"
 

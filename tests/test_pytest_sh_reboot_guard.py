@@ -26,11 +26,14 @@ class TestTheRebootInFlightGuard:
 
     def test_the_guard_compares_in_shell(self):
         body = self._cleanup_body()
-        decision = body.split("Cleaning up reboot test setup")[0]
+        # The comment explaining the fault says the word `python3` on purpose - strip comments and judge the code,
+        # the same lesson as the pgrep pin that once matched a commented-out example.
+        decision = "\n".join(line for line in body.split("Cleaning up reboot test setup")[0].splitlines()
+                             if not line.strip().startswith("#"))
 
         assert "python3" not in decision, (
             "spawning an interpreter during session shutdown can lose to the kill wave, and `if` then reads the "
-            "guard as false - that is how 1e9bf4 lost its resume unit; the comparison is bash builtins and cat")
+            "guard as false - that is how 1e9bf4 lost its resume unit; the comparison is bash builtins")
         assert "/proc/sys/kernel/random/boot_id" in decision, "the current boot has to come from the kernel"
         assert "/tmp/gui-testing-reboot-marker" in decision, "the ephemeral marker is one of the two files"
         assert ".local/share/gui-testing/boot-id" in decision, "and the durable one"

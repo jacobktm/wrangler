@@ -234,3 +234,23 @@ class TestAModelWordAloneCannotCarryAVerdict:
 
         assert "save_detection" in refusal and "preserve_capture" in refusal, (
             "the evidence has to be written before the refusal returns")
+
+    def test_the_open_verifies_the_panel_it_opened(self):
+        """Measured on 24.04: one calibrated click is a memory, not a measurement of the tray.
+
+        `probes/tray_locator.py` mapped one session (power 0.94, notifications 0.96-0.97, control center 0.98-0.99,
+        all on the HDMI edge); another session opened notifications at the eDP edge from the same click
+        (bundle 1bb284).  So the candidate list is tried until the opened panel **reads** as power-related, the
+        wrong popup is dismissed before the next try, and a exhausted search says `locator failed` - never
+        "nothing is selected".
+        """
+        source = (REPO / "workflows" / "system76_power" / "gui.py").read_text()
+        body = source.split("def read_menu_selection")[1].split("def detect_graphics_mode")[0]
+
+        assert "panel_says_power" in body and "attempts" in body, (
+            "the opened panel has to be classified by what it says, and every try recorded")
+        assert body.count("self.pre_open_clear()") >= 2, (
+            "a click toggles: the wrong popup must be closed before the next candidate")
+        assert "locator failed" in body, (
+            "an exhausted search is a tooling claim, not a product claim about the selection")
+        assert "for dx in" in body, "candidates spread around the calibrated click, because the tray drifts"

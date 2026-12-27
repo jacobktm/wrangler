@@ -804,28 +804,78 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
 
             src = flavor.get_coord_source()
             dst = get_display_resolution()
+            known = sorted(flavor.get_profile_expected())
+            profile_words = {"battery", "balanced", "performance", "power", "profile", "saver"}
+
+            def panel_says_power(frame, box):
+                """Words across the panel's top: the classification that says *this* popup is the power menu.
+
+                Measured on 24.04 (`probes/tray_locator.py`, 2026-12-27): one calibrated x does not survive sessions.
+                In one session the tray sat on the HDMI edge and the power menu opened at x 0.94 of the desktop,
+                notifications at 0.96-0.97, control center at 0.98-0.99; in another session the same click opened
+                notifications at the eDP edge (bundle `20261227T181402Z-1bb284`: `menu_box [1560, 44, 360, 150]`,
+                entry `no notifications`).  Which output owns the tray, and its icon pitch, both drift - so the
+                candidate is tried, the opened panel is **read**, and a panel that does not say power/profile gets
+                closed and the search moves on.
+                """
+                if not box:
+                    return None
+                from harness.gui.ocr import read_words
+
+                bx, by, bw, bh = box
+                strip = frame[max(0, by):by + min(bh, 140), bx:bx + bw]
+                try:
+                    words = read_words(strip)
+                except Exception:
+                    return None
+                text = " ".join(w.word.lower() for w in words[:14])
+                return text if any(word in text for word in profile_words) else None
+
+            candidates = []
             for click in flavor.get_open_clicks():
-                self.driver.click_at(adjust_coords(click, src, dst))
+                cx, cy = adjust_coords(click, src, dst)
+                for dx in (0.0, -0.01, -0.02, 0.01, 0.02):
+                    nx = min(max(cx + dx, 0.0), 0.999)
+                    if (nx, cy) not in candidates:
+                        candidates.append((nx, cy))
+
+            attempts: list[dict] = []
+            opened = shot = None
+            menu_box = None
+            for cand in candidates:
+                self.driver.click_at(cand)
                 time.sleep(flavor.get_click_delay())
-            time.sleep(flavor.get_wait_after_clicks())
+                time.sleep(flavor.get_wait_after_clicks())
 
-            opened, shot = shoot("menu")
-            if opened is None:
-                outcome["note"] = "no frame with the applet menu open"
-                return WorkflowResult(success=False, item_id=item_id, summary=outcome["note"], data=outcome)
+                opened, shot = shoot("menu")
+                if opened is None:
+                    outcome["note"] = "no frame with the applet menu open"
+                    return WorkflowResult(success=False, item_id=item_id, summary=outcome["note"], data=outcome)
 
-            _total, boxes = changed(bare, opened)
-            menu_box = boxes[0] if boxes else None
-            if not menu_box or menu_box[2] * menu_box[3] < self.MIN_MENU_AREA_PX:
-                outcome["note"] = (f"the open click changed no menu-shaped region (largest {menu_box}); "
-                                   f"this says the menu was not on screen, not that nothing is selected")
+                _total, boxes = changed(bare, opened)
+                box = next((b for b in boxes if b[2] * b[3] >= self.MIN_MENU_AREA_PX), None)
+                says = panel_says_power(opened, box)
+                attempts.append({"click": [cand[0], cand[1]],
+                                 "box": list(box) if box else None,
+                                 "reads": (says or "")[:70]})
+                if says is not None:
+                    menu_box = box
+                    break
+                self.pre_open_clear()  # close this popup before the next candidate; a click toggles
+
+            outcome["attempts"] = attempts
+            if menu_box is None:
+                outcome["note"] = (
+                    f"none of {len(attempts)} candidate clicks opened a power-menu-shaped panel; "
+                    f"the last thing seen read {attempts[-1]['reads']!r}. This says the locator failed, "
+                    f"not that nothing is selected")
                 return WorkflowResult(success=False, item_id=item_id, summary=outcome["note"], data=outcome)
             outcome["menu_box"] = list(menu_box)
 
             measured = read_marked_row(
                 opened, menu_box,
                 label_reader=lambda shot_frame, row_box: self._read_entry_label(shot_frame, row_box, flavor),
-                known_labels=sorted(flavor.get_profile_expected()),
+                known_labels=known,
             )
             outcome.update({"rows": measured["rows"], "marked": measured["marked"],
                             "mark_bands": measured["mark_bands"],
