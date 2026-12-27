@@ -229,6 +229,23 @@ read the seconds" remain different claims), and the skip is the added volume-dra
 the aim numbers it produced (`target 94, channels {'front-left': 49, 'front-right': 41}`) rather than as a sound
 finding.
 
+**26.04's whole collection at the current digest** (bundle `20261227T023558Z-b684db`, digest `367918661e5fcd09`):
+**31 passed, 2 skipped, 0 failed, `not_run: 0`, `Run status: passed`** - the best 26.04 result on record, and the
+first that leaves nothing of the checklist unverified except item 17.  The two skips are both
+`test_display_rearrange` halves, stated as `item 17 needs a second display plugged in; this box reports
+{'HDMI-A-1': (0, 0)}`: 26.04 runs deliberately one output, so that coverage stays on 24.04 by design.  The two
+`Device name` items that had skipped there are now green (bundle `20261227T022839Z-27e37f`: 3 passed, 0 skipped, with
+the affordance aim recorded as `(1704, 367)` snapped onto measured ink x 1700-1708, y 362-373, and
+`hostnamectl --static` as the witness) - see the 2026-12-26/27 run-record entries for the affordance-band fix and for
+the measurement that corrected my diagnosis of it.
+
+**Reading `Run status` honestly.** A `passed` line means every collected item reached a verdict and none failed; the
+report also names, separately, (a) items whose evidence no test verified and (b) **evidence no pytest item was
+recorded as writing at all**. The second is a harness gap and cannot be settled by any verdict: 24.04 bundle
+`20261227T024546Z-2edb05` reported `passed: 2, skipped: 1, not_run: 0` with `Run status: unknown` for exactly that
+reason - a fixture's navigation evidence under `time.twenty_four_hour_everywhere`, created before the store knew which
+test was running, so nothing could ever claim it. `scripts/why_unknown.py <bundle>` answers that question directly.
+
 **Which output the settings window opens on is a precondition of this suite, not a cosmetic detail.**  On 24.04
 the same 33 items, same box, same arrangement: window on eDP-1 (scale 2) - 31 passed / 2 skipped / 0 failed
 (`20261225T215842Z-a86baa`) and again 5 passed / 0 skipped on the modules that had been red (`20261226T061954Z-cd9854`);
