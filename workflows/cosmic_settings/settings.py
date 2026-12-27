@@ -2425,6 +2425,26 @@ class CosmicSettingsWorkflow(Workflow):
                          band: Sequence[int] | None = None, max_steps: int = 6,
                          scale: Sequence[float] | None = None,
                          methods: Sequence[str] = ("drag",)) -> dict[str, Any]:
+        """Bring a slider to `target`, and **put the attempt in the bundle** whatever it returns.
+
+        The wrapper exists because of a gap that cost a diagnosis: on 24.04 (bundle `20261226T063438Z-eaa5ff`) the
+        added balance-after-volume item skipped with `the volume drag did not land (target 94, channels
+        {'front-left': 49, 'front-right': 41})`, and the only thing in that bundle about the drag was a directory of
+        aim screenshots (`volume.aim0` … `aim3`, `volume.step0` … `step2`).  The per-step report - what was pressed,
+        what the row read after each actuation, why the loop stopped - was returned to the caller and dropped, because
+        whether it was ever saved was each test's choice.  A slider that will not land is a locator finding, and a
+        locator finding with no numbers in it has to be re-run to be understood, so the workflow saves it here.
+        """
+        report = self._set_slider_value(label, target=target, item_id=item_id, band=band,
+                                        max_steps=max_steps, scale=scale, methods=methods)
+        if self.artifacts is not None:
+            self.artifacts.save_detection(item_id, "verify", report, step="slider")
+        return report
+
+    def _set_slider_value(self, label: str, *, target: int, item_id: str,
+                          band: Sequence[int] | None = None, max_steps: int = 6,
+                          scale: Sequence[float] | None = None,
+                          methods: Sequence[str] = ("drag",)) -> dict[str, Any]:
         """Bring a slider's printed value to `target`, re-reading after every move.
 
         Aiming at a **number** rather than at a distance is the only honest way to set these rows, because
