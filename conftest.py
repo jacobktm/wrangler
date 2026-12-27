@@ -97,6 +97,19 @@ def _ensure_run(config) -> RunArtifacts:
             },
         )
     config._gui_run = run
+    # Adopt the test that is already running.  The store is created **lazily** - the session-scoped `artifacts`
+    # fixture instantiates it during the first GUI test's setup - and by then `pytest_runtest_setup` has already
+    # run for that test and found no store to tell.  So every piece of evidence the first test of a run writes is
+    # **unattributed**, and an unattributed item can never be settled by a verdict.  Measured on 24.04, bundle
+    # `20261227T024546Z-2edb05`: the `clock_page` fixture wrote under `time.twenty_four_hour_everywhere` during the
+    # seconds test's setup, nothing else in that selection wrote under the id, and the report read
+    # `passed: 2, skipped: 1, not_run: 0` with `Run status: unknown`.  The same shape in the 33-item run
+    # `20261226T063438Z-eaa5ff`: of 181 entries exactly one was unattributed -
+    # `appearance.color_mode_applies_per_app_type.revert`, from that run's first test - and it happened to be
+    # settled because a later test wrote under the sibling id.
+    current = getattr(config, "_gui_current_nodeid", None)
+    if current:
+        run.current_test = current
     # Announce the bundle, in the log, in a form a caller can grep.  Without this, the only way to find "the
     # bundle this run produced" is the newest directory under the artifacts root - and that reads the *previous*
     # run's bundle whenever the run being watched never created one.  Measured 2026-12-26 on 10.17.91.235: the
@@ -336,6 +349,12 @@ def _finalize_run(config) -> None:
         1 for entry in run.manifest.tests
         if entry.get("status", "unknown") == "unknown"
     )
+    # Two different claims, and conflating them cost me a diagnosis: an item with no verdict because the tests
+    # that wrote it skipped or failed is a *result*; an item with no pytest item recorded against it at all is a
+    # harness gap - nothing can ever settle it, and reading it as a product outcome invents one.  Measured on
+    # 24.04, bundle `20261227T024546Z-2edb05`: both kinds were listed under one heading as "evidence with no
+    # passing verdict behind it", for item ids whose only writer was a fixture that had never been attributed.
+    unattributed = [entry.get("id", "") for entry in run.manifest.tests if not entry.get("tests")]
 
     # A run only "passed" if every collected test actually ran and none
     # failed; leftover unknown evidence, un-run tests, or an all-skipped
@@ -351,9 +370,14 @@ def _finalize_run(config) -> None:
     run.manifest.metadata["pytest_not_run"] = not_run
     run.manifest.metadata["pytest_deselected"] = deselected
     if unresolved:
-        # Named rather than counted: "the run is unknown because these items have
-        # no verdict behind them" is actionable, "there are 3 unknowns" is not.
-        run.manifest.metadata["pytest_unresolved_items"] = unresolved
+        # Named rather than counted: "the run is unknown because these items have no verdict behind them" is
+        # actionable, "there are 3 unknowns" is not.
+        run.manifest.metadata["pytest_unresolved_items"] = [
+            item for item in unresolved if item not in set(unattributed)]
+    if unattributed:
+        # The other claim: evidence that no pytest item was ever recorded as writing.  Nothing about the product
+        # is implied by it, and no verdict can settle it, so it must not be reported as an unverified item.
+        run.manifest.metadata["pytest_unattributed_items"] = unattributed
     try:
         plan = RetentionPlan((KeepLast(10), KeepFailures()))
         run.finalize(status=run_status, summary=counts, retention_plan=plan)
@@ -790,7 +814,12 @@ def pytest_runtest_setup(item) -> None:
 
     This is what lets a verdict be attached to evidence later, including on a
     boot after the one that wrote it (see :meth:`RunArtifacts._note_test`).
+
+    The node id is kept on `config` even when no run exists yet, because the run is created lazily by the first
+    test's own `artifacts` fixture; `_ensure_run` adopts it, or the first test's evidence would be recorded with no
+    test behind it (measured, 24.04 bundle `20261227T024546Z-2edb05`, and the reason that run said `unknown`).
     """
+    item.config._gui_current_nodeid = item.nodeid
     run = getattr(item.config, "_gui_run", None)
     if run is not None:
         run.current_test = item.nodeid

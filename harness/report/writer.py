@@ -134,6 +134,19 @@ class ReportWriter:
                 )
                 for item in unresolved:
                     lines.append(f"  {item}")
+            unattributed = run.manifest.metadata.get("pytest_unattributed_items") or []
+            if unattributed:
+                # Stated apart on purpose.  These are not items the run failed to verify: no pytest item was ever
+                # recorded as writing them, so no verdict could settle them even if every test passed.  That is a
+                # harness gap, and labelling it "no passing verdict" would invite a reader to fill in a product
+                # result (24.04 bundle `20261227T024546Z-2edb05` did exactly that to me).
+                lines.append("")
+                lines.append(
+                    f"Evidence recorded with no pytest item behind it ({len(unattributed)}) - "
+                    "harness gap, not a product result:"
+                )
+                for item in unattributed:
+                    lines.append(f"  {item}")
             lines.append("")
 
             lines.append("Workflow item evidence:")
