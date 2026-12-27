@@ -1830,3 +1830,70 @@ since a self-test that silently does nothing is the failure mode this file keeps
 
 My own part in this: I read the missing log as a missing file (`cosmic-2404-focus5.log` vs `cosmic-2404-focus5`) because
 the collector wrote the name without an extension.  `lab-run.sh` normalises that now.
+
+## A run's status was decided by evidence no test was recorded as writing
+
+The focused 24.04 re-run (bundle `20261227T024546Z-2edb05`) came back `passed: 2, skipped: 1, not_run: 0` with
+**`Run status: unknown`**.  Nothing failed.  Two item ids were holding it open, and in the manifest both had
+`tests: None`:
+
+```
+time.twenty_four_hour_everywhere    [4 evidence]  UNATTRIBUTED
+time.seconds_in_preview_and_panel   [2 evidence]  UNATTRIBUTED
+```
+
+They are the **fixture** navigations - `clock_page` opens Date & time under the `TWENTY_FOUR` id - so the evidence was
+written during a test's *setup*.  The reason it carried no test is a lazy store: `pytest_runtest_setup` can only tell an
+*existing* run who is running, and the session-scoped `artifacts` fixture creates that run during the first GUI test's
+own setup, after the hook had already run and found nothing.  So **the first test of every non-reboot run writes
+evidence that no verdict can claim.**  Cross-checked against the 33-item run `20261226T063438Z-eaa5ff`: 181 entries,
+exactly one unattributed, and it was one of the first test's ids
+(`appearance.color_mode_applies_per_app_type.revert`) - it survived only because a later test wrote under the sibling
+id.  That is why this went unnoticed: a second writer usually covers for the first.
+
+Two claims had been merged into one heading in the report - "evidence with no passing verdict behind it" - and they are
+not the same claim: *a test wrote this and did not verify it* is a result, *nothing was ever recorded as writing this*
+is a harness gap that no result can settle.  They are recorded and printed apart now, and
+`scripts/why_unknown.py <bundle>` answers "why is this run not passed?" in one call (attribution, the writing tests and
+their verdicts, `not_run` vs `deselected`), because until now I was hand-reading `manifest.json` to ask it.
+
+## The slider evidence paid for itself on its first run
+
+`set_slider_value` now saves its per-step report, and the same 24.04 item that had been a folder of PNGs produced
+numbers:
+
+```
+control Output volume   target 94   value 59   reached False
+note: stopped at 59, wanted 94, after 3 step(s) - the row's range and step size are unknown to this harness
+  step 0  dx 22  by model  worked drag  -> value 84
+  step 1  dx 74  by model  worked drag  -> value 60
+  step 2  dx 19  by model  worked drag  -> value 85
+  step 3                        (no dx) -> value 59
+```
+
+What that rules out: "the drag does nothing".  Every drag moved the value, and `worked: drag` is the workflow's own
+measurement of displacement.  What it shows instead is **no convergence** - 84, 60, 85, 59 for a target of 94, with a
+74 px drag moving the value *down* while a 22 px drag moved it up.  One observation worth recording without claiming
+it: the loop's final read (`value 59`) equals the ALSA channel meter reported in the skip message
+(`front-left: 59`), so the loop may be reading a **meter** rather than the row's printed value - which would explain a
+number that bounces while audio plays.  That is a hypothesis; the measurement that would settle it is a run that reads
+the row's band and the channel meter side by side, and this probe is an added regression probe, not a checklist item,
+with `test_sound_volume.py` covering the volume row itself on both boxes.
+
+## I broke my own collector, by editing it while it ran
+
+The 26.04 full-suite run died like this:
+
+```
+### system76@10.17.91.235: running cosmic-settings
+scripts/lab-run.sh: line 45: syntax error near unexpected token `)'
+```
+
+Nothing was wrong with the box or the suite: **I committed a new `scripts/lab-run.sh` while the previous copy was still
+executing**.  bash reads a script lazily by byte offset, so the running shell resumed at an offset into the *new* file
+and hit garbage - after it had already launched the suite.  The suite completed and its bundle was fine (31 passed,
+2 skipped); the collector that was supposed to read it was not.
+
+Two rules follow.  The immediate one is procedural: while a `lab-run.sh` is in flight, its file is read-only to me.
+The durable one is that the script should not depend on that - it should copy itself to a stable path and re-exec, so a
+deploy landing mid-run cannot corrupt it.  Recorded here before that change so the reason travels with it.
