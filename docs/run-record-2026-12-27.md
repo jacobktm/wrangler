@@ -82,6 +82,72 @@ Recording these at the same length as product findings, because each one produce
    `sudo -n /usr/local/libexec/gui-testing-privileged status`, which on 26.04 mid-run returned its JSON state, grant
    live.
 
+## The destructive power suites, run on both boxes with reboots enabled
+
+`RUN_DESTRUCTIVE_TESTS=1` forwarded by `lab-run.sh`, one driver per desktop, watched by `watch_run.sh` after the
+collector faults above were fixed.
+
+**24.04, bundle `20261227T104030Z-796326`: `run status: passed`, 53 outcomes, `not_run: 0`, `deselected: 0`, no item
+with a missing verdict.**  Every edge of the graphics chain ran and passed across real reboots -
+`hybrid_to_integrated`, `integrated_to_nvidia`, `nvidia_to_integrated`, `integrated_to_hybrid`, `hybrid_to_compute`,
+`compute_to_integrated`, `integrated_to_compute`, `compute_to_hybrid`, `hybrid_to_nvidia` - and the brightness items
+that cross a reboot (`test_brightness_preserved_across_reboot`, `test_brightness_daemon_restart`) passed.  The
+`test_gui_graphics_transition[…]` items skipped on the flavor gate (`supports_graphics_switching() == false` on
+COSMIC: the quick menu carries a discrete-GPU *notice*, not mode rows), which is by design and leaves those edges
+covered by the CLI chain.
+
+**26.04, bundle `20261227T103944Z-b44cf9`: `run status: failed`, 53 outcomes, `not_run: 0`, `deselected: 0`, no item
+with a missing verdict.**  Five failures, and they are two different kinds of thing:
+
+* `test_graphics_transition[hybrid_to_integrated]`, `[nvidia_to_integrated]`, `[compute_to_integrated]` - the product
+  finding, corroborated again and now on its fifth sighting: every transition *to* `integrated` ends with
+  `current='compute'` on this box (`transition nvidia->integrated: current (source) mode = 'compute'`).
+* `test_cli_profile_reflected[battery_to_performance]` and `[balanced_to_performance]` - **my harness, not the
+  product**, and the details are in the next section.
+
+## A false failure: the applet marked High Performance and the model read "battery"
+
+The two `*_to_performance` items failed on 26.04 while passing on 24.04.  The bundle's own records:
+
+```
+action: system76-power profile performance            rc=0
+detect: model response 'battery', value 'battery', normalized null
+state:  verified=false   ->  FAILED
+```
+
+and the archived frame shows the check mark on the **High Performance** row.  Measured in that frame (2560x1440, one
+output): the menu's entry ink sits at y `141-171` (Battery), `194-225` (Balanced), `248-279` (High Performance); the
+mark column holds ink at y `258-265` - inside the third entry - and nowhere else among the three.  So the CLI switch
+took effect and the applet reflected it; my harness failed a correct product state.
+
+How the read worked: one vision-model question about the **whole desktop** ("Which power profile is currently selected
+… the current one carries a check mark beside it"), and the answer was accepted on attempt 0 because `battery` is in
+the flavor's expected set.  That same frame contains the applet's header, `Battery 100%`, plus a row literally named
+Battery - a lure that makes one free-text answer a weak witness for "the applet reflects this change".
+
+What replaced it, in the same distinction the harness already makes everywhere else - measure what can be measured,
+read only what needs a reader:
+
+* **the mark is measured**: menu entries come from ink bands in the menu's label column (a label and its description
+  are 7-9 px apart, entries 23 px apart), and the selection from mark ink that falls inside one entry.  The slider
+  readouts (`10%`, `0%`) share the mark's x range below the rows, and entry-banding is what keeps them from being read
+  as selections.
+* **the label is read on a crop of one row**, not a desktop.
+* **a model word alone cannot fail the item**: on disagreement the pixels are asked.  Mark says the target → verified,
+  with the model's disagreement kept in the record; mark says another profile → a genuine divergence; mark unreadable
+  → *no witness*, which **skips** rather than passing or failing, and the persisted state keeps `verified: None` so the
+  aggregate counts it as unseen rather than verified.
+
+Two skip reasons were fixed on the way: `"no graphics-switching UI on this flavor, or no transitions ran"` offered
+alternatives when the workflow already knows which one it hit (this bundle showed nine transitions passing), and the
+GUI graphics skip now names the os_id and the capability flag it read.
+
+Pinned offline against the measured geometry in `tests/test_menu_mark_read.py`: third row read from the real bands; a
+mark drawn in another row read as that row; six bands grouped into three entries; no mark ink stated as such; two
+marks never resolved into a winner; a wrong-shaped menu named rather than measured; percent text never mistaken for a
+mark; plus the wiring - pixels consulted before a failure, inconclusive skipped, `verified: None` preserved.
+
+
 ## The resume path, measured rather than read from the code
 
 Both boxes were inspected read-only mid-run (one ssh per host):

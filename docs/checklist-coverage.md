@@ -133,6 +133,22 @@ times over in the same run: `verify: current='compute' target='integrated' match
 reading `'phase': 'rebooting', 'current': 'integrated'` - the transition is **accepted and read back before the
 reboot**, and the box comes up in compute. |
 
+Two runs at the same digest, one per box, with the destructive/reboot half **enabled**
+(`RUN_DESTRUCTIVE_TESTS=1`, forwarded by `scripts/lab-run.sh`):
+
+* **24.04, bundle `20261227T104030Z-796326`: `run status: passed`, 53 outcomes, `not_run: 0`, `deselected: 0`, no
+  item without a verdict behind it.**  All nine edges of the graphics chain passed across real reboots, as did both
+  brightness items that cross one.  This is the checklist's "every transition edge, on a machine that really
+  reboots" evidence for 24.04.
+* **26.04, bundle `20261227T103944Z-b44cf9`: `run status: failed`, 53 outcomes, `not_run: 0`, `deselected: 0`.**
+  Five failures, two kinds: the three `*_to_integrated` transitions are the product finding (fifth corroboration);
+  the two `test_cli_profile_reflected[…_to_performance]` items were **a false failure of mine** - the applet's check
+  mark sits on High Performance (mark ink y 258-265, inside that entry's ink 248-279) while the vision model answered
+  `battery` for the whole desktop, and that word is in the flavor's expected set, so the read was accepted.  The item's
+  witness is now a **measured mark position** with the label read on a one-row crop; a model word alone can no longer
+  fail it, and an unmeasurable mark comes back as *no witness* (skipped, `verified: None` persisted) rather than as a
+  product verdict.  Recorded in full in `docs/run-record-2026-12-27.md`.
+
 The 26.04 failure is the same fault as the 24.04 one, so the two runs corroborate
 each other rather than adding a second problem: `docs/cosmic-platform.md` carries the
 journald sequence for both, including the `systemctl list-jobs` output that shows the
