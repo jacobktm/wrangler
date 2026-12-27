@@ -1740,3 +1740,20 @@ So `set_slider_value` is now a wrapper that saves its per-step report as a `slid
 pins, one of them exactly this skip's shape (`reached: false` still recorded).  What the numbers will say next time
 is the point: if presses work where drags do not on this row, that is a finding about the control, and it should be
 in the bundle rather than inferred from a folder of PNGs.
+
+## Lab state, stated rather than assumed
+
+* `10.17.90.120` - Pop!_OS 24.04, two outputs (eDP-1 @0,0 scale 2, HDMI-A-1 @1920,0 scale 1).  The only box where
+  the Displays drag items can run.
+* `10.17.91.235` - Pop!_OS 26.04, deliberately **one** enabled output (HDMI-A-1 2560x1440 @0,0 scale 1, `eDP-1`
+  off) so the panel's battery icon and the power applet are on screen.  Needs `-o ConnectTimeout=25 -o
+  ConnectionAttempts=6..10`: its ssh is intermittently slow, and a bare `ssh` there fails often enough to be
+  mistaken for the box being down.
+* `10.17.90.167` - Pop!_OS 22.04, **unreachable**: `ssh: connect to host 10.17.90.167 port 22: No route to host`,
+  checked repeatedly through 2026-12-26.  Its checklist verdict is the 2026-12-11 run `20261211T213624Z-7c6a51`
+  (53/53 items with a verdict), taken at a much earlier harness digest, so re-verifying 22.04 at the current digest
+  is an open item, not a covered one.  It is a lab gap, not a harness one, and it is written here so nobody has to
+  rediscover it from a silent green row.
+
+The COSMIC Settings checklist is a COSMIC target: 22.04 runs GNOME, so nothing in that checklist is expected to
+cover it, and the COSMIC runs are 24.04 and 26.04 by design.
