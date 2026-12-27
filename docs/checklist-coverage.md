@@ -267,7 +267,7 @@ on both legs**, not merely wired: probe `20261227T071247Z-d0164b` on 24.04 start
 `[2353, 131, 1057, 797]` on HDMI-A-1, pressed **Super+Shift+Alt+Right** and measured
 `[2353, 130, 1057, 797]` on HDMI-A-1 (1 press), then **Super+Shift+Alt+Left** and measured
 `[431, 144, 1053, 793]` on eDP-1 (1 press), `reached eDP-1=True` - judged only by the re-measured window box, never by
-the keypress being accepted.  The away leg exists because a lever tested from a start that is already correct proves
+the keypress being accepted.  Reproduced in the opposite direction in probe `20261227T073325Z-cc848e`: start eDP-1 `[431, 161, 1059, 798]` -> **away** `Super+Shift+Alt+Right` -> `[2353, 145, 1057, 797]` on HDMI-A-1 -> **back** `Super+Shift+Alt+Left` -> `[431, 160, 1059, 798]` on eDP-1, one press per leg again.  That run also re-measured the pointer hypothesis (phase D): pointer parked on eDP-1 and on HDMI-A-1 both produced `[431, 161, 1059, 798]` on eDP-1, so the pointer's output does not decide placement either.  The away leg exists because a lever tested from a start that is already correct proves
 nothing, which is what an earlier probe run's "reached eDP-1=True" had been (probe `20261226T061428Z-a7e019`: the box
 it measured was a `17 x 13` region at the panel clock, because its launch had produced no window at all - the same
 signature that cost phase E twice more on 2026-12-27 until the probe was made to retry through the suite's launcher and

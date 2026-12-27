@@ -2025,3 +2025,5 @@ Worth knowing when a panel read is questioned: on 24.04 the OCR reading is not e
 plausibility-ranking + model tier is what the verdict actually rests on.  `model_fallback` is only requested by the
 items that read the panel's *text*; the autohide and panel-size items measure the strip's geometry, where a failed
 text read costs them nothing - which is why 17 failures and 5 model calls are not a contradiction.
+
+Continued in `run-record-2026-12-27.md`.
