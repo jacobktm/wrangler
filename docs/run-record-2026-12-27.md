@@ -172,6 +172,39 @@ Three things that were previously only code-level assumptions:
   `20261226T000157Z-6a6f54`.
 
 
+## The measured mark read, meeting the real menu, found position cannot identify a check mark
+
+The first run of the new read (bundle `20261227T131607Z-bd7500`, 26.04, the two `*_to_performance` items) behaved
+correctly in one respect and wrongly in another.  Correctly: neither item failed on a model word any more — both came
+back as *no witness* and **skipped**.  Wrongly, in what it said:
+
+    the applet's mark could not be measured (7 entries carry mark ink: a menu with two marks is not a selection)
+
+Replaying the module against that bundle's archived frame gave the real geometry, and it is not what I had assumed:
+
+* the menu's tall regions in its label column are **eight**, not three: `[70,97]` header, `[141,171]` Battery,
+  `[192,225]` Balanced, `[248,279]` High Performance, `[299,341]` and `[358,377]` slider rows, `[393,483]` the discrete
+  GPU notice, `[497,551]` a settings row;
+* the mark column holds ink at `258-265` (the check mark), `319-330` (`10%`), `361-372` (`0%`), `423-431`/`434-440`
+  (the notice's expander) and `521-526` (a settings affordance).
+
+Five regions own mark ink, and **nothing about position distinguishes a check mark from a percent sign** — same column,
+same kind of shape.  My height floor was real but nowhere near sufficient, and `expected_rows=3` was a fiction I had
+measured off the profile block alone.  What does distinguish them is what the rows *say*: the read now classifies
+entries by label — only rows whose first line reads as one of the flavor's profile names are selection rows, and only
+those may own a mark — and without labels it refuses rather than picks.  The label is read with `read_words` on the
+entry's top line, because these labels ink 13-16 px and the OCR module's own record says `ocr_line` mis-reads at that
+size (a 14 px `Scrolling` came back as `ee`; `read_words` read it at conf 97).
+
+The same run exposed two more of my faults:
+
+* the measurement **archived nothing on the path where it gave up** — an early `return` sat above the saving block, so
+  the bundle had no evidence behind its own skip.  Evidence is written on every path now, and a pin checks that.
+* `test_cli_profile_reflected_in_extension` **failed** with `missing: performance`, a sentence that reads as a COSMIC
+  fault when both performance witnesses were inconclusive.  The aggregate keeps three states — seen-and-reflected,
+  seen-and-not, **no witness** — and reports `no witness: performance` as a skip unless something was actually seen to
+  go wrong.  A tooling gap may not borrow the grammar of a product finding.
+
 ## The self-tests on the boxes caught five things, one of them a real flaw
 
 Both boxes ran the offline self-tests at the new digest: `5 failed, 224 passed`.  I wrote four of the five failures,

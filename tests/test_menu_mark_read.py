@@ -173,24 +173,44 @@ class TestNoWitnessIsNotAFailure:
         assert "not reflected: performance" in res.summary, res.summary
 
 
-class TestAModelWordAloneCannotFailTheProduct:
+class TestAModelWordAloneCannotCarryAVerdict:
     """The wiring that made the first bundle's failure wrong, pinned against the source.
 
-    Behaviour needs the desktop, so these check the shape of the reasoning: a disagreement between the model's word
-    and the target has to be put to the menu's pixels, and an unmeasurable mark has to end as "no witness" rather than
-    as a product verdict.
+    Behaviour needs the desktop, so these check the shape of the reasoning: the measured mark is consulted in every
+    case, a failure always rests on the mark, and no witness ends as a skip rather than a verdict.
     """
 
-    def test_the_verification_asks_the_pixels_before_failing(self):
+    def _body(self):
         source = (REPO / "workflows" / "system76_power" / "transitions.py").read_text()
-        gate = source.split("if value != target.lower():")[1].split("verified = (value == target.lower())")[0]
+        return source.split("def validate_profile")[1].split("\n    def ")[0]
 
-        assert "read_menu_selection" in gate, (
-            "the model's word and the CLI switch disagreed; the next witness has to be the mark in the menu")
-        assert "skipped" in gate, (
-            "and an unmeasurable mark has to come back as no witness, not as a failure")
+    def test_the_pixels_are_asked_whether_or_not_the_model_agrees(self):
+        """A hallucinated match is as weak a witness as a hallucinated mismatch."""
+        body = self._body()
 
-    def test_the_inconclusive_case_skips_instead_of_passing(self):
+        assert "read_menu_selection" in body, (
+            "the mark has to be measured for every profile item, not only when the model disagrees")
+        gate = body.split("read_menu_selection")[0]
+        assert "if value != target.lower():" not in gate.split("if not res.success")[1], (
+            "the measurement must not sit inside a disagreement branch: the pass path needs it too")
+
+    def test_a_failure_verdict_requires_the_mark(self):
+        body = self._body()
+        failure = [chunk for chunk in body.split("return WorkflowResult")[1:] if "verified\": False" in chunk]
+
+        assert failure, "validate_profile must still be able to fail a real divergence"
+        for chunk in failure:
+            assert "measured check mark" in chunk, (
+                "every product failure has to name the mark as its witness, not the model")
+
+    def test_the_model_word_only_path_says_so(self):
+        body = self._body()
+
+        assert "model word only" in body, (
+            "when the mark cannot be measured and the model saw the target, the pass has to state that its only "
+            "witness is the model's word")
+
+    def test_no_witness_skips_instead_of_passing(self):
         test = (REPO / "tests" / "system76-power" / "test_cli_full.py").read_text()
         body = test.split("def test_cli_profile_reflected")[1].split("def ")[0]
 

@@ -96,43 +96,33 @@ class ProfileTransitionWorkflow(Workflow):
         
         if not res.success:
             return res
-        
+
         value = (res.data or {}).get("value", "")
         value = flavor.normalize_profile(value)
 
-        if value != target.lower():
-            # One model word, on a whole-desktop frame, is not enough to fail this.  Measured on 26.04 (bundle
-            # `20261227T103944Z-b44cf9`): the CLI set `performance` with rc=0, the applet's check mark sits on the
-            # High Performance row, and the model answered `battery` - which is in the flavor's expected set, so the
-            # read was accepted and a correct product state was reported as a product failure.  The menu's own pixels
-            # answer the question, so they are asked before this can be a verdict about COSMIC.
-            measured = self.gui_wf.read_menu_selection(
-                os_id, item_id=f"{item_id}.menu-mark")
-            mdata = measured.data or {}
-            mark_value = mdata.get("selected")
-            print(f"  [profile] model read {value!r}, measured menu mark {mark_value!r} "
-                  f"(marked row {mdata.get('marked')}, note {mdata.get('note')!r})", flush=True)
+        # The measured mark is asked in every case, not only on disagreement.  One model word is a weak witness in
+        # both directions: measured on 26.04 (bundle `20261227T103944Z-b44cf9`) it failed a correct product state -
+        # the CLI set `performance` with rc=0, the mark sits on High Performance, the model answered `battery` - and
+        # the same kind of answer could pass an incorrect one.  Priority: the mark's position decides when it can be
+        # measured; the model's word only carries the item when it cannot.
+        measured = self.gui_wf.read_menu_selection(os_id, item_id=f"{item_id}.menu-mark")
+        mdata = measured.data or {}
+        mark_value = mdata.get("selected")
+        print(f"  [profile] model read {value!r}, measured menu mark {mark_value!r} "
+              f"(marked row {mdata.get('marked')}, note {mdata.get('note')!r})", flush=True)
 
+        if mark_value is not None:
             if mark_value == target.lower():
                 return WorkflowResult(
                     success=True,
                     item_id=item_id,
-                    summary=(f"detected={value} target={target} verified=True "
-                             f"(the measured mark says {mark_value}; the model read disagrees)"),
+                    summary=f"detected={value} target={target} verified=True (the measured mark says {mark_value}"
+                            + ("; the model read disagrees)" if value != target.lower() else ")"),
                     data={"value": value, "target": target, "verified": True,
                           "measured": mdata, "witness": "measured check mark",
-                          "model_disagreed": True},
+                          "model_disagreed": value != target.lower()},
                 )
-            if mark_value is None:
-                # Cannot read it is not the same claim as it is wrong: the item has no witness either way.
-                return WorkflowResult(
-                    success=True,
-                    item_id=item_id,
-                    summary=f"the applet's mark could not be measured ({mdata.get('note')}), and the model read "
-                            f"{value!r} for target {target!r}: no witness, so no verdict",
-                    data={"value": value, "target": target, "verified": None, "measured": mdata,
-                          "skipped": True},
-                )
+            # The mark sits on a different profile than the CLI set: that is a real divergence, whatever the model said.
             return WorkflowResult(
                 success=False,
                 item_id=item_id,
@@ -141,10 +131,24 @@ class ProfileTransitionWorkflow(Workflow):
                       "witness": "measured check mark"},
             )
 
-        verified = (value == target.lower())
+        if value == target.lower():
+            # No mark measurable, but the model saw the target: pass, and say plainly that the only witness was the
+            # model's word over a desktop frame.
+            return WorkflowResult(
+                success=True,
+                item_id=item_id,
+                summary=f"detected={value} target={target} verified=True (mark unmeasurable: {mdata.get('note')}; "
+                        f"witness is the model's word alone)",
+                data={"value": value, "target": target, "verified": True, "measured": mdata,
+                      "witness": "model word only"},
+            )
+
+        # Cannot read it is not the same claim as it is wrong: neither witness settles it, so the item has no verdict.
         return WorkflowResult(
-            success=verified,
+            success=True,
             item_id=item_id,
-            summary=f"detected={value} target={target} verified={verified}",
-            data={"value": value, "target": target, "verified": verified},
+            summary=f"the applet's mark could not be measured ({mdata.get('note')}), and the model read "
+                    f"{value!r} for target {target!r}: no witness, so no verdict",
+            data={"value": value, "target": target, "verified": None, "measured": mdata,
+                  "skipped": True},
         )
