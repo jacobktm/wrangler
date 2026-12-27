@@ -257,6 +257,18 @@ class TestAModelWordAloneCannotCarryAVerdict:
         assert "pytest.skip" in applet, "an unmeasurable mark is a skip, never a product failure"
         assert "detect_power_profile(" not in applet, "the settings-page detector answers no product claim"
 
+    def test_the_archive_contains_the_decided_value(self):
+        """Bundle `f55c0f` archived `selected: None` for items the live read had just confirmed from a mark:
+        the json was written before the marked row's label was folded into `selected`.  Whoever reads the
+        bundle afterwards must see the value that decided the verdict, not only the read that fed it.
+        """
+        source = (REPO / "workflows" / "system76_power" / "gui.py").read_text()
+        body = source.split("def read_menu_selection")[1].split("def detect_graphics_mode")[0]
+
+        assert 'outcome["selected"]' in body and 'save_detection(item_id, "verify", outcome' in body
+        assert body.index('outcome["selected"]') < body.index('save_detection(item_id, "verify", outcome'), (
+            "the archive has to be written after the decided value exists")
+
     def test_the_open_verifies_the_panel_it_opened(self):
         """Measured on 24.04: one calibrated click is a memory, not a measurement of the tray.
 

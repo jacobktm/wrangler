@@ -857,6 +857,19 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
                                         for entry in measured["entries"]],
                             "note": measured.get("note")})
 
+            # The decided value is computed BEFORE the evidence is written.  Measured on bundle f55c0f: the
+            # archived read carried `selected: None` for items the live read had just confirmed from a mark,
+            # because the archive was written before this value existed - a reader of the bundle could not
+            # see the number that decided the verdict.
+            label = (measured["entries"][measured["marked"]] or {}).get("label") if measured["marked"] is not None else None
+            if label:
+                outcome["label"] = label
+                outcome["selected"] = flavor.normalize_profile(label.lower())
+            elif measured["marked"] is None:
+                outcome.setdefault("note", measured.get("note"))
+            else:
+                outcome["note"] = ("the marked row's label could not be read: that is unreadable, not unselected")
+
             if self.artifacts is not None and shot is not None:
                 # Archived on every path, including the ones where the measurement gives up: that is exactly when
                 # someone has to work out what the read saw.  An early version returned before saving anything on
@@ -872,13 +885,6 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
             if measured["marked"] is None:
                 return WorkflowResult(success=False, item_id=item_id,
                                       summary=f"no single marked row ({measured.get('note')})", data=outcome)
-
-            label = (measured["entries"][measured["marked"]] or {}).get("label")
-            outcome["label"] = label
-            if label:
-                outcome["selected"] = flavor.normalize_profile(label.lower())
-            else:
-                outcome["note"] = ("the marked row's label could not be read: that is unreadable, not unselected")
         finally:
             try:
                 self.pre_open_clear()
