@@ -258,7 +258,10 @@ not to cosmic-settings: the failure was my seconds pattern rejecting the clock `
 drawing (fixed by `_seconds_in`: punctuation-only tolerance, and `True`/`False`/`None` so "no seconds" and "cannot
 read the seconds" remain different claims), and the skip is the added volume-drag probe on this box, reported with
 the aim numbers it produced (`target 94, channels {'front-left': 49, 'front-right': 41}`) rather than as a sound
-finding.
+finding.  **Re-run at a later digest after the window-floor unification** (bundle `20261227T155504Z-12ec49`): again
+**33 outcomes, all passed, `not_run: 0`, `Run status: passed`** - including both display-rearrange halves, the items
+most dependent on adopting a real window rather than a panel-clock region, so the shared `_window_from_boxes` +
+`MIN_WINDOW_AREA_PX` rule is green end to end on this box.
 
 **26.04's whole collection at the current digest** (bundle `20261227T023558Z-b684db`, digest `367918661e5fcd09`):
 **31 passed, 2 skipped, 0 failed, `not_run: 0`, `Run status: passed`** - the best 26.04 result on record, and the
