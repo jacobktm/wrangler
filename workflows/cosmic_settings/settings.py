@@ -414,7 +414,10 @@ class CosmicSettingsWorkflow(Workflow):
             if opened is None:
                 return WorkflowResult(False, item_id, "no frame after launching COSMIC Settings")
             total, boxes = changed(self.baseline, opened)
-            self.window = boxes[0] if boxes else None
+            adopted, why = self._window_from_boxes(boxes)
+            if adopted is None and why:
+                print(f"  [cosmic] launch {launch}: {why}", flush=True)
+            self.window = adopted
             landed = None
             if self.window:
                 here = output_at(self.outputs, self.window[0] + self.window[2] // 2,
@@ -450,7 +453,13 @@ class CosmicSettingsWorkflow(Workflow):
 
         placed, _ = self._shoot(item_id, "setup", "04-placed", evidence=True)
         total, boxes = (changed(self.baseline, placed) if placed is not None else (0, []))
-        self.window = boxes[0] if boxes else self.window
+        adopted, why = self._window_from_boxes(boxes)
+        if adopted is None and why:
+            # Said out loud because the alternative is a silent substitution: this line used to be
+            # `self.window = boxes[0] if boxes else self.window`, which would record whatever the diff found first -
+            # on 2026-12-27, in the probe's copy of this path, a `17 x 13` panel-clock region.
+            print(f"  [cosmic] no window-shaped region after placing the window: {why}", flush=True)
+        self.window = adopted if adopted is not None else self.window
         focused = None
         if self.window:
             center = (self.window[0] + self.window[2] // 2, self.window[1] + self.window[3] // 2)
@@ -1206,6 +1215,24 @@ class CosmicSettingsWorkflow(Workflow):
     #: needs a window-shaped measurement.
     MIN_WINDOW_AREA_PX = 100_000
 
+    def _window_from_boxes(self, boxes: list[list[int]]) -> tuple[list[int] | None, str | None]:
+        """Decide whether a frame diff actually found a window.  Returns the box, or why it did not.
+
+        Every place that adopts a window from a diff goes through here, because the failure is not rare: a launch
+        that produced **no window** still changes *something*, and the first probe of this took `boxes[0]` on faith
+        and recorded `17 x 13` at `[985, 10]` - the panel's clock digits - as "the window on eDP-1".  The probe's own
+        launcher reproduced that signature twice on 2026-12-27, and `open_settings` had the same unguarded
+        `boxes[0]` in its placement path, where a box like that would have been reported as the session's window and
+        then aimed at.
+        """
+        box = boxes[0] if boxes else None
+        if box is None:
+            return None, "nothing differs from the windowless baseline"
+        if box[2] * box[3] < self.MIN_WINDOW_AREA_PX:
+            return None, (f"the largest changed region is {box[2]}x{box[3]}, below {self.MIN_WINDOW_AREA_PX} px: "
+                          f"that is not a window")
+        return box, None
+
     def measure_window(self, *, item_id: str, step: str = "window-box") -> dict[str, Any]:
         """Where the open window is now: its box, and the output under its centre.
 
@@ -1220,13 +1247,9 @@ class CosmicSettingsWorkflow(Workflow):
         if frame is None:
             return {"window": None, "on": None, "note": "no frame"}
         _total, boxes = changed(self.baseline, frame)
-        box = boxes[0] if boxes else None
-        if box and box[2] * box[3] < self.MIN_WINDOW_AREA_PX:
-            return {"window": None, "on": None, "found": box,
-                    "note": f"the largest changed region is {box[2]}x{box[3]}, below "
-                            f"{self.MIN_WINDOW_AREA_PX} px: that is not a window"}
-        if not box:
-            return {"window": None, "on": None, "note": "nothing differs from the windowless baseline"}
+        box, note = self._window_from_boxes(boxes)
+        if box is None:
+            return {"window": None, "on": None, "found": boxes[0] if boxes else None, "note": note}
         self.window = box
         return {"window": box, "on": self._output_of_window()}
 

@@ -425,3 +425,57 @@ class TestTheProbePrintsWhatItMeasured:
         assert summary["C"] == [[431, 161, 1059, 798]], (
             f"phase C's measurement is under `placement`, and a summary that drops it reads as 'nothing changed': "
             f"{summary['C']}")
+
+
+class TestAWindowClaimNeedsAWindowShapedRegion:
+    """`_window_from_boxes` is the one rule, and every placement path has to pass through it.
+
+    The same signature has now appeared three times: a launch that produced **no window** still leaves a diff, and its
+    largest region is `17 x 13` px at `[985, 10]` - the panel's clock digits.  Probe `20261226T061428Z-a7e019`
+    reported that box as "the window on eDP-1" and called the phase a success; probe runs `20261227T065443Z-00364a`
+    and `20261227T073325Z-cc848e` produced it again.  `open_settings` carried the same unguarded `boxes[0]` in two of
+    its own placement paths, where a region like that becomes the box every later click is computed from.
+    """
+
+    @staticmethod
+    def _workflow():
+        from workflows.cosmic_settings.settings import CosmicSettingsWorkflow
+
+        return CosmicSettingsWorkflow(artifacts=None)
+
+    def test_a_panel_clock_region_is_not_a_window(self):
+        box, note = self._workflow()._window_from_boxes([[985, 10, 17, 13]])
+
+        assert box is None, "17 x 13 px is not a settings window, whatever else changed on screen"
+        assert note and "17x13" in note, f"and the reason has to be stated: {note!r}"
+
+    def test_a_measured_settings_window_passes_the_floor(self):
+        boxes = [[2353, 131, 1057, 797], [1184, 1136, 62, 56], [3710, 9, 16, 9]]
+        box, note = self._workflow()._window_from_boxes(boxes)
+
+        assert box == [2353, 131, 1057, 797], (
+            "this is the box measured on 24.04 for the settings window on HDMI-A-1; the floor must not refuse it")
+        assert note is None
+
+    def test_no_placement_path_adopts_the_largest_region_on_faith(self):
+        """`boxes[0]` may be *reported*, but only the helper may make one of them the window."""
+        import re
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parent.parent
+        adopt = re.compile(r"(self\.)?window = boxes\[0\]|^\s*box = boxes\[0\]")
+        offenders = []
+        for path in (repo / "workflows" / "cosmic_settings" / "settings.py",
+                     repo / "probes" / "window_placement.py"):
+            lines = path.read_text().splitlines()
+            helper = next((i for i, line in enumerate(lines) if "def _window_from_boxes" in line), None)
+            end = next((i for i in range(helper + 1, len(lines))
+                        if lines[i].startswith("    def ")), len(lines)) if helper is not None else 0
+            for number, line in enumerate(lines, start=1):
+                if line.lstrip().startswith("#"):
+                    continue
+                if adopt.search(line) and not (helper is not None and helper <= number - 1 < end):
+                    offenders.append(f"{path.name}:{number}: {line.strip()}")
+
+        assert not offenders, (
+            f"these take a diff's largest region as the window without the floor: {offenders}")

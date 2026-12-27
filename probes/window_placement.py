@@ -85,12 +85,15 @@ def measure(workflow: CosmicSettingsWorkflow, label: str, artifacts: RunArtifact
     from harness.gui.framediff import changed
 
     _total, boxes = changed(workflow.baseline, frame) if frame is not None else (0, [])
-    box = boxes[0] if boxes else None
+    # One rule for "is this diff a window", shared with the workflow, so a phase cannot report a box the workflow
+    # would refuse - and so probe phases A/B/D report `None` with a reason instead of a panel-clock region.
+    box, why = workflow._window_from_boxes(boxes)
     landed = None
     if box:
         here = output_at(workflow.outputs, box[0] + box[2] // 2, box[1] + box[3] // 2)
         landed = here.name if here else None
-    record = {"label": label, "window": box, "on": landed, "boxes": [list(b) for b in boxes[:3]]}
+    record = {"label": label, "window": box, "on": landed, "note": why,
+              "boxes": [list(b) for b in boxes[:3]]}
     artifacts.save_detection(ITEM, "verify", record, step=f"placement-{label}")
     print(f"  [{label}] window {box} on {landed} (alive={settings_running()})", flush=True)
     workflow._closed = False
@@ -136,12 +139,10 @@ def open_only(workflow: CosmicSettingsWorkflow, label: str, artifacts: RunArtifa
 
     frame, _ = workflow._shoot(ITEM, "verify", f"{label}-opened")
     _total, boxes = changed(workflow.baseline, frame) if frame is not None else (0, [])
-    for box in boxes:
-        if box[2] * box[3] >= workflow.MIN_WINDOW_AREA_PX:
-            return box
-    print(f"  [{label}] no region at or above {workflow.MIN_WINDOW_AREA_PX} px after launching; "
-          f"largest was {boxes[0] if boxes else 'nothing'}", flush=True)
-    return None
+    box, why = workflow._window_from_boxes(boxes)
+    if box is None:
+        print(f"  [{label}] {why}; largest region found was {boxes[0] if boxes else 'nothing'}", flush=True)
+    return box
 
 
 def shortcut_defaults() -> list[str]:
