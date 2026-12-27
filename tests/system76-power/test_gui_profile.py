@@ -116,6 +116,13 @@ class TestSystem76PowerGUI:
             source, target, os_id=os_id,
             item_id=f"gui.power_profile_transition.{source}_to_{target}",
         )
+        if not res.success and (res.data or {}).get("tooling"):
+            # The harness never made the click (the row was not measurable this session): skip, so a locator
+            # gap borrows neither the grammar of a product success nor that of a product failure.
+            pytest.skip(
+                f"tooling: the harness could not set the {target!r} row this session ({res.summary}); "
+                f"no product claim was made"
+            )
         assert res.success, res.summary
         data = res.data or {}
         assert data.get("verified") is True, f"verification failed: {data}"

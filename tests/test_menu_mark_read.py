@@ -273,6 +273,30 @@ class TestAModelWordAloneCannotCarryAVerdict:
         assert body.index('outcome["selected"]') < body.index('save_detection(item_id, "verify", outcome'), (
             "the archive has to be written after the decided value exists")
 
+    def test_the_setter_clicks_measured_geometry_not_stored_fractions(self):
+        """Bundle `e81a9b` (24.04): the setter clicked a fraction `(0.955, 0.12)` remembered from an older
+        arrangement onto a panel it never verified was open, the CLI stayed `balanced` through all four GUI
+        transitions, and the old code still returned `success=True`.  A silent setter makes every downstream
+        "the GUI changed the profile" claim green-and-false.
+        """
+        source = (REPO / "workflows" / "system76_power" / "gui.py").read_text()
+        body = source.split("def set_power_profile_gui")[1].split("def set_graphics_mode_gui")[0]
+
+        assert "_open_verified_menu" in body and "read_marked_row" in body, (
+            "both the panel and the row must be measured before a click happens")
+        assert "get_profile_coords" not in body, (
+            "a stored fraction may not click the menu: the tray drifts between sessions")
+        assert 'outcome["tooling"] = True' in body, (
+            "a locator gap must be marked tooling - never product success, never product refusal")
+        assert "row_band" in body and "archive(" in body, "the measured click's geometry must be archived"
+
+        transition = source.split("def transition_perf_profile")[1].split("def _record_verdict")[0]
+        assert '"tooling": True' in transition, "the tooling flag must survive the transition's wrapping"
+
+        test = (REPO / "tests" / "system76-power" / "test_gui_profile.py").read_text()
+        tbody = test.split("def test_gui_perf_profile_transition")[1].split("def test_detect_graphics_mode")[0]
+        assert "pytest.skip" in tbody and "tooling" in tbody, "a tooling gap skips the transition item"
+
     def test_the_open_verifies_the_panel_it_opened(self):
         """Measured on 24.04: one calibrated click is a memory, not a measurement of the tray.
 
@@ -280,10 +304,10 @@ class TestAModelWordAloneCannotCarryAVerdict:
         all on the HDMI edge); another session opened notifications at the eDP edge from the same click
         (bundle 1bb284).  So the candidate list is tried until the opened panel **reads** as power-related, the
         wrong popup is dismissed before the next try, and a exhausted search says `locator failed` - never
-        "nothing is selected".
+        "nothing is selected".  The search now lives in `_open_verified_menu`, shared by reading and setting.
         """
         source = (REPO / "workflows" / "system76_power" / "gui.py").read_text()
-        body = source.split("def read_menu_selection")[1].split("def detect_graphics_mode")[0]
+        body = source.split("def _open_verified_menu")[1].split("def read_menu_selection")[0]
 
         assert "panel_says_power" in body and "attempts" in body, (
             "the opened panel has to be classified by what it says, and every try recorded")

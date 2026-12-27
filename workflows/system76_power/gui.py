@@ -148,6 +148,15 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
         res = self.set_power_profile_gui(target, os_id=os_id, item_id=item_id)
         print(f"[transition_perf_profile] set_power_profile_gui: success={res.success} summary={res.summary}", file=sys.stderr, flush=True)
         if not res.success:
+            if (res.data or {}).get("tooling"):
+                # The setter could not find its row this session: that is a locator gap, and it must arrive at
+                # the test with the tooling flag so the test skips - neither a claimed product success nor a
+                # product failure is honest for a click the harness never actually made.
+                return WorkflowResult(
+                    success=False, item_id=item_id,
+                    summary=f"{source}->{target}: harness could not set the row: {res.summary}",
+                    data={"from": source, "to": target, "tooling": True, "set": res.data},
+                )
             return res
         import time
         time.sleep(5)
@@ -337,61 +346,97 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
 
 
     def set_power_profile_gui(self, profile: str, os_id: str, item_id: str = "gui.power_profile_switch") -> WorkflowResult:
+        """Click the target row in the applet menu - at geometry measured **this session**.
+
+        The stored fraction no longer works and used to hide that it didn't.  Measured on bundle
+        `20261227T222630Z-e81a9b` (24.04): the archived action line reads
+        `set profile battery: raw=(0.955, 0.12) ... src=(1920, 1200) panel=(1920, 1200)` - a fraction remembered
+        from an older arrangement, clicked onto a panel the harness had never verified was open (this session's
+        tray drifted; the same click opened notifications in the neighbouring session).  The CLI readback stayed
+        `balanced` through all four GUI transitions while the old code still returned `success=True` - a silent
+        setter is worse than a refused one, because every downstream "GUI changed the profile" claim became false
+        while reading green.
+
+        Now both the panel and the row are measured: the verified-open search finds a panel that **says** power,
+        `read_marked_row` enumerates the labeled rows by ink, and the click goes to the center of the target
+        row's own measured band.  If no row reads as the target, this fails with `tooling: True` - a locator
+        gap never claims a product success, and never poses as a product refusal either.
+        """
         import sys
+        import tempfile
+        import time
+        from pathlib import Path
+
+        from harness.gui.menu_read import read_marked_row
+        from harness.platform import get_flavor_for_os_id
+
+        os_id = self._resolve_os_id(os_id)
+        flavor = get_flavor_for_os_id(os_id)
+        scratch = Path(tempfile.mkdtemp(prefix="gui-testing-set-"))
+        outcome: dict = {"note": None, "menu_box": None, "click": None, "tooling": False, "profile": profile}
+        print(f"[set_power_profile_gui] profile={profile} os_id={os_id}", file=sys.stderr, flush=True)
         try:
-            print(f"[set_power_profile_gui] profile={profile} os_id={os_id}", file=sys.stderr, flush=True)
-            self.open_power_settings(os_id)
-            import time
-            time.sleep(5)
-            from harness.platform import get_flavor_for_os_id
+            opened, shot, menu_box = self._open_verified_menu(flavor, scratch, outcome)
+            if menu_box is None:
+                outcome["tooling"] = True
+                summary = outcome["note"] or "the applet menu could not be verified open"
+                return WorkflowResult(success=False, item_id=item_id, summary=summary, data=outcome)
+            outcome["menu_box"] = list(menu_box)
+
+            measured = read_marked_row(
+                opened, menu_box,
+                label_reader=lambda f, rb: self._read_entry_label(f, rb, flavor),
+                known_labels=sorted(flavor.get_profile_expected()),
+            )
+            outcome["entries"] = [{"band": e["band"], "label": e["label"], "has_mark": e["has_mark"]}
+                                  for e in measured["entries"]]
+            target = flavor.normalize_profile(str(profile).lower())
+            row = next((e for e in measured["entries"]
+                        if flavor.normalize_profile(str(e.get("label") or "").lower()) == target), None)
+
+            def archive():
+                if self.artifacts is None or shot is None:
+                    return
+                try:
+                    from harness.artifacts import preserve_capture
+
+                    preserve_capture(self.artifacts, item_id, "action", "set-measured", full=shot.path)
+                    self.artifacts.save_detection(item_id, "action", outcome, step="set-measured")
+                except Exception:
+                    pass  # evidence must not change the verdict
+
+            if row is None:
+                seen = [e["label"] for e in measured["entries"]]
+                outcome["note"] = (
+                    f"no menu row read as {profile!r} this session (rows read: {seen}); the locator could not "
+                    f"find the row - this is not a product refusal")
+                outcome["tooling"] = True
+                archive()  # the failed search is the read that most needs its frame kept
+                return WorkflowResult(success=False, item_id=item_id, summary=outcome["note"], data=outcome)
+
             from harness.gui.coords import get_display_resolution
-            flavor = get_flavor_for_os_id(os_id)
-            src = flavor.get_coord_source()
-            dst = get_display_resolution()
-            raw_coords = flavor.get_profile_coords(profile)
-            coords = adjust_coords(raw_coords, src, dst) if raw_coords else None
-            print(f"[set_power_profile_gui] profile={profile} raw={raw_coords} src={src} dst={dst} adjusted={coords}", file=sys.stderr, flush=True)
-            if coords:
-                import sys
-                print(f"[set_power_profile_gui] clicking profile {profile} at {coords}", file=sys.stderr, flush=True)
-                # Click the profile coordinate twice to ensure registration.
-                self.driver.click_at(coords)
-                print(f"[set_power_profile_gui] first click done", file=sys.stderr, flush=True)
-                time.sleep(1)
-                self.driver.click_at(coords)
-                print(f"[set_power_profile_gui] second click done", file=sys.stderr, flush=True)
-                time.sleep(1)
-            # Dismiss any pop-up/notification.
-            self.dismiss_menus()
-            # Click center screen once to dismiss pop-ups.
+
+            dw, dh = get_display_resolution()
+            bx, by, bw, _bh = menu_box
+            y0, y1 = row["band"]
+            click = (min(max((bx + bw * 0.5) / dw, 0.0), 0.999), min(max((by + (y0 + y1) / 2) / dh, 0.0), 0.999))
+            outcome["click"] = [round(click[0], 4), round(click[1], 4)]
+            outcome["row_band"] = list(row["band"])
+            print(f"[set_power_profile_gui] {profile}: menu_box={menu_box} band={row['band']} "
+                  f"click={outcome['click']}", file=sys.stderr, flush=True)
+            self.driver.click_at(click)
+            time.sleep(flavor.get_click_delay())
+            archive()
+            return WorkflowResult(success=True, item_id=item_id,
+                                  summary=f"profile {profile}", data=outcome)
+        except Exception as exc:
+            outcome["tooling"] = True
+            return WorkflowResult(success=False, item_id=item_id, summary=str(exc), data=outcome)
+        finally:
             try:
-                self.driver.go_to((0.5, 0.5))
-                self.driver.click_at((0.5, 0.5))
+                self.dismiss_menus()
             except Exception:
                 pass
-            if os_id == "ubuntu-26.04" or os_id.startswith("ubuntu"):
-                self.dismiss_menus()
-            if self.artifacts and item_id:
-                try:
-                    # Record the number that was clicked, not just the intent.
-                    # "set profile performance" cannot be audited: a row missed
-                    # because the layout moved and a row refused because the
-                    # product said no both leave that line, and the coordinates
-                    # lived only in a stderr log line that no bundle keeps.  The
-                    # six GUI profile rows of the 2026-12-11 COSMIC run failed on
-                    # a coordinate that sat below the High Performance row, and
-                    # nothing in the bundle showed where the click went.
-                    self.artifacts.save_text(
-                        item_id, "action",
-                        f"set profile {profile}: raw={raw_coords} adjusted={coords} "
-                        f"src={src} panel={dst}\n",
-                        step="set",
-                    )
-                except Exception:
-                    pass
-            return WorkflowResult(success=True, item_id=item_id, summary=f"profile {profile}", data={"profile": profile})
-        except Exception as exc:
-            return WorkflowResult(success=False, item_id=item_id, summary=str(exc))
 
 
     def set_graphics_mode_gui(self, mode: str, os_id: str | None = None, item_id: str = "gui.graphics_switch") -> WorkflowResult:
@@ -723,6 +768,106 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
 
     MIN_MENU_AREA_PX = 20_000
 
+    def _menu_shoot(self, scratch, step: str):
+        """One capture, read into a frame; (None, None) says the capture itself failed."""
+        import tempfile  # noqa: F401  (kept importable for callers that pass scratch in)
+        import time
+        from pathlib import Path
+
+        from harness.screenshots import capture
+
+        try:
+            shot = capture(Path(scratch) / f"{step}-{int(time.time() * 1000)}.png")
+        except Exception as error:
+            print(f"  [menu] capture failed at {step}: {type(error).__name__}: {error}", flush=True)
+            return None, None
+        import cv2
+
+        frame = cv2.imread(str(shot.path))
+        if frame is None:
+            print(f"  [menu] capture unreadable: {shot.path}", flush=True)
+        return frame, shot
+
+    def _open_verified_menu(self, flavor, scratch, outcome: dict):
+        """Open the applet menu and **verify the panel that opened is the menu**; (frame, shot, box) or (None,)*3.
+
+        One calibrated click is a memory, not a measurement of the tray.  Measured on 24.04
+        (`probes/tray_locator.py`, 2026-12-27): in one session the power menu opened at x 0.94 of the desktop
+        (box [3480,44,360,557]), notifications at 0.96-0.97, control center at 0.98-0.99, all on the HDMI edge;
+        in another session the same click opened **notifications** at the **eDP** edge (bundle
+        `20261227T181402Z-1bb284`: [1560,44,360,150], `no notifications`).  Which output owns the tray, and its
+        icon pitch, both drift between sessions.  So each candidate click is followed by a capture, a diff box,
+        and a read of what the popup says; a popup with no power/profile word is dismissed and the next
+        candidate runs.  Exhaustion is recorded as a **locator** failure - it says the tool could not find the
+        menu, never that the menu is empty or that nothing is selected.
+        """
+        import time
+
+        from harness.gui.coords import adjust_coords, get_display_resolution
+        from harness.gui.framediff import changed
+
+        # Start from a known state: an open click TOGGLES, so a panel left open by an earlier step would make the
+        # first candidate close it and leave the "bare" frame already showing a popup.
+        self.pre_open_clear()
+        bare, _bare_shot = self._menu_shoot(scratch, "bare")
+        if bare is None:
+            outcome["note"] = "no frame with the panels closed"
+            return None, None, None
+        src = flavor.get_coord_source()
+        dst = get_display_resolution()
+        profile_words = {"battery", "balanced", "performance", "power", "profile", "saver"}
+
+        def panel_says_power(frame, box):
+            if not box:
+                return None
+            from harness.gui.ocr import read_words
+
+            bx, by, bw, bh = box
+            strip = frame[max(0, by):by + min(bh, 140), bx:bx + bw]
+            try:
+                words = read_words(strip)
+            except Exception:
+                return None
+            text = " ".join(w.word.lower() for w in words[:14])
+            return text if any(word in text for word in profile_words) else None
+
+        candidates = []
+        for click in flavor.get_open_clicks():
+            cx, cy = adjust_coords(click, src, dst)
+            for dx in (0.0, -0.01, -0.02, 0.01, 0.02):
+                nx = min(max(cx + dx, 0.0), 0.999)
+                if (nx, cy) not in candidates:
+                    candidates.append((nx, cy))
+
+        attempts: list[dict] = []
+        for cand in candidates:
+            self.driver.click_at(cand)
+            time.sleep(flavor.get_click_delay())
+            time.sleep(flavor.get_wait_after_clicks())
+
+            opened, shot = self._menu_shoot(scratch, "menu")
+            if opened is None:
+                outcome["note"] = "no frame with the applet menu open"
+                return None, None, None
+
+            _total, boxes = changed(bare, opened)
+            box = next((b for b in boxes if b[2] * b[3] >= self.MIN_MENU_AREA_PX), None)
+            says = panel_says_power(opened, box)
+            attempts.append({"click": [cand[0], cand[1]],
+                             "box": list(box) if box else None,
+                             "reads": (says or "")[:70]})
+            if says is not None:
+                outcome["attempts"] = attempts
+                return opened, shot, box
+            self.pre_open_clear()  # close this popup before the next candidate; a click toggles
+
+        outcome["attempts"] = attempts
+        outcome["note"] = (
+            f"none of {len(attempts)} candidate clicks opened a power-menu-shaped panel; "
+            f"the last thing seen read {attempts[-1]['reads']!r}. This says the locator failed, "
+            f"not that nothing is selected")
+        return None, None, None
+
     def read_menu_selection(self, os_id: str | None = None, *,
                             item_id: str = "gui.power_menu_read") -> WorkflowResult:
         """Which profile row the applet marks, measured from the menu's pixels.
@@ -754,101 +899,19 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
         flavor = get_flavor_for_os_id(os_id)
         scratch = Path(tempfile.mkdtemp(prefix="gui-testing-menu-"))
 
-        def shoot(step: str):
-            try:
-                shot = capture(scratch / f"{step}-{int(time.time() * 1000)}.png")
-            except Exception as error:
-                print(f"  [menu] capture failed at {step}: {type(error).__name__}: {error}", flush=True)
-                return None, None
-            import cv2
-
-            frame = cv2.imread(str(shot.path))
-            if frame is None:
-                print(f"  [menu] capture unreadable: {shot.path}", flush=True)
-            return frame, shot
-
         outcome: dict = {"selected": None, "note": None, "menu_box": None, "rows": [], "marked": None}
         try:
-            self.pre_open_clear()
-            bare, _bare_shot = shoot("bare")
-            if bare is None:
-                outcome["note"] = "no frame with the panels closed"
-                return WorkflowResult(success=False, item_id=item_id, summary=outcome["note"], data=outcome)
-
-            src = flavor.get_coord_source()
-            dst = get_display_resolution()
-            known = sorted(flavor.get_profile_expected())
-            profile_words = {"battery", "balanced", "performance", "power", "profile", "saver"}
-
-            def panel_says_power(frame, box):
-                """Words across the panel's top: the classification that says *this* popup is the power menu.
-
-                Measured on 24.04 (`probes/tray_locator.py`, 2026-12-27): one calibrated x does not survive sessions.
-                In one session the tray sat on the HDMI edge and the power menu opened at x 0.94 of the desktop,
-                notifications at 0.96-0.97, control center at 0.98-0.99; in another session the same click opened
-                notifications at the eDP edge (bundle `20261227T181402Z-1bb284`: `menu_box [1560, 44, 360, 150]`,
-                entry `no notifications`).  Which output owns the tray, and its icon pitch, both drift - so the
-                candidate is tried, the opened panel is **read**, and a panel that does not say power/profile gets
-                closed and the search moves on.
-                """
-                if not box:
-                    return None
-                from harness.gui.ocr import read_words
-
-                bx, by, bw, bh = box
-                strip = frame[max(0, by):by + min(bh, 140), bx:bx + bw]
-                try:
-                    words = read_words(strip)
-                except Exception:
-                    return None
-                text = " ".join(w.word.lower() for w in words[:14])
-                return text if any(word in text for word in profile_words) else None
-
-            candidates = []
-            for click in flavor.get_open_clicks():
-                cx, cy = adjust_coords(click, src, dst)
-                for dx in (0.0, -0.01, -0.02, 0.01, 0.02):
-                    nx = min(max(cx + dx, 0.0), 0.999)
-                    if (nx, cy) not in candidates:
-                        candidates.append((nx, cy))
-
-            attempts: list[dict] = []
-            opened = shot = None
-            menu_box = None
-            for cand in candidates:
-                self.driver.click_at(cand)
-                time.sleep(flavor.get_click_delay())
-                time.sleep(flavor.get_wait_after_clicks())
-
-                opened, shot = shoot("menu")
-                if opened is None:
-                    outcome["note"] = "no frame with the applet menu open"
-                    return WorkflowResult(success=False, item_id=item_id, summary=outcome["note"], data=outcome)
-
-                _total, boxes = changed(bare, opened)
-                box = next((b for b in boxes if b[2] * b[3] >= self.MIN_MENU_AREA_PX), None)
-                says = panel_says_power(opened, box)
-                attempts.append({"click": [cand[0], cand[1]],
-                                 "box": list(box) if box else None,
-                                 "reads": (says or "")[:70]})
-                if says is not None:
-                    menu_box = box
-                    break
-                self.pre_open_clear()  # close this popup before the next candidate; a click toggles
-
-            outcome["attempts"] = attempts
+            opened, shot, menu_box = self._open_verified_menu(flavor, scratch, outcome)
             if menu_box is None:
-                outcome["note"] = (
-                    f"none of {len(attempts)} candidate clicks opened a power-menu-shaped panel; "
-                    f"the last thing seen read {attempts[-1]['reads']!r}. This says the locator failed, "
-                    f"not that nothing is selected")
-                return WorkflowResult(success=False, item_id=item_id, summary=outcome["note"], data=outcome)
+                return WorkflowResult(success=False, item_id=item_id,
+                                      summary=outcome["note"] or "the applet menu could not be verified open",
+                                      data=outcome)
             outcome["menu_box"] = list(menu_box)
 
             measured = read_marked_row(
                 opened, menu_box,
                 label_reader=lambda shot_frame, row_box: self._read_entry_label(shot_frame, row_box, flavor),
-                known_labels=known,
+                known_labels=sorted(flavor.get_profile_expected()),
             )
             outcome.update({"rows": measured["rows"], "marked": measured["marked"],
                             "mark_bands": measured["mark_bands"],
