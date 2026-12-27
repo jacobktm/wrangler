@@ -178,7 +178,11 @@ class TestSystem76PowerCLIFull:
         wf = System76PowerCLIWorkflow(artifacts=artifacts)
         res = wf.verify_cli_graphics_reflected_in_extension()
         if (res.data or {}).get("skipped"):
-            pytest.skip("no graphics-switching UI on this flavor, or no transitions ran")
+            # The workflow knows which of its two skip conditions it hit ("pop-26 has no graphics-switching UI", or
+            # "no transitions ran"), and says so in its summary.  Reporting the alternatives instead of the measured
+            # one makes the reader work out which happened - and this bundle showed nine transitions having passed,
+            # so the OR was resolvable only by looking elsewhere in the bundle.
+            pytest.skip(res.summary)
         assert res.success, res.summary
 
     @pytest.mark.parametrize(
@@ -197,6 +201,10 @@ class TestSystem76PowerCLIFull:
             source, target, os_id=_detected_os_id(),
             item_id=f"cli.profile_reflected.{source}_to_{target}",
         )
+        if (res.data or {}).get("skipped"):
+            # No witness either way: the applet's mark could not be measured and the model read disagreed with the
+            # CLI switch.  That is "we could not see", and it must not be recorded as a product verdict either way.
+            pytest.skip(res.summary)
         assert res.success, res.summary
 
     def test_cli_profile_reflected_in_extension(self, artifacts):

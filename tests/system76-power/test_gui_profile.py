@@ -159,7 +159,8 @@ class TestSystem76PowerGUI:
         schemes.)
         """
         if not _supports_graphics_ui():
-            pytest.skip("no graphics-switching UI on this flavor")
+            pytest.skip(f"{_os_id()} exposes no graphics-switching UI (the flavor declares "
+                        f"supports_graphics_switching=false); the CLI transition chain covers these edges")
         wf = System76PowerGUIWorkflow(artifacts=artifacts)
         res = wf.transition_graphics(source, target, os_id=_os_id())
         assert res.success, res.summary

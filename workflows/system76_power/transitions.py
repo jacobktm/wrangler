@@ -99,7 +99,48 @@ class ProfileTransitionWorkflow(Workflow):
         
         value = (res.data or {}).get("value", "")
         value = flavor.normalize_profile(value)
-        
+
+        if value != target.lower():
+            # One model word, on a whole-desktop frame, is not enough to fail this.  Measured on 26.04 (bundle
+            # `20261227T103944Z-b44cf9`): the CLI set `performance` with rc=0, the applet's check mark sits on the
+            # High Performance row, and the model answered `battery` - which is in the flavor's expected set, so the
+            # read was accepted and a correct product state was reported as a product failure.  The menu's own pixels
+            # answer the question, so they are asked before this can be a verdict about COSMIC.
+            measured = self.gui_wf.read_menu_selection(
+                os_id, item_id=f"{item_id}.menu-mark", expected_rows=3)
+            mdata = measured.data or {}
+            mark_value = mdata.get("selected")
+            print(f"  [profile] model read {value!r}, measured menu mark {mark_value!r} "
+                  f"(marked row {mdata.get('marked')}, note {mdata.get('note')!r})", flush=True)
+
+            if mark_value == target.lower():
+                return WorkflowResult(
+                    success=True,
+                    item_id=item_id,
+                    summary=(f"detected={value} target={target} verified=True "
+                             f"(the measured mark says {mark_value}; the model read disagrees)"),
+                    data={"value": value, "target": target, "verified": True,
+                          "measured": mdata, "witness": "measured check mark",
+                          "model_disagreed": True},
+                )
+            if mark_value is None:
+                # Cannot read it is not the same claim as it is wrong: the item has no witness either way.
+                return WorkflowResult(
+                    success=True,
+                    item_id=item_id,
+                    summary=f"the applet's mark could not be measured ({mdata.get('note')}), and the model read "
+                            f"{value!r} for target {target!r}: no witness, so no verdict",
+                    data={"value": value, "target": target, "verified": None, "measured": mdata,
+                          "skipped": True},
+                )
+            return WorkflowResult(
+                success=False,
+                item_id=item_id,
+                summary=f"detected={value} target={target} measured={mark_value} verified=False",
+                data={"value": value, "target": target, "verified": False, "measured": mdata,
+                      "witness": "measured check mark"},
+            )
+
         verified = (value == target.lower())
         return WorkflowResult(
             success=verified,

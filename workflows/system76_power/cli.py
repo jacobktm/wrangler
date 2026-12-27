@@ -414,10 +414,14 @@ class System76PowerCLIWorkflow(Workflow, GraphicsTransitionMixin):
         res = ProfileTransitionWorkflow(artifacts=self.artifacts).validate_profile(
             target, os_id, item_id=item_id,
         )
+        verified = (res.data or {}).get("verified")
         self.persist_state(item_id, "state", {
             "kind": "profile_reflected",
             "target": target,
-            "verified": bool(res.success),
+            # `None` is kept as `None`: an applet whose mark could not be measured is not a verified reflection, and
+            # the aggregate below counts it as "no witness" rather than as a pass or a refusal.
+            "verified": verified,
+            "witness": (res.data or {}).get("witness"),
             "summary": res.summary,
         })
         return res

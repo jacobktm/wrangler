@@ -726,6 +726,123 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
             data={"profile": label},
         )
 
+    MIN_MENU_AREA_PX = 20_000
+
+    def read_menu_selection(self, os_id: str | None = None, *, item_id: str = "gui.power_menu_read",
+                            expected_rows: int = 3) -> WorkflowResult:
+        """Which profile row the applet marks, measured from the menu's pixels.
+
+        This exists because a model's word failed a product verdict it had no business making.  Bundle
+        `20261227T103944Z-b44cf9` on 26.04: `system76-power profile performance` returned 0, the applet's check mark
+        sits on the **High Performance** row (mark ink `y 258-265`, inside that row's label ink `248-279`, with no
+        mark ink in the other two rows), and `test_cli_profile_reflected[battery_to_performance]` still **failed** -
+        because the model, asked about the whole 2560x1440 desktop, answered `battery`.  `battery` is in that
+        flavor's expected set, so attempt 0 was accepted and the run reported a correct product state as a product
+        failure.  The frame it was asked about also carries the applet header "Battery 100%", which is exactly the
+        lure that makes one free-text answer a weak witness.
+
+        The mark is not a word, so it is measured: the menu's box comes from the diff the open click causes, its
+        entries from ink bands in the label column, and the selection from mark ink inside one entry.  Only the
+        marked row's **label** still needs a reader, and that is asked for on a crop of one row, not a desktop.
+        """
+        import tempfile
+        import time
+        from pathlib import Path
+
+        from harness.gui.coords import get_display_resolution
+        from harness.gui.framediff import changed
+        from harness.gui.menu_read import read_marked_row
+        from harness.platform import get_flavor_for_os_id
+        from harness.screenshots import capture
+
+        os_id = self._resolve_os_id(os_id)
+        flavor = get_flavor_for_os_id(os_id)
+        scratch = Path(tempfile.mkdtemp(prefix="gui-testing-menu-"))
+
+        def shoot(step: str):
+            try:
+                shot = capture(scratch / f"{step}-{int(time.time() * 1000)}.png")
+            except Exception as error:
+                print(f"  [menu] capture failed at {step}: {type(error).__name__}: {error}", flush=True)
+                return None, None
+            import cv2
+
+            frame = cv2.imread(str(shot.path))
+            if frame is None:
+                print(f"  [menu] capture unreadable: {shot.path}", flush=True)
+            return frame, shot
+
+        outcome: dict = {"selected": None, "note": None, "menu_box": None, "rows": [], "marked": None}
+        try:
+            self.pre_open_clear()
+            bare, _bare_shot = shoot("bare")
+            if bare is None:
+                outcome["note"] = "no frame with the panels closed"
+                return WorkflowResult(success=False, item_id=item_id, summary=outcome["note"], data=outcome)
+
+            src = flavor.get_coord_source()
+            dst = get_display_resolution()
+            for click in flavor.get_open_clicks():
+                self.driver.click_at(adjust_coords(click, src, dst))
+                time.sleep(flavor.get_click_delay())
+            time.sleep(flavor.get_wait_after_clicks())
+
+            opened, shot = shoot("menu")
+            if opened is None:
+                outcome["note"] = "no frame with the applet menu open"
+                return WorkflowResult(success=False, item_id=item_id, summary=outcome["note"], data=outcome)
+
+            _total, boxes = changed(bare, opened)
+            menu_box = boxes[0] if boxes else None
+            if not menu_box or menu_box[2] * menu_box[3] < self.MIN_MENU_AREA_PX:
+                outcome["note"] = (f"the open click changed no menu-shaped region (largest {menu_box}); "
+                                   f"this says the menu was not on screen, not that nothing is selected")
+                return WorkflowResult(success=False, item_id=item_id, summary=outcome["note"], data=outcome)
+            outcome["menu_box"] = list(menu_box)
+
+            measured = read_marked_row(opened, menu_box, expected_rows=expected_rows)
+            outcome.update({"rows": measured["rows"], "marked": measured["marked"],
+                            "mark_bands": measured["mark_bands"], "note": measured.get("note")})
+            if measured["marked"] is None:
+                return WorkflowResult(success=False, item_id=item_id,
+                                      summary=f"no single marked row ({measured.get('note')})", data=outcome)
+
+            label = None
+            crop_box = measured.get("row_crop")
+            if crop_box:
+                from harness.cosmic.rows import crop_box as cut
+                from harness.gui.ocr import ocr_line
+
+                strip = cut(opened, crop_box)
+                if strip is not None and strip.size:
+                    label = (ocr_line(strip, [0, 0, strip.shape[1], strip.shape[0]]) or "").strip()
+            outcome["label"] = label
+            if label:
+                outcome["selected"] = flavor.normalize_profile(label.lower())
+            else:
+                outcome["note"] = ("the marked row's label could not be read: that is unreadable, not unselected")
+
+            if self.artifacts is not None and shot is not None:
+                try:
+                    from harness.artifacts import preserve_capture
+
+                    preserve_capture(self.artifacts, item_id, "verify", "menu-marked-row", full=shot.path)
+                    self.artifacts.save_detection(item_id, "verify", outcome, step="menu-mark-measured")
+                except Exception:
+                    pass
+        finally:
+            try:
+                self.pre_open_clear()
+            except Exception:
+                pass
+
+        return WorkflowResult(
+            success=outcome["selected"] is not None,
+            item_id=item_id,
+            summary=f"marked row {outcome['marked']} label={outcome.get('label')!r} selected={outcome['selected']}",
+            data=outcome,
+        )
+
     def detect_graphics_mode(
         self,
         os_id: str | None = None,
