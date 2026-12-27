@@ -205,6 +205,31 @@ The same run exposed two more of my faults:
   seen-and-not, **no witness** — and reports `no witness: performance` as a skip unless something was actually seen to
   go wrong.  A tooling gap may not borrow the grammar of a product finding.
 
+## The mark read, end to end on the real applet: the false failures are passes with a pixel witness
+
+Bundle `20261227T155456Z-fa5199` (26.04, `-k profile_reflected`): **7 passed, not_run 0** — including both
+`*_to_performance` items that bundle `...b44cf9` had failed.  Their state files say `verified: True, witness: 'measured
+check mark'`, and the measurement record shows exactly why it can be trusted:
+
+    marked= 3  note= None
+       [70, 97]  'w ener'                          -
+       [141,171] 'battery'                         -
+       [194,225] ''                                -
+       [248,279] 'performance'                     mark
+       [314,337] '|e'                        mark  (excluded: not a profile label)
+       [358,377] ''                          mark  (excluded)
+       [419,458] 'discrete gpu is active and can reduce'  mark  (excluded)
+       [497,551] 'applications using nvidia' mark  (excluded)
+
+The check mark was found inside the entry whose label reads as `performance`; four other regions carry mark ink and
+were excluded because what they say is not a profile name — including the OCR garbage from the header (`w ener`) and
+from a slider value (`|e`), which matches nothing and therefore cannot win.  That is the classification working as
+designed on ink, not on a remembered answer.
+
+Two things were fixed after that deploy and still need one box run: `read_words` replacing `ocr_line` for the label
+line, and `validate_profile` measuring the mark on the **agreement** path too, so a hallucinated match no longer
+carries the item on one word.
+
 ## The self-tests on the boxes caught five things, one of them a real flaw
 
 Both boxes ran the offline self-tests at the new digest: `5 failed, 224 passed`.  I wrote four of the five failures,

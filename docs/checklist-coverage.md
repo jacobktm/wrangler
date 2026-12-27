@@ -147,7 +147,10 @@ Two runs at the same digest, one per box, with the destructive/reboot half **ena
   `battery` for the whole desktop, and that word is in the flavor's expected set, so the read was accepted.  The item's
   witness is now a **measured mark position** with the label read on a one-row crop; a model word alone can no longer
   fail it, and an unmeasurable mark comes back as *no witness* (skipped, `verified: None` persisted) rather than as a
-  product verdict.  Recorded in full in `docs/run-record-2026-12-27.md`.
+  product verdict.  **Re-run after the fix, bundle `20261227T155456Z-fa5199`: 7 passed, `not_run: 0`** - both
+  `*_to_performance` items pass with `witness: 'measured check mark'`, the mark measured inside the entry whose label
+  reads `performance`, four other mark-ink regions excluded because what they say is not a profile name.  Recorded in
+  full in `docs/run-record-2026-12-27.md`.
 
 The 26.04 failure is the same fault as the 24.04 one, so the two runs corroborate
 each other rather than adding a second problem: `docs/cosmic-platform.md` carries the
