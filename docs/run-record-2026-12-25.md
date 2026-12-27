@@ -1981,3 +1981,47 @@ press at the fraction of a measured track - is systematically unavailable on thi
 read sees only the accent fill and never the unfilled remainder, so `track_complete` is false.  That is a locator gap
 with a stated reason, recorded in the bundle instead of being reconstructed by me from a sibling JSON, which is what
 the whole change was for.
+
+## `MoveToOutput` is now measured, both legs
+
+Probe `20261227T071247Z-d0164b` on 24.04, judged only by the window box the measurement re-reads:
+
+```
+start     window [2353, 131, 1057, 797] on HDMI-A-1
+          re-opening: the same box to the pixel (memory, measured again)
+leg away  Super+Shift+Alt+Right -> [2353, 130, 1057, 797] on HDMI-A-1   reached=True, 1 press
+leg back  Super+Shift+Alt+Left  -> [431, 144, 1053, 793] on eDP-1       reached=True, 1 press
+VERDICT phase E: window [431, 144, 1053, 793] on eDP-1; reached eDP-1=True
+```
+
+That is the lever this suite depends on, and until now it had only ever been *wired*: every earlier run either did not
+need it (`moved_by_chord: false`) or could not reach it.  The away leg matters - a lever tested from a start that is
+already correct proves nothing.
+
+It took two fixes to get the measurement, both about the probe rather than COSMIC:
+
+* **the probe's launcher was weaker than the suite's.** `open_only` types into the COSMIC launcher, waits once, and
+  takes `changed(...)[0]`.  Twice on 2026-12-27 that left **no window on screen**, and phase E then measured the
+  largest changed region - `17 x 13` px at the panel's clock digits - which is the exact signature probe
+  `20261226T061428Z-a7e019` had already recorded.  `open_only` now applies the workflow's `MIN_WINDOW_AREA_PX` floor
+  and says what it rejected, and phase E retries once through `open_settings` (which closes leftovers, re-waits,
+  records each attempt, and in this run moved the window to eDP-1 by the chord itself).  Without the retry, phase E
+  would have printed `attempted: False` for a third time.
+* **the probe's printed verdict contradicted its own phases.** The closing line was one comprehension taking
+  `item.get("window")` from every result whatever its shape, so it printed `'D': None, 'E': None` while the lines
+  above it reported both legs reaching.  `_summary` now states each phase in its own shape (D keyed by output, E with
+  `start`/`end`/both legs, C under `placement`), pinned by three tests that load the probe by path.
+
+## 24.04's panel text: OCR reads nothing legible, and the model is what recovers it
+
+From the whole-collection log (`cosmic-2404-full4`): **17** `[band] nothing readable in any top band read` lines, with
+the OCR output being things like `['jp ad']`, `['SSO']` and `['[Workspaces', '', '', 'See', 'aa =', '_ KT TE']` - the
+panel's own words half-seen and the clock digits not at all.  **5** model reads followed, and **0** "the model read no
+text".  No item skipped for an illegible panel, and the run had no skips at all.
+
+So on this box - 3840x1200 frame, eDP-1 at scale 2, panel text at 13 px - the panel-clock claims are carried by the
+model, not by OCR, and the "re-capture once before paying for a model call" rule fires often and rarely helps there.
+Worth knowing when a panel read is questioned: on 24.04 the OCR reading is not evidence about the panel, and the
+plausibility-ranking + model tier is what the verdict actually rests on.  `model_fallback` is only requested by the
+items that read the panel's *text*; the autohide and panel-size items measure the strip's geometry, where a failed
+text read costs them nothing - which is why 17 failures and 5 model calls are not a contradiction.

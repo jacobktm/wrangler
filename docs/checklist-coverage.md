@@ -262,9 +262,17 @@ whether a chord moved it) and the session summary warns when the window is not o
 largest.  Two levers were measured and one disproved: **re-launching cannot move the window** (three launches, the
 same box to the pixel, `20261226T053021Z-9d8523`) because COSMIC restores the placement of an app it has opened
 before; **a drag cannot cross outputs** here, because `drag()` needs both endpoints on one reachable output; the
-compositor's own `(Super, Shift, Alt) + arrows` -> `MoveToOutput(dir)` is the lever that can, and it is wired in,
-verified only by the re-measured window box (the shipped file also binds `(Super, Alt) + arrows` to
-`SwitchOutput`, which moves focus, not the window - not the verb for this).  What actually returned the six items
+compositor's own `(Super, Shift, Alt) + arrows` -> `MoveToOutput(dir)` is the lever that can, and it is now **measured
+on both legs**, not merely wired: probe `20261227T071247Z-d0164b` on 24.04 started with the window at
+`[2353, 131, 1057, 797]` on HDMI-A-1, pressed **Super+Shift+Alt+Right** and measured
+`[2353, 130, 1057, 797]` on HDMI-A-1 (1 press), then **Super+Shift+Alt+Left** and measured
+`[431, 144, 1053, 793]` on eDP-1 (1 press), `reached eDP-1=True` - judged only by the re-measured window box, never by
+the keypress being accepted.  The away leg exists because a lever tested from a start that is already correct proves
+nothing, which is what an earlier probe run's "reached eDP-1=True" had been (probe `20261226T061428Z-a7e019`: the box
+it measured was a `17 x 13` region at the panel clock, because its launch had produced no window at all - the same
+signature that cost phase E twice more on 2026-12-27 until the probe was made to retry through the suite's launcher and
+to apply the `MIN_WINDOW_AREA_PX` floor to its own launches).  The shipped file also binds `(Super, Alt) + arrows` to
+`SwitchOutput`, which moves focus, not the window - not the verb for this.  What actually returned the six items
 in the end was a fresh armed session putting the window back on eDP-1 by itself: placement is session state that
 flips, so it is measured every run rather than trusted.
 
