@@ -372,3 +372,56 @@ class TestMovingTheWindowToAnotherOutput:
             "one press, one re-measure, and the answer is the compositor's geometry - not the fact that input "
             "was sent")
         assert result["presses"][-1]["on"] == "eDP-1"
+
+
+def _probe():
+    """Load `probes/window_placement.py` by path: probes are scripts, not an importable package."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "probes" / "window_placement.py"
+    spec = importlib.util.spec_from_file_location("window_placement_probe", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TestTheProbePrintsWhatItMeasured:
+    """A printed verdict that contradicts its own phase output sends the reader guessing.
+
+    Measured in probe run `20261227T071247Z-d0164b`: phase E printed `reached=True` for both legs and the closing
+    line said `'E': None`, because the summary took `item.get("window")` from every phase's result whatever its
+    shape.  Phase D was `None` in the same line, for the same reason.
+    """
+
+    def test_phase_e_reports_its_two_legs_rather_than_none(self):
+        outcome = {"attempted": True, "start_box": [431, 145, 1053, 793], "start_on": "eDP-1",
+                   "legs": {"away": {"target": "HDMI-A-1", "reached": True},
+                            "back": {"target": "eDP-1", "reached": True}},
+                   "end_box": [431, 144, 1053, 793], "end_on": "eDP-1", "reached_wanted": True}
+        summary = _probe()._summary({"E": outcome})
+
+        assert summary["E"] is not None, "phase E measured both legs; the summary called it None"
+        assert summary["E"]["reached_wanted"] is True
+        assert summary["E"]["legs"] == {"away": (True, "HDMI-A-1"), "back": (True, "eDP-1")}, (
+            "the chord's whole claim is away-and-back, so both legs have to appear")
+        assert summary["E"]["end"] == [431, 144, 1053, 793]
+
+    def test_phase_d_reports_one_box_per_output(self):
+        results = {"D": {"eDP-1": {"window": [431, 161, 1059, 798], "on": "eDP-1"},
+                         "HDMI-A-1": {"window": [2353, 131, 1057, 797], "on": "HDMI-A-1"}}}
+        summary = _probe()._summary(results)
+
+        assert summary["D"] == {"eDP-1": [431, 161, 1059, 798], "HDMI-A-1": [2353, 131, 1057, 797]}, (
+            f"the pointer hypothesis is a comparison of boxes, so the boxes have to survive the summary: "
+            f"{summary['D']}")
+
+    def test_phase_a_and_c_still_report_their_boxes(self):
+        results = {"A": [{"window": [2353, 131, 1057, 797]}, {"window": [2353, 131, 1057, 797]}],
+                   "C": [{"key": "k", "placement": {"window": [431, 161, 1059, 798]}}]}
+        summary = _probe()._summary(results)
+
+        assert summary["A"] == [[2353, 131, 1057, 797], [2353, 131, 1057, 797]]
+        assert summary["C"] == [[431, 161, 1059, 798]], (
+            f"phase C's measurement is under `placement`, and a summary that drops it reads as 'nothing changed': "
+            f"{summary['C']}")

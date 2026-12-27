@@ -314,11 +314,37 @@ def main() -> int:
     else:
         print("== phase C skipped (pass --write to try the keys phase B found)", flush=True)
 
-    print("VERDICT placement boxes: " + str({
-        label: (item.get("window") if isinstance(item, dict) else [x.get("window") for x in item])
-        for label, item in results.items()}), flush=True)
+    print("VERDICT placement boxes: " + str(_summary(results)), flush=True)
     print(f"END {artifacts.run_dir}", flush=True)
     return 0
+
+
+def _summary(results: dict) -> dict:
+    """Each phase's answer, in the shape that phase actually measured.
+
+    This used to be one comprehension taking `item.get("window")` from everything, which printed `'D': None,
+    'E': None` for two phases that had both produced boxes - phase D holds a dict keyed by output, phase E holds
+    `start_box`/`end_box` from its two legs.  Measured in probe run `20261227T071247Z-d0164b`, where the phase E
+    lines above the summary said `reached=True` on both legs and the summary then contradicted them.  A printed
+    verdict has to agree with the measurements it summarises, or the reader has to work out which line to believe.
+    """
+    out: dict = {}
+    for label, item in results.items():
+        if isinstance(item, list):
+            out[label] = [entry.get("window") if "window" in entry
+                          else (entry.get("placement") or {}).get("window") for entry in item]
+        elif isinstance(item, dict) and "end_box" in item:
+            out[label] = {"start": item.get("start_box"), "on": item.get("start_on"),
+                          "end": item.get("end_box"), "end_on": item.get("end_on"),
+                          "reached_wanted": item.get("reached_wanted"),
+                          "legs": {name: (leg.get("reached"), leg.get("target"))
+                                   for name, leg in (item.get("legs") or {}).items()}}
+        elif isinstance(item, dict):
+            out[label] = {name: (entry.get("window") if isinstance(entry, dict) else entry)
+                          for name, entry in item.items()}
+        else:
+            out[label] = item
+    return out
 
 
 if __name__ == "__main__":
