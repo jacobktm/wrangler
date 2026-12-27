@@ -54,8 +54,14 @@ echo "### watching $HOST; pointer before this watcher: ${BEFORE:-none}$(
 # probe's answer is either a real value or the word `unreachable`, and only real values can satisfy a break.
 in_flight() {  # $1 = bundle
   local procs markers resume rc
-  procs="$(timeout 60 "${QUIET[@]}" "$HOST" "pgrep -fc '[b]in/pytest' 2>/dev/null" 2>/dev/null)"; rc=$?
-  [[ $rc -ne 0 || -z "$procs" || "$procs" != *[0-9]* ]] && procs="unreachable"
+  # `pgrep -c` prints 0 AND exits 1 when nothing matched: judged by exit code, an answering box with no pytest
+  # process reads as `unreachable`, and `stopped_for_good` - which requires a numeric count - can then never be
+  # true on a live box (measured 2026-12-27: 46 polls of `(unreachable no inactive)` on a box that ssh-answered
+  # every one of them, and the 1e9bf4 run burned the whole watch budget instead of breaking early).  Judge the
+  # printed value; let pgrep's exit code mean nothing.  And never fold `|| echo 0` into the substitution: it
+  # double-prints, the other pgrep arithmetic trap of the same day.
+  procs="$(timeout 60 "${QUIET[@]}" "$HOST" "c=\$(pgrep -fc '[b]in/pytest' 2>/dev/null); [ -n \"\$c\" ] || c=0; echo \"\$c\"" 2>/dev/null)"; rc=$?
+  [[ -z "$procs" || "$procs" != *[0-9]* ]] && procs="unreachable"
   markers="$(timeout 60 "${QUIET[@]}" "$HOST" "[ -f '$1/reboot-marker' ] || [ -e ~/.local/share/gui-testing/run-active ] && echo yes || echo no" 2>/dev/null)"; rc=$?
   [[ $rc -ne 0 || -z "$markers" ]] && markers="unreachable"
   resume="$(timeout 60 "${QUIET[@]}" "$HOST" "$RESUME_STATE" 2>/dev/null)"; rc=$?

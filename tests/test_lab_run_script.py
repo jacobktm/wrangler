@@ -9,6 +9,7 @@ report and prints its verdict.  The split exists because a suite can outlive the
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -135,6 +136,23 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
         assert 'pgrep -fc "[b]in/pytest" 2>/dev/null || echo 0)' not in text, (
             "`pgrep -c` prints 0 AND exits 1 with no match, so `$(pgrep -c X || echo 0)` yields two lines and the "
             "comparison `\"0\\n0\" = \"0\"` fails - the first version of this gate aborted an idle box")
+
+    def test_the_process_probe_judges_the_value_not_pgrep_exit_code(self):
+        """`pgrep -c` prints 0 and exits 1 with no match; exit-code logic calls an idle live box unreachable.
+
+        Measured on 2026-12-27 (bundle 1e9bf4 watch): 46 consecutive polls of `(unreachable no inactive)` on a box
+        that answered every other probe - because the procs probe failed on pgrep's exit code alone.  With it,
+        `stopped_for_good()` (which requires a numeric count) can never hold on a live box, and a run that writes
+        no report burns the whole watch budget instead of breaking early with an honest UNKNOWN.
+        """
+        text = WATCHER.read_text()
+        probe = text.split("in_flight()")[1].split("}")[0]
+
+        assert re.search(r'c=\\\$\(pgrep -fc \[b\]in/pytest.*\[ -n .\\\$c. \] \|\| c=0', probe), (
+            "the count must be captured and defaulted remotely, so a no-match pgrep still yields a value")
+        procs_rule = [line for line in probe.splitlines() if "procs=" in line and "unreachable" in line]
+        for line in procs_rule:
+            assert "$rc" not in line, f"procs must be judged by its value, not by rc: {line.strip()}"
 
     def test_a_boot_in_progress_is_not_read_as_a_run_that_died(self):
         """A reboot suite has no pytest process between boots, by design: 13 boots on the 26.04 graphics run."""
