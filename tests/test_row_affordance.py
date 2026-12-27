@@ -44,17 +44,29 @@ def _box_of(band):
             "top": band[1], "bottom": band[1] + band[3] - 1}
 
 
-def _overlaps(band, other):
-    box = _box_of(band)
-    return not (box["right"] < other["left"] or box["left"] > other["right"]
-                or box["bottom"] < other["top"] or box["top"] > other["bottom"])
-
-
 class TestTheBandTheIconIsSearchedIn:
-    def test_the_old_band_missed_the_icon_on_both_axes(self):
-        assert not _overlaps(OLD_BAND, PENCIL), (
-            "the regression guard: if a future band builder reproduces this box, it has re-broken the item.  "
-            f"band {_box_of(OLD_BAND)} does not overlap the pencil at {PENCIL}")
+    def test_the_old_band_kept_only_a_sliver_of_the_icon(self):
+        """Not "missed it entirely" - that would be a cleaner story and it is not what happened.
+
+        Overlap of the band that run searched with the icon's ink: x 1723-1731 by y 343-357, **135 px of the
+        icon's 961** - 14 % of it, a 9 x 15 corner.  That is why nothing came of it: the segmentation had no
+        whole shape to mark, and the ink-run detector's `ICON_MIN_INK_COLUMNS` floor (8) sits right at the edge
+        of what was left, so the candidates it did offer came from other ink in the band (x 1786-1819), not from
+        the icon.
+        """
+        box = _box_of(OLD_BAND)
+        overlap_x = min(box["right"], PENCIL["right"]) - max(box["left"], PENCIL["left"]) + 1
+        overlap_y = min(box["bottom"], PENCIL["bottom"]) - max(box["top"], PENCIL["top"]) + 1
+        icon_area = (PENCIL["right"] - PENCIL["left"] + 1) * (PENCIL["bottom"] - PENCIL["top"] + 1)
+        assert overlap_x > 0 and overlap_y > 0, (
+            "the band and the icon did overlap, so this is a clipping problem, not a total miss")
+        fraction = (overlap_x * overlap_y) / icon_area
+        assert fraction < 0.25, (
+            f"the band kept {overlap_x}x{overlap_y} = {overlap_x * overlap_y} px of the icon's {icon_area} "
+            f"({fraction:.0%}); the whole point of the fix is that the icon is inside the band, not grazed by it")
+        assert overlap_x < _workflow().ICON_MIN_INK_COLUMNS * 2, (
+            f"only {overlap_x} ink columns survived, and the run-detection floor is "
+            f"{_workflow().ICON_MIN_INK_COLUMNS} - which is why this produced candidates somewhere else")
 
     def test_the_measured_row_produces_a_band_that_contains_the_pencil(self):
         left, top, width, height = _workflow()._affordance_band(LABEL, VALUE, RIGHT_EDGE)
@@ -99,16 +111,24 @@ class TestTheInkThatSaysWhereTheIconIs:
     """`_ink_runs` reports the icon's own vertical centre, which is the figure the aims were missing."""
 
     @staticmethod
-    def _frame():
-        """A row drawn to the measured layout: icon ink high in the band, text line below it."""
-        from PIL import Image, ImageDraw
+    def _frame(light: bool = False):
+        """A row drawn to the measured layout: icon ink high in the band, text line below it.
 
-        image = Image.new("RGB", (400, 120), (28, 28, 30))
-        draw = ImageDraw.Draw(image)
-        draw.rectangle([60, 20, 90, 50], fill=(235, 235, 235))      # the "pencil": 30 x 30, top of the band
-        for offset in range(0, 120, 16):                            # the text line, lower down
-            draw.rectangle([100 + offset, 78, 108 + offset, 88], fill=(200, 200, 205))
-        return image
+        Frames in this harness are **numpy arrays**, the shape `cosmic-screenshot` is decoded into - which is
+        what `crop_box` reads (`frame.shape[:2]`) and what `_ink_runs` reshapes.  The first version of these
+        tests handed in `PIL.Image` objects and every one of them failed on that, which is the difference
+        between a self-test that runs and one that only looks right.
+        """
+        import numpy as np
+
+        background = (245, 245, 247) if light else (28, 28, 30)
+        ink = (30, 30, 34) if light else (235, 235, 235)
+        frame = np.zeros((120, 400, 3), dtype=np.uint8)
+        frame[:, :] = background
+        frame[20:51, 60:91] = ink                            # the "pencil": 31 x 31, top of the band
+        for offset in range(0, 120, 16):                     # the text line, lower down
+            frame[78:89, 100 + offset:109 + offset] = ink
+        return frame
 
     def test_a_run_reports_its_own_vertical_centre(self):
         runs = _workflow()._ink_runs(self._frame(), [0, 0, 400, 120])
@@ -129,21 +149,22 @@ class TestTheInkThatSaysWhereTheIconIs:
 
     def test_the_background_is_measured_not_assumed(self):
         """The same ink on a light theme must be found by the same call."""
-        from PIL import Image, ImageDraw
-
-        image = Image.new("RGB", (400, 120), (245, 245, 247))
-        draw = ImageDraw.Draw(image)
-        draw.rectangle([60, 20, 90, 50], fill=(30, 30, 34))
-        for offset in range(0, 120, 16):
-            draw.rectangle([100 + offset, 78, 108 + offset, 88], fill=(40, 40, 45))
-        runs = _workflow()._ink_runs(image, [0, 0, 400, 120])
-        assert runs, "a dark icon on a light page is the same problem inverted, and the background is measured"
+        runs = _workflow()._ink_runs(self._frame(light=True), [0, 0, 400, 120])
+        assert [run for run in runs if run["left"] <= 60 <= run["right"]], (
+            "a dark icon on a light page is the same problem inverted, and the background is measured from the "
+            "crop rather than assumed")
 
     def test_an_empty_band_yields_no_runs(self):
-        from PIL import Image
+        import numpy as np
 
-        image = Image.new("RGB", (100, 40), (28, 28, 30))
-        assert _workflow()._ink_runs(image, [0, 0, 100, 40]) == []
+        frame = np.zeros((40, 100, 3), dtype=np.uint8)
+        frame[:, :] = (28, 28, 30)
+        assert _workflow()._ink_runs(frame, [0, 0, 100, 40]) == []
+
+    def test_a_band_outside_the_frame_is_not_an_error(self):
+        """`crop_box` clamps and returns None past the edge; the ink scan has to answer with no runs."""
+        runs = _workflow()._ink_runs(self._frame(), [400, 0, 200, 100])
+        assert runs == [], f"a band outside the frame should yield no runs, got {runs}"
 
 
 class TestTheAimEvidenceKeepsBothNumbers:

@@ -105,6 +105,12 @@ def _ensure_run(config) -> RunArtifacts:
     # bundle was produced" a distinguishable outcome, which is the whole difference between a missing result and
     # a borrowed one.
     print(f"GUI testing: RUN_DIR={run.run_dir}", flush=True)
+    # ...and keep it somewhere that survives the run's own ending.  The last thing a suite does is reboot the
+    # box, which cuts the watching ssh (rc=255), and reading the answer out of the log then fails in the least
+    # helpful way - an empty string, which reads as "no bundle" for a run that finished cleanly.  Measured on
+    # both lab boxes on 2026-12-26.
+    from harness.reboot.recovery import record_last_run
+    record_last_run(run.run_dir)
     # From here on every completed test is recorded against this run, so a
     # later boot can skip it.
     config._gui_resume_dir = run.run_dir

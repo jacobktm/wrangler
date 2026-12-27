@@ -59,6 +59,28 @@ class TestTheRunAnnouncesItsOwnDirectory:
         line = next(line for line in source.splitlines() if 'RUN_DIR=' in line)
         assert "flush=True" in line, line
 
+    def test_the_pointer_survives_the_run_that_wrote_it(self, tmp_path, monkeypatch):
+        """`last-run` holds the bundle path after the run is over - which is when it gets asked for.
+
+        The run's last act is a reboot, and the ssh watching it dies there (rc=255); the log grep that follows
+        returns nothing on both lab boxes, and an empty answer looks exactly like "the run made no bundle".
+        """
+        from harness.reboot import recovery
+
+        monkeypatch.setattr(recovery.Path, "home", lambda: tmp_path)
+        bundle = tmp_path / "artifacts" / "20261226T070000Z-abcdef"
+        recovery.record_last_run(bundle)
+        pointer = recovery.last_run_path()
+        assert pointer.read_text().strip() == str(bundle), (
+            f"{pointer} should name the bundle; it held {pointer.read_text()!r}")
+        assert not pointer.with_suffix(".tmp").exists(), "the write is through a temp and a replace, not in place"
+
+    def test_conftest_writes_the_pointer_for_every_run_it_creates(self):
+        source = Path(__file__).resolve().parent.parent.joinpath("conftest.py").read_text()
+        assert "record_last_run(run.run_dir)" in source, (
+            "the log line and the pointer have to be written together, or a caller that misses the log line has "
+            "nothing left but `ls -1dt`, which is the guess that reported someone else's bundle")
+
 
 class TestSelectionIsWhatGetsRecorded:
     def test_a_filter_is_recorded_apart_from_the_shortfall(self):

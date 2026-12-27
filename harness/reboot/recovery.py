@@ -35,6 +35,7 @@ __all__ = [
     "DEFAULT_MAX_RUN_AGE_MIN",
     "DEFAULT_RESUME_GRACE_SEC",
     "KEEP_SETUP_FLAG",
+    "LAST_RUN_NAME",
     "RECOVER_SCRIPT_PATH",
     "RECOVER_UNIT_NAME",
     "RECOVER_UNIT_PATH",
@@ -44,7 +45,9 @@ __all__ = [
     "build_recover_unit",
     "clear_run_active",
     "current_boot_id",
+    "last_run_path",
     "mark_run_active",
+    "record_last_run",
     "refuse_if_suite_running",
     "run_active_age_seconds",
     "run_active_payload",
@@ -65,6 +68,14 @@ DEFAULT_MAX_RUN_AGE_MIN = 90
 DEFAULT_RESUME_GRACE_SEC = 360
 
 RUN_ACTIVE_NAME = "run-active"
+#: A pointer to the bundle the most recent run created, written by `conftest._ensure_run` and **never removed by
+#: a run's cleanup**.  It exists because of how a run ends: the last thing a suite does is reboot the box, which
+#: cuts the ssh that is watching it (rc=255), and an operator then wants the bundle path - measured 2026-12-26 on
+#: both lab boxes, where a collector that grepped the run's own log for `RUN_DIR=` hit a box mid-boot
+#: (`kex_exchange_identification: read: Connection reset by peer`), got an empty answer, and reported "no bundle
+#: produced" for a run that had in fact finished cleanly.  The log is on the box and readable once it is back;
+#: this file makes the answer available without guessing from mtimes.
+LAST_RUN_NAME = "last-run"
 RESUME_GAVE_UP_NAME = "GAVE_UP"
 
 #: Touch this to tell the boot-time recovery to leave everything alone (useful
@@ -83,6 +94,23 @@ def state_dir() -> Path:
 
 def run_active_path() -> Path:
     return state_dir() / RUN_ACTIVE_NAME
+
+
+def last_run_path() -> Path:
+    return state_dir() / LAST_RUN_NAME
+
+
+def record_last_run(run_dir: Path) -> None:
+    """Point `last-run` at this run's bundle, so the answer outlives the run's own reboot.
+
+    Written through a temporary file and `os.replace`, because a caller may read it while it is being written -
+    the usual reason being a shell loop that is watching a box that just rebooted.
+    """
+    path = last_run_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(f"{run_dir}\n")
+    os.replace(temp, path)
 
 
 def current_boot_id() -> str | None:
