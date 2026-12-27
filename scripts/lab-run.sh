@@ -62,8 +62,11 @@ if [[ "${RUN_DESTRUCTIVE_TESTS:-0}" == "1" ]]; then
   echo "### destructive/reboot tests: ON (this box will reboot during the run)"
 fi
 echo "### $HOST: starting ${ARGS} detached"
+# Bracketed for the same reason as `watch_run.sh`: `pgrep -f` would otherwise count the checking shell itself, and
+# this particular count is the one that decides whether the run started at all.  Measured on 2026-12-27: the 26.04
+# attempt printed `started` and `2`, and nothing had launched.
 timeout 200 "${QUIET[@]}" "$HOST" "cd ~/gui-testing && nohup setsid bash -c '$EXTRA_ENV ./pytest.sh $ARGS > ~/logs/$LOG 2>&1' \
-  > /dev/null 2>&1 < /dev/null & echo started; sleep 3; pgrep -fc 'bin/pytest' || echo 0"
+  > /dev/null 2>&1 < /dev/null & echo started; sleep 3; pgrep -fc '[b]in/pytest' || echo 0"
 echo "launch ssh rc=$? (255 would mean the box rebooted under us; 0 with a process count above is the normal ending)"
 
 # A selection that matches nothing is a different failure from a suite that ran and failed, and it looks like one

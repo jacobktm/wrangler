@@ -39,6 +39,28 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
         assert 'CAND" != "$BEFORE' in text, (
             "a pointer still naming the previous bundle means this run never created one")
 
+    def test_the_driver_hands_the_watcher_a_baseline_captured_before_the_launch(self):
+        """'Has the pointer moved?' only means something if 'moved from what' predates the run.
+
+        Joining a run that already wrote its bundle is the other case: then the pointer is unchanged for the whole
+        watch, and a watcher that treats that as failure reports UNKNOWN over a run that finished cleanly.
+        """
+        driver = DRIVER.read_text()
+        capture = driver.split("nohup setsid")[0]
+        assert "last-run" in capture, (
+            "the pointer has to be read before the suite is launched, or the comparison the watcher makes has no "
+            "starting point that predates the run")
+        assert 'watch_run.sh "$HOST" "$LOG" "$BEFORE"' in driver, (
+            "and that value has to reach the watcher rather than be re-read inside it, after the launch")
+
+    def test_a_run_that_wrote_no_bundle_is_named_separately_from_one_that_never_finished(self):
+        """Both end with no report of this run's, and they mean different things about the box."""
+        text = WATCHER.read_text()
+        assert "WROTE NO BUNDLE" in text, (
+            "a box that is idle on a pointer naming an older bundle is a different claim from a run that died "
+            "mid-flight, and reporting the older bundle's numbers without that label passes them off as this run's")
+        assert "VERDICT: UNKNOWN" in text, "the unfinished case still has its own answer"
+
     def test_it_requires_the_report_to_exist_before_calling_a_bundle_a_result(self):
         text = WATCHER.read_text()
         assert "test_report.txt" in text, (
@@ -56,9 +78,27 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
         """24.04's whole collection runs longer than an hour; 'not finished yet' and 'nothing to find' differ."""
         text = WATCHER.read_text()
         assert "in flight" in text
-        assert "bin/pytest" in text, (
+        assert "[b]in/pytest" in text, (
             "the watcher has to distinguish a long run from a run whose process disappeared - without that check a "
             "silent death and a slow suite print the same line")
+
+    def test_the_process_check_cannot_match_its_own_command_line(self):
+        """`pgrep -f` matches whole command lines, so the check must not contain what it looks for.
+
+        Measured on both boxes on 2026-12-27: on an idle machine `pgrep -fc 'bin/pytest'` answered **2**, because
+        the remote `bash -c` line quoting that pattern is itself a match.  That number is what `lab-run.sh` uses to
+        decide a run started - it said 'started, 2' for a launch that produced nothing - and it is what the watcher
+        uses to decide a run died, so an inflated count there means a dead run is waited on forever.
+        """
+        import re
+
+        real = "/home/system76/gui-testing/.venv/bin/python /home/system76/gui-testing/.venv/bin/pytest system76-power"
+        for script in (WATCHER, DRIVER):
+            for quoted in re.findall(r"pgrep -fc '([^']+)'", script.read_text()):
+                checker = f"bash -c pgrep -fc '{quoted}' 2>/dev/null || echo 0"
+                assert re.search(quoted, real), f"{quoted!r} stopped matching a pytest process"
+                assert not re.search(quoted, checker), (
+                    f"{quoted!r} matches the command line that runs the check: {checker!r}")
 
     def test_a_boot_in_progress_is_not_read_as_a_run_that_died(self):
         """A reboot suite has no pytest process between boots, by design: 13 boots on the 26.04 graphics run."""
@@ -67,9 +107,12 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
             "the markers that say 'this run intends to come back' have to be checked before 'no pytest process' "
             "is allowed to mean 'it did not finish', or every multi-boot run is reported as dead in the gap "
             "between its boots")
+        assert "gui-testing-resume.service" in text, (
+            "the unit that continues a run after a boot is the strongest sign the run is still alive, and on "
+            "2026-12-27 `activating` was the only such sign on either box")
         death = text.split("the run's process is gone")[0].rsplit("if ", 1)[-1]
-        assert "WAITING" in death, (
-            f"the break must require both no process and nothing awaiting a boot: {death.strip()[:160]}")
+        assert "WAITING" in death and "RESUME" in death, (
+            f"the break must require no process, no markers, and no resume unit: {death.strip()[:200]}")
 
     def test_a_reboot_cutting_the_ssh_is_not_treated_as_a_failed_run(self):
         """The suite's last act is a reboot, so the watching ssh dies with rc=255 on a *successful* run."""

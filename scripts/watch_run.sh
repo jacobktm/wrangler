@@ -9,6 +9,12 @@
 # running is what that situation needs, and it is also the rule this harness already follows - no long foreground ssh,
 # poll instead.
 #
+# Identity rule: a run's bundle is the one **this run** writes to `~/.local/share/gui-testing/last-run`.  Never sort
+# the artifacts directory and take the newest - that is how a previous run's verdict gets reported as this one's.
+# The third argument is the pointer value from **before** the launch, which makes that comparison exact; without it
+# the watcher reads the pointer at its own start and says so, because then "unchanged" can also mean "I joined a run
+# whose bundle already existed".
+#
 # Exit 0 = a finished bundle's verdict was printed.  Non-zero = no verdict, with the reason stated rather than a
 # number borrowed from whichever bundle happens to be newest.
 set -u
@@ -21,30 +27,60 @@ SSH=(ssh -o ConnectTimeout=25 -o ConnectionAttempts=10 -o ServerAliveInterval=30
 ITERS="${WAIT_ITERS:-120}"          # 120 x 30 s = an hour of patience: measured, the 24.04 collection needs >1 h
 SLEEP="${WAIT_SLEEP:-30}"
 
-if [[ -z "$BEFORE" ]]; then
+# `pgrep -f` matches command **lines**, so an unbracketed pattern matches the check itself: the remote shell running
+# `pgrep -fc 'bin/pytest'` has that text in its own command line.  Measured on both boxes on 2026-12-27 - an idle
+# box answered `2`.  `[b]in/pytest` matches the same real processes and cannot match itself.
+PROC_PATTERN='[b]in/pytest'
+# The user unit the harness installs to continue a run after a boot.  Its state is the strongest sign of life in the
+# gap between boots: measured 2026-12-27 on both boxes, `activating` was the only sign either run was still alive.
+RESUME_STATE="XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+  systemctl --user is-active gui-testing-resume.service 2>/dev/null; true"
+
+if [[ -n "$BEFORE" ]]; then
+  BASE_EXPLICIT=1        # captured before the launch: a pointer equal to it is certainly a previous run's
+else
   BEFORE="$(timeout 120 "${QUIET[@]}" "$HOST" 'cat ~/.local/share/gui-testing/last-run 2>/dev/null' 2>/dev/null)"
+  BASE_EXPLICIT=0
 fi
-echo "### watching $HOST; pointer before this run: ${BEFORE:-none}"
+echo "### watching $HOST; pointer before this watcher: ${BEFORE:-none}$(
+  [[ "$BASE_EXPLICIT" == "1" ]] && echo ' (captured before the launch)' || echo ' (read at watcher start)')"
+
+# What a box does when a run is mid-boot: no pytest process, markers left behind, resume unit coming up.  Printed as
+# three separate answers because each one rules out a different failure, and "0 processes" alone matches a dead run,
+# a boot in progress, and a run that never started.
+in_flight() {  # $1 = bundle
+  local procs markers resume
+  procs="$(timeout 60 "${QUIET[@]}" "$HOST" "pgrep -fc '$PROC_PATTERN' 2>/dev/null || echo 0" 2>/dev/null)"
+  markers="$(timeout 60 "${QUIET[@]}" "$HOST" "[ -f '$1/reboot-marker' ] || [ -e ~/.local/share/gui-testing/run-active ] && echo yes || echo no" 2>/dev/null)"
+  resume="$(timeout 60 "${QUIET[@]}" "$HOST" "$RESUME_STATE" 2>/dev/null)"
+  echo "${procs:-0} ${markers:-no} ${resume:-unknown}"
+}
 
 NEW=""
+PREDECESSOR=""
 for i in $(seq 1 "$ITERS"); do
   CAND="$(timeout 60 "${QUIET[@]}" "$HOST" 'cat ~/.local/share/gui-testing/last-run 2>/dev/null' 2>/dev/null)"
   if [[ -n "$CAND" && "$CAND" != "$BEFORE" ]]; then
     if timeout 60 "${QUIET[@]}" "$HOST" "[ -f '$CAND/test_report.txt' ]" 2>/dev/null; then
-      NEW="$CAND"; echo "  pointer names a finished bundle: $NEW"; break
+      NEW="$CAND"; echo "  pointer moved and names a finished bundle: $NEW"; break
     fi
-    # Still in flight is a **state**, not a failure, and saying which state it is in is the difference between
-    # waiting and declaring nothing: the process check is what tells a long run from a run that died silently.
-    ALIVE="$(timeout 60 "${QUIET[@]}" "$HOST" "pgrep -fc 'bin/pytest' 2>/dev/null || echo 0" 2>/dev/null)"
-    # A reboot run has **no pytest process between boots** - that is the design, not a death.  The bundle's
-    # `reboot-marker` and the harness's `run-active` marker are what say "this run intends to come back", so the
-    # watcher waits instead of declaring a 13-boot suite finished-but-unnamed.
-    WAITING="$(timeout 60 "${QUIET[@]}" "$HOST" "[ -f '$CAND/reboot-marker' ] || [ -e ~/.local/share/gui-testing/run-active ] && echo yes || echo no" 2>/dev/null)"
-    echo "  [$i] in flight: $CAND (pytest processes: ${ALIVE:-0}, awaiting a reboot: ${WAITING:-no})"
-    if [[ "${ALIVE:-0}" -eq 0 && "${WAITING:-no}" != "yes" ]]; then
+    read -r PROCS MARKERS RESUME <<<"$(in_flight "$CAND")"
+    echo "  [$i] in flight: $CAND (pytest processes: $PROCS, markers awaiting a boot: $MARKERS, resume unit: $RESUME)"
+    if [[ "$PROCS" -eq 0 && "$MARKERS" != "yes" && "$RESUME" != "active" && "$RESUME" != "activating" ]]; then
       echo "  the run's process is gone, nothing awaits a boot, and no report exists - it did not finish"
       break
     fi
+  elif [[ -n "$CAND" && "$BASE_EXPLICIT" == "0" ]]; then
+    # The pointer has not moved since this watcher attached.  That is expected when joining a run whose bundle was
+    # written first, so "unchanged" is not evidence either way; what settles it is whether the box is still working.
+    read -r PROCS MARKERS RESUME <<<"$(in_flight "$CAND")"
+    if [[ "$PROCS" -eq 0 && "$MARKERS" != "yes" && "$RESUME" != "active" && "$RESUME" != "activating" ]] \
+       && timeout 60 "${QUIET[@]}" "$HOST" "[ -f '$CAND/test_report.txt' ]" 2>/dev/null; then
+      PREDECESSOR="$CAND"
+      echo "  the box is idle and the pointer still names $CAND, which existed before this watcher started"
+      break
+    fi
+    echo "  [$i] pointer unchanged ($CAND) and the box still looks busy (pytest: $PROCS, markers: $MARKERS, resume: $RESUME)"
   else
     echo "  [$i] pointer has not moved yet (${CAND:-none})"
   fi
@@ -52,7 +88,15 @@ for i in $(seq 1 "$ITERS"); do
 done
 
 if [[ -z "$NEW" ]]; then
-  echo "VERDICT: UNKNOWN - no finished bundle of this run on the pointer.  Not the previous run's verdict."
+  if [[ -n "$PREDECESSOR" ]]; then
+    # Reporting it is right only if this run never wrote a bundle of its own, and the reader has to know that is the
+    # case being claimed; the label is the difference between a verdict and a coincidence.
+    echo "VERDICT: THIS RUN WROTE NO BUNDLE.  The pointer still names the run before it: $PREDECESSOR"
+    echo "--- that bundle's verdict, labelled as its own"
+    timeout 300 "${SSH[@]}" "$HOST" "sed -n '6,14p' '$PREDECESSOR/test_report.txt'" 2>&1
+  else
+    echo "VERDICT: UNKNOWN - no finished bundle of this run on the pointer.  Not the previous run's verdict."
+  fi
   if [[ -n "$LOG" ]]; then
     echo "--- log tail"
     timeout 200 "${QUIET[@]}" "$HOST" "tail -8 ~/logs/$LOG" 2>&1
@@ -71,6 +115,6 @@ echo "=== why (attribution, and what has no verdict behind it)"
 timeout 300 "${SSH[@]}" "$HOST" "python3 ~/gui-testing/scripts/why_unknown.py '$NEW' 2>&1 | head -24" || true
 if [[ -n "$LOG" ]]; then
   echo "=== harness lines"
-  timeout 200 "${QUIET[@]}" "$HOST" "grep -hE '\[time\]|\[band\]|\[cosmic\] slider|MoveToOutput|placement' ~/logs/$LOG | head -10" 2>&1
+  timeout 200 "${QUIET[@]}" "$HOST" "grep -hE '\[time\]|\[band\]|\[cosmic\] slider|MoveToOutput|placement|resume' ~/logs/$LOG | head -12" 2>&1
 fi
 exit 0
