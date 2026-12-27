@@ -172,5 +172,27 @@ Three things that were previously only code-level assumptions:
   `20261226T000157Z-6a6f54`.
 
 
-Both power suites are being run at the current digest with that opt-in on: `power-2404-full` on 24.04 and
-`power-2604-full` on 26.04, one driver per desktop.
+## The self-tests on the boxes caught five things, one of them a real flaw
+
+Both boxes ran the offline self-tests at the new digest: `5 failed, 224 passed`.  I wrote four of the five failures,
+and the fifth is the one that mattered:
+
+* **My own pin found a genuine defect in the mark read.**  It counted the applet's slider row as a fourth entry and read
+  its `10%` digits as that entry's check mark - so the read would have reported the *value text* as the selected
+  profile.  Separating a label column from a mark column cannot fix this, because they overlap in x: measured, the
+  digits ink x 2470-2530 and the mark x 2505-2545.  What does separate them is measured height - the three profile
+  entries ink 31, 32 and 32 px (label plus description) and the slider row 12 px - so entries now carry a 20 px floor.
+  I tried separator rules first and measured them (full-width runs at y 398, 476, 572, 625): they do not work, because
+  the rule that closes the profile block sits at 398, *below* the slider row.
+* `group_rows` returned tuples while the pins compared lists.
+* A fixture drew the third row's mark band inside the first entry, where the clamp drew nothing, so the test asserted
+  against a frame with no mark in it.
+* `test_the_process_check_cannot_match_its_own_command_line` scraped the pgrep pattern out of the watcher's **comments**
+  as well as its code, where the old unbracketed pattern is quoted as an example - so it "proved" that the example
+  matches its own checker.  Only invoked patterns count now, and the pin asserts it found at least two.
+* `test_a_boot_in_progress_is_not_read_as_a_run_that_died` keyed on wording I had replaced the same day; it keys on the
+  break condition now.
+
+The pattern worth keeping: four failures were about **my sentences** and failed loudly; the one pin that described the
+**world** - the value text must not become a mark - is the one that found a bug.  Both boxes ran the set without a
+desktop in about two and a half minutes.
