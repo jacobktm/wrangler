@@ -18,108 +18,163 @@ from harness.gui.menu_read import (
     ink_bands,
     read_marked_row,
 )
+from workflows.system76_power.cli import System76PowerCLIWorkflow
 
 REPO = Path(__file__).resolve().parent.parent
 
-# Measured in that bundle's archived frame: the menu opened by the battery-applet click occupies x 2160-2560, and its
-# three entries ink at these y ranges (label plus description merged).
+# Measured in that bundle's archived frame: the menu opened by the battery-applet click occupies x 2160-2560, and the
+# tall regions in its label column are these eight (header, the three profile entries, two slider rows, the discrete
+# GPU notice, the settings row).
 MENU_BOX = [2160, 40, 400, 580]
-ENTRY_ROWS = [(141, 171), (194, 225), (248, 279)]
-MARK_BAND = (258, 265)
-MARK_X = (2505, 2545)
+REGIONS = [(70, 97), (141, 171), (192, 225), (248, 279), (299, 341), (358, 377), (393, 483), (497, 551)]
+PROFILE_ROWS = {1: "battery", 2: "balanced", 3: "performance"}
+
+# Measured ink in the mark column x 2496-2560 that is **not** a check mark: `10%`, `0%`, the notice's expander (two
+# bands), and a settings affordance.  The check mark itself, measured at 258-265, is drawn by `marks_on` below.
+NON_CHECK_INK = [(319, 330), (361, 372), (423, 431), (434, 440), (521, 526)]
 
 
-def _frame(entries=ENTRY_ROWS, marks=((MARK_BAND, 2),), size=(1440, 2560)) -> np.ndarray:
-    """A dark panel with entry ink and mark ink, matching the measured geometry.
+def _frame(marks_on=(3,), size=(1440, 2560)) -> np.ndarray:
+    """The measured menu: eight tall regions, with ink in the mark column at each measured non-check run.
 
-    The slider row the real menu carries below the profiles is drawn too - track at x 2240-2420, value digits at x
-    2470-2530, both at y 319-330 - because that row's digits reach into the mark column, and a first version of the
-    read counted the row as a fourth entry and the digits as its mark.
-
-    `marks` entries are `(band, which entry)`; the band is drawn inside that entry, as the real menu draws its
-    check mark beside the selected row.
+    `marks_on` names region indices that carry a check-style mark; the other ink runs are always drawn, because they
+    are what a positional read mistakes for marks.
     """
     frame = np.full((size[0], size[1], 3), 28, dtype=np.uint8)
-    for start, end in entries:
+    for start, end in REGIONS:
         frame[start:end + 1, 2170:2420] = 235
-    frame[319:331, 2240:2420] = 150   # the measured slider track
-    frame[319:331, 2470:2530] = 235   # the measured "10%" value text
-    for (start, end), which in marks:
-        if which < 0 or which >= len(entries):
-            continue
-        entry_start, entry_end = entries[which]
-        top = max(entry_start, start)
-        bottom = min(entry_end, end)
-        if bottom >= top:
-            frame[top:bottom + 1, MARK_X[0]:MARK_X[1]] = 235
+    for start, end in NON_CHECK_INK:
+        frame[start:end + 1, 2500:2540] = 235
+    for index in marks_on:
+        start, end = REGIONS[index]
+        frame[start + 10:start + 18, 2505:2535] = 235
     return frame
 
 
-class TestTheMarkIsMeasuredNotRead:
-    def test_the_measured_geometry_yields_the_third_row(self):
-        result = read_marked_row(_frame(), MENU_BOX, expected_rows=3)
+def _label_reader(known=PROFILE_ROWS):
+    """A stand-in for OCR: names the region a crop falls in, exactly as a label read would."""
+    def read(_frame, crop):
+        top = int(crop[1])
+        for index, (start, end) in enumerate(REGIONS):
+            if start - 8 <= top <= end + 8:
+                return known.get(index, "")
+        return ""
+    return read
 
-        assert result["rows"] == [list(row) for row in ENTRY_ROWS], (
-            f"the entries must come out where they were measured: {result['rows']}")
-        assert result["marked"] == 2, (
-            f"High Performance is the third entry, and its mark ink measured y {MARK_BAND}: {result}")
+
+class TestTheMarkIsMeasuredNotRead:
+    def test_the_check_mark_on_the_high_performance_row_is_the_answer(self):
+        result = read_marked_row(_frame(marks_on=(3,)), MENU_BOX,
+                                 label_reader=_label_reader(),
+                                 known_labels=["battery", "balanced", "performance"])
+
+        assert result["marked"] == 3, (
+            f"region 3 is the measured High Performance row (ink 248-279, mark ink 258-265): {result['note']}")
         assert result["note"] is None
 
-    def test_a_mark_on_another_row_is_read_as_that_row(self):
-        """The read has to follow the ink, not a remembered answer."""
-        result = read_marked_row(_frame(marks=[((145, 152), 0)]), MENU_BOX, expected_rows=3)
+    def test_a_positional_read_of_the_same_pixels_refuses_to_choose(self):
+        """Without labels the read cannot tell a check mark from `10%`, and it must say so rather than pick one.
 
-        assert result["marked"] == 0, f"the mark was drawn in the first entry: {result}"
+        This is the flaw the box caught: on the real menu, five regions carry mark ink, so "exactly one region owns
+        mark ink" is not a criterion that survives contact with the applet.
+        """
+        result = read_marked_row(_frame(marks_on=(3,)), MENU_BOX)
+
+        assert result["marked"] is None
+        assert "carry mark ink" in (result["note"] or ""), (
+            f"the refusal has to name what it counted: {result['note']!r}")
+
+    def test_the_value_text_and_expander_never_win_once_labels_are_read(self):
+        """The same ink, labelled: the non-profile regions are not selection rows at all."""
+        result = read_marked_row(_frame(marks_on=()), MENU_BOX,
+                                 label_reader=_label_reader(),
+                                 known_labels=["battery", "balanced", "performance"])
+
+        assert result["marked"] is None, f"no profile row is marked here: {result}"
+        assert "none of the 3 selection rows" in (result["note"] or ""), (
+            f"three labelled rows were found and none carries a mark: {result['note']!r}")
+
+    def test_an_unreadable_label_is_reported_as_unreadable_not_as_unmarked(self):
+        """`cannot read it` and `it is not there` stay separate claims."""
+        result = read_marked_row(_frame(marks_on=(3,)), MENU_BOX,
+                                 label_reader=_label_reader(known={}),
+                                 known_labels=["battery", "balanced", "performance"])
+
+        assert result["marked"] is None
+        assert "no entry read as one of the expected labels" in (result["note"] or "")
 
     def test_a_label_and_its_description_are_one_entry(self):
         """Measured: 7-9 px within an entry, 23 px between entries."""
         bands = [(141, 153), (160, 171), (194, 204), (214, 225), (248, 261), (268, 279)]
 
-        assert group_rows(bands) == [list(row) for row in ENTRY_ROWS], (
+        assert group_rows(bands) == [[141, 171], [194, 225], [248, 279]], (
             "six ink bands, three entries: an entry is a row, a description is not a second row")
 
-    def test_no_mark_ink_says_so_without_claiming_nothing_is_selected(self):
-        result = read_marked_row(_frame(marks=[]), MENU_BOX, expected_rows=3)
-
-        assert result["marked"] is None
-        assert "no mark ink" in (result["note"] or ""), (
-            f"an absent mark needs a stated reason: {result['note']!r}")
-
-    def test_two_marks_are_not_resolved_into_a_winner(self):
-        """A menu showing two checks is a broken read or a broken menu, and either way it is not a selection."""
-        result = read_marked_row(_frame(marks=[(MARK_BAND, 2), ((145, 152), 0)]), MENU_BOX, expected_rows=3)
-
-        assert result["marked"] is None, f"{result}"
-        assert "entries carry mark ink" in (result["note"] or ""), (
-            f"the reason has to name the count it measured: {result['note']!r}")
-
-    def test_a_menu_of_the_wrong_shape_is_named_rather_than_measured(self):
-        result = read_marked_row(_frame(entries=ENTRY_ROWS[:2]), MENU_BOX, expected_rows=3)
-
-        assert "expected 3" in (result["note"] or ""), (
-            f"three rows were asked for and two were found: {result['note']!r}")
-
-    def test_the_slider_row_is_neither_an_entry_nor_a_mark(self):
-        """Measured: the profile entries ink 31-32 px; the slider row is 12 px and its `10%` reaches the mark column.
-
-        A first version of this read had no height floor, counted that row as a fourth entry, found its digits inside
-        it, and reported the **value text** as the selected profile.  The pin is the failure.
-        """
-        result = read_marked_row(_frame(), MENU_BOX, expected_rows=3)
-
-        assert len(result["rows"]) == 3, f"the 12 px slider row is not a menu entry: {result['rows']}"
-        assert result["marked"] == 2, f"the value digits are not a mark: {result['mark_bands']}"
-        assert (319, 330) in [tuple(band) for band in result["mark_bands"]], (
-            "the digits do ink the mark column - what excludes them is that no entry covers that y range")
+    def test_a_region_shorter_than_an_entry_is_not_an_entry(self):
+        """Measured: profile entries ink 31-32 px; a lone value row is 12 px."""
+        assert group_rows([(141, 153), (160, 171), (300, 311)], min_height=20) == [[141, 171]], (
+            "the 12 px row is the applet's value text, not a menu entry")
 
     def test_ink_bands_report_frame_coordinates_not_slice_offsets(self):
         bands = ink_bands(_frame(), 2160, 2440, 40, 620)
 
-        assert bands and bands[0][0] >= 141, f"bands must be in frame y: {bands[:3]}"
+        assert bands and bands[0][0] >= 70, f"bands must be in frame y: {bands[:3]}"
+
+    def test_a_menu_box_that_is_not_a_region_says_so(self):
+        result = read_marked_row(_frame(), [2160, 40, 0, 580])
+
+        assert result["marked"] is None and "not a region" in (result["note"] or "")
+
+
+class TestNoWitnessIsNotAFailure:
+    """The aggregate must not report a tooling gap as a product fault.
+
+    Measured on 26.04, bundle `20261227T131607Z-bd7500`: both `*_to_performance` items came back inconclusive (the
+    mark could not be measured), and `test_cli_profile_reflected_in_extension` **failed** with "missing: performance" -
+    a sentence about COSMIC that was really a sentence about the harness.
+    """
+
+    class _FakeCLI:
+        """Only `load_persisted_state` is needed by the aggregate, so that is the whole fake."""
+
+        verify_all_cli_profiles_reflected_in_extension = (
+            System76PowerCLIWorkflow.verify_all_cli_profiles_reflected_in_extension)
+
+        def __init__(self, states):
+            self._states = states
+
+        def load_persisted_state(self, item_id, phase="state"):
+            return self._states.get(item_id)
+
+    def _states(self, performance):
+        from workflows.system76_power.transitions import PERF_PROFILE_CIRCUIT
+
+        states = {}
+        for source, target in PERF_PROFILE_CIRCUIT:
+            value = performance if target == "performance" else True
+            states[f"cli.profile_reflected.{source}_to_{target}"] = {
+                "kind": "profile_reflected", "target": target, "verified": value}
+        return states
+
+    def test_a_profile_with_no_witness_skips_instead_of_failing(self):
+        workflow = self._FakeCLI(self._states(performance=None))
+        res = workflow.verify_all_cli_profiles_reflected_in_extension()
+
+        assert res.success is True, f"nothing was seen to go wrong: {res.summary}"
+        assert res.data["skipped"] is True and res.data["unseen"] == ["performance"], res.data
+        assert "no witness: performance" in res.summary, res.summary
+
+    def test_a_profile_that_was_seen_not_reflecting_the_cli_fails(self):
+        workflow = self._FakeCLI(self._states(performance=False))
+        res = workflow.verify_all_cli_profiles_reflected_in_extension()
+
+        assert res.success is False, f"seen and wrong is a product finding: {res.summary}"
+        assert res.data["contradicted"] == ["performance"] and res.data["skipped"] is False, res.data
+        assert "not reflected: performance" in res.summary, res.summary
 
 
 class TestAModelWordAloneCannotFailTheProduct:
-    """The wiring that made that bundle's failure wrong, pinned against the source.
+    """The wiring that made the first bundle's failure wrong, pinned against the source.
 
     Behaviour needs the desktop, so these check the shape of the reasoning: a disagreement between the model's word
     and the target has to be put to the menu's pixels, and an unmeasurable mark has to end as "no witness" rather than
@@ -150,3 +205,12 @@ class TestAModelWordAloneCannotFailTheProduct:
 
         assert '"verified": verified' in block and "bool(res.success)" not in block, (
             "the state file has to keep three states: verified, not verified, and not seen")
+
+    def test_the_measurement_is_archived_even_when_it_refuses(self):
+        """An inconclusive read is the read that most needs its frame kept; the first version saved nothing there."""
+        source = (REPO / "workflows" / "system76_power" / "gui.py").read_text()
+        body = source.split("def read_menu_selection")[1].split("def detect_graphics_mode")[0]
+        refusal = body.split('if measured["marked"] is None:')[0]
+
+        assert "save_detection" in refusal and "preserve_capture" in refusal, (
+            "the evidence has to be written before the refusal returns")

@@ -107,7 +107,7 @@ class ProfileTransitionWorkflow(Workflow):
             # read was accepted and a correct product state was reported as a product failure.  The menu's own pixels
             # answer the question, so they are asked before this can be a verdict about COSMIC.
             measured = self.gui_wf.read_menu_selection(
-                os_id, item_id=f"{item_id}.menu-mark", expected_rows=3)
+                os_id, item_id=f"{item_id}.menu-mark")
             mdata = measured.data or {}
             mark_value = mdata.get("selected")
             print(f"  [profile] model read {value!r}, measured menu mark {mark_value!r} "

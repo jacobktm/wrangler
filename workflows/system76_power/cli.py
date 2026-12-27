@@ -437,22 +437,25 @@ class System76PowerCLIWorkflow(Workflow, GraphicsTransitionMixin):
         """
         from .transitions import PERF_PROFILE_CIRCUIT
 
-        target_verified = {"performance": False, "balanced": False, "battery": False}
-        target_details = {"performance": [], "balanced": [], "battery": []}
-        any_ran = False
+        target_states: dict[str, list[dict]] = {"performance": [], "balanced": [], "battery": []}
         for source, target in PERF_PROFILE_CIRCUIT:
             trans_name = f"{source}_to_{target}"
             state = self.load_persisted_state(f"{item_id}.{trans_name}", phase="state")
-            verified = None
             if isinstance(state, dict) and state.get("kind") == "profile_reflected":
-                verified = state.get("verified")
-            if verified is not None:
-                any_ran = True
-                if verified:
-                    target_verified[target] = True
-                target_details[target].append({"transition": trans_name, "verified": verified})
+                # `verified` keeps three states: True (seen and reflected), False (seen and not), None (no witness -
+                # the mark could not be measured).  Collapsing the third one is how a tooling gap becomes a product
+                # failure, which is what this aggregate did on 26.04: both `*_to_performance` items were inconclusive
+                # and it reported "missing: performance" as though COSMIC had failed to reflect the change.
+                target_states[target].append({"transition": trans_name, "verified": state.get("verified")})
 
-        if not any_ran:
+        target_verified = {t: any(entry["verified"] is True for entry in entries)
+                           for t, entries in target_states.items()}
+        seen = [t for t, entries in target_states.items()
+                if any(entry["verified"] is not None for entry in entries)]
+        unseen = [t for t in target_states if t not in seen]
+        contradicted = [t for t in seen if not target_verified[t]]
+
+        if not seen:
             return WorkflowResult(
                 success=True,
                 item_id=item_id,
@@ -460,17 +463,22 @@ class System76PowerCLIWorkflow(Workflow, GraphicsTransitionMixin):
                 data={"target_verified": target_verified, "skipped": True},
             )
 
-        all_ok = all(target_verified.values())
-        results = [{"target": t, "verified": v, "details": target_details[t]} for t, v in target_verified.items()]
-        failed = [t for t, v in target_verified.items() if not v]
+        results = [{"target": t, "verified": target_verified[t], "details": target_states[t]}
+                   for t in target_verified]
         summary = f"profile_reflected: {sum(target_verified.values())}/3 profiles verified"
-        if failed:
-            summary += f" (missing: {', '.join(failed)})"
+        if contradicted:
+            summary += f" (not reflected: {', '.join(sorted(contradicted))})"
+        if unseen:
+            summary += f" (no witness: {', '.join(sorted(unseen))})"
         return WorkflowResult(
-            success=all_ok,
+            # A profile with no witness is not a failed checklist item; a profile that was seen and did not follow the
+            # CLI is.  The skip only carries the run when nothing else is wrong.
+            success=not contradicted,
             item_id=item_id,
             summary=summary,
-            data={"results": results, "target_verified": target_verified},
+            data={"results": results, "target_verified": target_verified,
+                  "unseen": sorted(unseen), "contradicted": sorted(contradicted),
+                  "skipped": bool(unseen) and not contradicted},
         )
 
     def get_graphics_power(self, item_id: str = "cli.graphics_power") -> WorkflowResult:

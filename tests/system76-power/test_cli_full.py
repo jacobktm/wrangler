@@ -217,5 +217,7 @@ class TestSystem76PowerCLIFull:
         wf = System76PowerCLIWorkflow(artifacts=artifacts)
         res = wf.verify_all_cli_profiles_reflected_in_extension(item_id="cli.profile_reflected")
         if (res.data or {}).get("skipped"):
-            pytest.skip("no profile verification data (transitions not run)")
+            # Either no transition ran, or a profile has no witness at all.  Both are stated by the workflow's own
+            # summary; inventing one reason here would hide the difference the aggregate now keeps.
+            pytest.skip(res.summary)
         assert res.success, res.summary

@@ -106,12 +106,18 @@ def read_marked_row(frame: Any, menu_box: Sequence[int], *,
                     threshold: int = INK_THRESHOLD,
                     mark_right_fraction: float = MARK_RIGHT_FRACTION,
                     min_entry_height: int = MIN_ENTRY_HEIGHT_PX,
-                    expected_rows: int | None = None) -> dict[str, Any]:
+                    label_reader: Any = None,
+                    known_labels: Sequence[str] | None = None) -> dict[str, Any]:
     """Find which menu entry carries the mark, from a frame and the menu's box.
 
-    `menu_box` is `[x, y, w, h]` in frame pixels.  Returns the entries, where the mark ink was found, the index of
-    the entry holding it, and the crop of that entry so the caller can read its label - the label is the half that
-    still needs a reader, and it is asked for on a crop of one row rather than a whole desktop.
+    `menu_box` is `[x, y, w, h]` in frame pixels.  With `label_reader` and `known_labels` given, an entry is a
+    *selection row* when its label reads as one of `known_labels`, and only those rows may own a mark.  Without them,
+    every tall region is treated as a candidate - which is measurably wrong on a real applet: the 26.04 menu's tall
+    regions are the header, the three profile rows, two slider rows, a GPU notice and a settings row, and the mark
+    column holds ink for the check mark, `10%`, `0%`, the notice's expander and a settings affordance too.  Position
+    cannot tell those apart; what they say can.
+
+    `label_reader(frame, row_box)` returns the entry's label, already normalized, or "" when it does not read.
     """
     x, y, w, h = (int(value) for value in menu_box)
     if w <= 0 or h <= 0:
@@ -125,32 +131,44 @@ def read_marked_row(frame: Any, menu_box: Sequence[int], *,
     rows = group_rows(bands, min_height=min_entry_height)
     marks = ink_bands(gray, mark_x0, mark_x1, y, y + h, threshold=threshold)
 
+    def owns_mark(row_start: int, row_end: int) -> bool:
+        return any(row_start - 4 <= band_start and band_end <= row_end + 4
+                   for band_start, band_end in marks)
+
+    entries: list[dict[str, Any]] = []
+    for row_start, row_end in rows:
+        crop = [label_x0, max(0, row_start - 6), label_x1 - label_x0, (row_end - row_start) + 12]
+        label, read_note = "", None
+        if label_reader is not None:
+            try:
+                label = (label_reader(frame, crop) or "").strip()
+            except Exception as error:  # a failed read is a read that returned nothing, not an absence
+                label, read_note = "", f"label read failed: {type(error).__name__}: {error}"
+        entries.append({"band": [row_start, row_end], "crop": crop, "label": label,
+                        "has_mark": owns_mark(row_start, row_end), "note": read_note})
+
+    known = {str(item).lower() for item in (known_labels or [])}
+    candidates = [entry for entry in entries
+                  if not known or (entry["label"] and entry["label"] in known)]
+    marked_entries = [entry for entry in candidates if entry["has_mark"]]
+
     marked: int | None = None
-    owners: list[tuple[int, tuple[int, int]]] = []
-    for band_start, band_end in marks:
-        for index, (row_start, row_end) in enumerate(rows):
-            if row_start - 4 <= band_start and band_end <= row_end + 4:
-                owners.append((index, (band_start, band_end)))
-                break
-    if len(owners) == 1:
-        marked = owners[0][0]
-    elif len(owners) > 1:
-        return {"rows": [list(row) for row in rows], "mark_bands": [list(band) for band in marks],
-                "marked": None, "row_crop": None, "owners": [[index, list(band)] for index, band in owners],
-                "note": f"{len(owners)} entries carry mark ink: a menu with two marks is not a selection"}
-
     row_crop = None
-    if marked is not None:
-        row_start, row_end = rows[marked]
-        row_crop = [label_x0, max(0, row_start - 6), label_x1 - label_x0, (row_end - row_start) + 12]
-
     note = None
-    if marked is None and row_crop is None:
-        note = ("no mark ink fell inside an entry" if marks else "no mark ink in the mark column")
-    if expected_rows is not None and len(rows) != expected_rows:
-        note = (f"{len(rows)} entries found in the menu box, expected {expected_rows}: "
-                + (note or "the menu is not the shape this read assumes"))
+    if len(marked_entries) == 1:
+        marked = entries.index(marked_entries[0])
+        row_crop = marked_entries[0]["crop"]
+    elif len(marked_entries) > 1:
+        note = (f"{len(marked_entries)} selection rows carry mark ink "
+                f"{[entry['label'] for entry in marked_entries]}: a menu with two marks is not a selection")
+    elif candidates:
+        note = (f"none of the {len(candidates)} selection rows "
+                f"{[entry['label'] for entry in candidates]} carries mark ink")
+    else:
+        note = ("no entry read as one of the expected labels" if known
+                else "no mark ink in the mark column")
 
-    return {"rows": [list(row) for row in rows], "mark_bands": [list(band) for band in marks],
+    return {"rows": [entry["band"] for entry in entries], "entries": entries,
+            "mark_bands": [list(band) for band in marks],
             "marked": marked, "mark_x": [mark_x0, mark_x1], "row_crop": row_crop,
             "label_column": [label_x0, label_x1], "note": note}

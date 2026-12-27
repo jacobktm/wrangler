@@ -726,10 +726,33 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
             data={"profile": label},
         )
 
+    def _read_entry_label(self, frame, row_box: list[int], flavor) -> str:
+        """One menu entry's **first line**, read and normalized: 'High Performance' -> 'performance'.
+
+        The first line only, measured: an entry's label band is y 248-261 and its description 268-279, and OCR over
+        both lines returns a sentence that matches no profile name.  This is the half of the read that needs a reader;
+        which entry to ask about is decided by the mark's ink, not by counting rows.
+        """
+        from harness.cosmic.rows import crop_box as cut
+        from harness.gui.menu_read import ink_bands
+        from harness.gui.ocr import ocr_line
+
+        strip = cut(frame, row_box)
+        if strip is None or not strip.size:
+            return ""
+        bands = ink_bands(strip, 0, strip.shape[1], 0, strip.shape[0])
+        line = [0, bands[0][0] - 2, strip.shape[1], (bands[0][1] - bands[0][0]) + 5] if bands else \
+            [0, 0, strip.shape[1], strip.shape[0]]
+        words = (ocr_line(strip, line) or "").strip()
+        if not words:
+            return ""
+        first = words.splitlines()[0].strip() if words.splitlines() else words
+        return flavor.normalize_profile(first.lower())
+
     MIN_MENU_AREA_PX = 20_000
 
-    def read_menu_selection(self, os_id: str | None = None, *, item_id: str = "gui.power_menu_read",
-                            expected_rows: int = 3) -> WorkflowResult:
+    def read_menu_selection(self, os_id: str | None = None, *,
+                            item_id: str = "gui.power_menu_read") -> WorkflowResult:
         """Which profile row the applet marks, measured from the menu's pixels.
 
         This exists because a model's word failed a product verdict it had no business making.  Bundle
@@ -800,36 +823,40 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
                 return WorkflowResult(success=False, item_id=item_id, summary=outcome["note"], data=outcome)
             outcome["menu_box"] = list(menu_box)
 
-            measured = read_marked_row(opened, menu_box, expected_rows=expected_rows)
+            measured = read_marked_row(
+                opened, menu_box,
+                label_reader=lambda shot_frame, row_box: self._read_entry_label(shot_frame, row_box, flavor),
+                known_labels=sorted(flavor.get_profile_expected()),
+            )
             outcome.update({"rows": measured["rows"], "marked": measured["marked"],
-                            "mark_bands": measured["mark_bands"], "note": measured.get("note")})
+                            "mark_bands": measured["mark_bands"],
+                            "entries": [{"band": entry["band"], "label": entry["label"],
+                                         "has_mark": entry["has_mark"], "note": entry["note"]}
+                                        for entry in measured["entries"]],
+                            "note": measured.get("note")})
+
+            if self.artifacts is not None and shot is not None:
+                # Archived on every path, including the ones where the measurement gives up: that is exactly when
+                # someone has to work out what the read saw.  An early version returned before saving anything on
+                # the "no single marked row" path, and the bundle then had no evidence behind its own skip.
+                try:
+                    from harness.artifacts import preserve_capture
+
+                    preserve_capture(self.artifacts, item_id, "verify", "menu-mark-measured", full=shot.path)
+                    self.artifacts.save_detection(item_id, "verify", outcome, step="menu-mark-measured")
+                except Exception:
+                    pass
+
             if measured["marked"] is None:
                 return WorkflowResult(success=False, item_id=item_id,
                                       summary=f"no single marked row ({measured.get('note')})", data=outcome)
 
-            label = None
-            crop_box = measured.get("row_crop")
-            if crop_box:
-                from harness.cosmic.rows import crop_box as cut
-                from harness.gui.ocr import ocr_line
-
-                strip = cut(opened, crop_box)
-                if strip is not None and strip.size:
-                    label = (ocr_line(strip, [0, 0, strip.shape[1], strip.shape[0]]) or "").strip()
+            label = (measured["entries"][measured["marked"]] or {}).get("label")
             outcome["label"] = label
             if label:
                 outcome["selected"] = flavor.normalize_profile(label.lower())
             else:
                 outcome["note"] = ("the marked row's label could not be read: that is unreadable, not unselected")
-
-            if self.artifacts is not None and shot is not None:
-                try:
-                    from harness.artifacts import preserve_capture
-
-                    preserve_capture(self.artifacts, item_id, "verify", "menu-marked-row", full=shot.path)
-                    self.artifacts.save_detection(item_id, "verify", outcome, step="menu-mark-measured")
-                except Exception:
-                    pass
         finally:
             try:
                 self.pre_open_clear()
