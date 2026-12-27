@@ -235,6 +235,28 @@ class TestAModelWordAloneCannotCarryAVerdict:
         assert "save_detection" in refusal and "preserve_capture" in refusal, (
             "the evidence has to be written before the refusal returns")
 
+    def test_the_profile_tests_ask_the_pixels_not_a_model(self):
+        """The transition witness and the applet test use the measured mark, and keep the no-witness state.
+
+        Measured reason: bundle `20261227T205649Z-58fe5e` failed `battery_to_performance` through the old
+        vision `look()` over the whole desktop - its archived model answers are scattered words that
+        normalized to nothing - while the identical claim read correctly from ink in `fa5199`.  A product
+        test that leans on a free-text description cannot tell "we could not read it" from "it is wrong".
+        """
+        gui = (REPO / "workflows" / "system76_power" / "gui.py").read_text()
+        body = gui.split("def transition_perf_profile")[1].split("def _record_verdict")[0]
+
+        assert "read_menu_selection" in body and "mark_read" in body, (
+            "the GUI transition's witness is the applet's measured check mark")
+        assert "detect_from_ui" not in body, (
+            "no GUI-transition leg may ask a model what profile the desktop shows")
+
+        test = (REPO / "tests" / "system76-power" / "test_gui_profile.py").read_text()
+        applet = test.split("def test_cli_profile_change_reflected_in_extension")[1]
+        assert "read_menu_selection" in applet, "the applet test reads the panel menu, not the settings page"
+        assert "pytest.skip" in applet, "an unmeasurable mark is a skip, never a product failure"
+        assert "detect_power_profile(" not in applet, "the settings-page detector answers no product claim"
+
     def test_the_open_verifies_the_panel_it_opened(self):
         """Measured on 24.04: one calibrated click is a memory, not a measurement of the tray.
 

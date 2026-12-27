@@ -170,86 +170,59 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
                 )
             except Exception:
                 pass
-        # Also verify via GUI detection using UI workflow
+        # The GUI witness is the applet's check mark, measured from pixels - not a model's word about the
+        # whole desktop.  Bundle 20261227T205649Z-58fe5e on 26.04: `battery_to_performance` failed with
+        # `detected=battery` from this leg's old vision read; its own archived model answers were scattered
+        # words ("battery … reduced and performance") whose normalization produced nothing.  The same claim
+        # read correctly - a mark on the performance row, inside its measured label band - in the mark-based
+        # run 20261227T155456Z-fa5199.  A check mark is a shape at a measured place; ask the pixels.
         gui_verified = None
         detected = None
         gui_error = None
         try:
-            from harness.workflows.ui_workflow import UIWorkflow
-            from harness.gui.coords import adjust_coords, get_display_resolution
             from harness.platform import get_flavor_for_os_id
 
             flavor = get_flavor_for_os_id(os_id)
-            src_c = flavor.get_coord_source()
-            dst_c = get_display_resolution()
-            clicks = [
-                adjust_coords(click, src_c, dst_c)
-                for click in flavor.get_open_clicks()
-            ]
-            clicks.extend(
-                adjust_coords(click, src_c, dst_c)
-                for click in flavor.get_extra_clicks()
-            )
-            ui = UIWorkflow(artifacts=self.artifacts)
 
-            def look(tag: str):
-                """One visual read of the panel: (normalized value, None) or (None, reason)."""
-                det = ui.detect_from_ui(
-                    clicks=clicks,
-                    prompt=flavor.get_profile_prompt(),
-                    expected=flavor.get_profile_expected(),
-                    os_id=os_id,
-                    delay_between_clicks=flavor.get_click_delay(),
-                    wait_after_clicks=flavor.get_wait_after_clicks(),
-                    item_id=f"{item_id}.detect.{tag}",
-                    max_attempts=5,
-                    # Same policy as the CLI-driven leg: two center clicks before
-                    # every open attempt, so an already-open panel can never be
-                    # toggled shut and leave the model staring at a bare desktop.
-                    pre_open=self.pre_open_clear,
-                )
-                if not det.success:
-                    return None, f"no visual read ({det.summary})"
-                value = flavor.normalize_profile((det.data or {}).get("value", ""))
+            def mark_read(tag: str):
+                """One pixel read of the applet's selection: (flavor name or None, reason or None)."""
+                read = self.read_menu_selection(os_id=os_id, item_id=f"{item_id}.mark.{tag}")
+                if not read.success:
+                    return None, f"no measured mark ({read.summary})"
+                value = flavor.normalize_profile((read.data or {}).get("selected", ""))
                 if not value:
-                    # An empty read is not a disagreement with the CLI, it is the
-                    # absence of an answer; conflating the two turns an
-                    # uninformative reply into a conflict that has to be arbitrated.
-                    return None, "read produced no usable profile name"
+                    return None, "menu read produced no usable profile name"
                 return value, None
 
-            detected, gui_error = look("first")
+            detected, gui_error = mark_read("first")
             first_read = detected
-            # A visual read that contradicts a CLI read which confirms the
-            # target is a conflict between two signals, not yet a verdict: the
-            # CLI read is the machine's own answer, and the panel state or the
-            # vision model can be wrong without the product being wrong.  Ask
-            # once more from a clean panel before treating it as a finding.
+            # A measured mark that contradicts a CLI read confirming the target is a conflict between two
+            # signals, not yet a verdict: re-read from a clean panel before treating it as a finding - the
+            # same session has been measured opening the wrong popup on the first candidate click.
             if detected is not None and verified and detected != target.lower():
                 print(
-                    f"[transition_perf_profile] gui read {detected!r} contradicts "
-                    f"cli={actual!r}; re-asking from a clean panel",
+                    f"[transition_perf_profile] measured mark {detected!r} contradicts "
+                    f"cli={actual!r}; re-reading from a clean panel",
                     file=sys.stderr, flush=True,
                 )
-                re_detected, re_error = look("recheck")
+                re_detected, re_error = mark_read("recheck")
                 if re_detected == target.lower():
-                    resolution = ("re-ask agrees with the CLI read, so the first "
-                                  "read was the outlier")
+                    resolution = ("the re-read agrees with the CLI read, so the first read was the outlier")
                     detected = re_detected
                 elif re_detected == detected:
-                    # Two clean looks agree with each other and disagree with the
-                    # machine: a genuine discrepancy, so report it as a failure.
-                    resolution = ("two clean visual reads agree with each other "
+                    # Two independent pixel reads agree with each other and disagree with the machine: a
+                    # genuine disagreement between what the applet marks and what the daemon reports.  The
+                    # marks and their frames are archived; this one belongs to the product.
+                    resolution = ("two measured mark reads agree with each other "
                                   "and disagree with the CLI read")
                     gui_verified = False
                 else:
-                    # Two clean looks disagree with each other while the machine
-                    # is stable: the harness could not read the panel reliably.
-                    # Charge that to the harness, not the product.
-                    resolution = ("two clean visual reads disagree with each "
+                    # Two reads that do not agree with each other: the locator failed to get a stable
+                    # witness.  Charged to the harness, never to the product.
+                    resolution = ("two measured mark reads disagree with each "
                                   "other while the CLI read is stable")
                     gui_error = (
-                        f"visual read inconclusive: first={first_read!r} "
+                        f"mark read inconclusive: first={first_read!r} "
                         f"recheck={re_detected!r}, cli={actual!r}"
                     )
                     detected = None
