@@ -115,7 +115,14 @@ def park_pointer(outputs, output_name: str) -> dict:
 
 
 def open_only(workflow: CosmicSettingsWorkflow, label: str, artifacts: RunArtifacts) -> list[int] | None:
-    """Open COSMIC Settings and return its window box, leaving it open."""
+    """Open COSMIC Settings and return its window box, leaving it open.
+
+    The same floor the workflow uses: the largest changed region is not automatically a window.  Measured in probe
+    run `20261227T065443Z-00364a`, where this launcher path produced **no window at all** and the largest changed
+    region was `17 x 13` px - the panel's clock digits - so a caller that trusted `boxes[0]` would have "measured"
+    the clock as if it were a settings window.  That is the same signature the phase E note records from probe
+    `20261226T061428Z-a7e019`, which is why the floor exists.
+    """
     workflow._closed = False
     baseline, _ = workflow._shoot(ITEM, "setup", f"{label}-baseline")
     workflow.baseline = baseline
@@ -129,7 +136,12 @@ def open_only(workflow: CosmicSettingsWorkflow, label: str, artifacts: RunArtifa
 
     frame, _ = workflow._shoot(ITEM, "verify", f"{label}-opened")
     _total, boxes = changed(workflow.baseline, frame) if frame is not None else (0, [])
-    return boxes[0] if boxes else None
+    for box in boxes:
+        if box[2] * box[3] >= workflow.MIN_WINDOW_AREA_PX:
+            return box
+    print(f"  [{label}] no region at or above {workflow.MIN_WINDOW_AREA_PX} px after launching; "
+          f"largest was {boxes[0] if boxes else 'nothing'}", flush=True)
+    return None
 
 
 def shortcut_defaults() -> list[str]:
@@ -173,6 +185,15 @@ def phase_e(workflow: CosmicSettingsWorkflow, artifacts: RunArtifacts, wanted, o
         print(f"  launched: {opened}", flush=True)
     measured = workflow.measure_window(item_id=ITEM, step="E-start")
     print(f"  window {measured['window']} on {measured['on']} (note: {measured.get('note')})", flush=True)
+    if measured["window"] is None:
+        # One retry, through the **suite's** launcher rather than this probe's.  The probe types into the COSMIC
+        # launcher and measures after a single wait; the workflow closes leftovers, re-waits, and records every
+        # attempt with the placement it produced.  Probe run `20261227T065443Z-00364a` lost phase E entirely to
+        # the weaker path (no window, largest region 17x13), which left `MoveToOutput` unexercised a third time.
+        retry = workflow.open_settings(item_id=ITEM)
+        print(f"  re-launching through the workflow: {retry.summary}", flush=True)
+        measured = workflow.measure_window(item_id=ITEM, step="E-start-retry")
+        print(f"  window {measured['window']} on {measured['on']} (note: {measured.get('note')})", flush=True)
     if measured["window"] is None:
         return {"attempted": False, "note": measured.get("note") or "no window to move"}
 
