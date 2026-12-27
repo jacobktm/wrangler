@@ -796,10 +796,15 @@ SUDOERS
         # it finishes, which makes `if python3 ...` false and tears down the next boot's whole future.  A guard
         # that can lose a race is not a guard: the comparison is bash builtins and three `cat`s now.
         local cur m
-        cur=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+        # `$(<file)` is a bash builtin read - no fork - but it is only that read when nothing else follows the
+        # `<word`: `$(<file 2>/dev/null)` returns **empty** (measured on 26.04: `len=0`, which made every guard say
+        # "not in flight" and would have shipped a guard that never guards).  Builtin read first, plain `cat` as
+        # the fallback, and no redirections on the substitution itself.
+        cur=$(</proc/sys/kernel/random/boot_id)
+        [[ -z "$cur" ]] && cur=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
         if [[ -n "$cur" ]]; then
             for m in /tmp/gui-testing-reboot-marker "$HOME/.local/share/gui-testing/boot-id" "$SCRIPT_DIR"/artifacts/*/reboot-marker; do
-                if [[ -r "$m" && "$(cat "$m" 2>/dev/null)" == "$cur" ]]; then
+                if [[ -r "$m" && "$(<$m)" == "$cur" ]]; then
                     echo "Reboot in flight: leaving autologin, linger, the kernel guard, the grant and the resume unit armed."
                     return 0
                 fi
