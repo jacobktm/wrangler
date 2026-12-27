@@ -264,10 +264,11 @@ two pgrep rules: bracketed patterns, no `|| echo 0` inside substitutions, no exi
 
 Three pgrep/bash traps in one day, all silent, all found by testing the **directions** of a check rather than its
 existence: pattern matching its own command line; exit code standing in for a printed value; a builtin read quietly
-returning empty.  Each now has a pin that says which.  And the pin written for the third trap carried a trap of its
-own: it took the probe's body by splitting at the first `}`, which is inside `"${QUIET[@]}"` - the box-side
-self-test failed on a pin about the watcher while the watcher itself was fine.  Function windows in pins split at
-the line-initial `}`; grepped, that was the only naive one.
+returning empty.  Each now has a pin that says which.  And the pins written for those traps failed twice more on
+the box - not the code, the pin sentences: one took a function body by splitting at the first `}`, which is inside
+`"${QUIET[@]}"`; another split on `if measured["marked"] is None:`, a substring of an earlier `elif`, and judged a
+window that ended before the call it policed.  Both fixed by splitting at unique anchors (the line-initial `}`,
+the refusal's `return`).  End state measured on 26.04 at the day's final digest: **242 offline pins pass**.
 
 ## The self-tests on the boxes caught five things, one of them a real flaw
 
