@@ -154,6 +154,15 @@ Two runs at the same digest, one per box, with the destructive/reboot half **ena
   six transitions with `witness: 'measured check mark'` after the verified-open search found the drifted tray (the
   panel's output and icon pitch change between sessions - `probes/tray_locator.py`), so the claim holds on both
   flavors with the mark measured from ink.
+* **Whole-suite re-runs at the day's final digest.** 24.04, bundle `20261227T222630Z-e81a9b`: `outcomes: 53,
+  not_run: 0` - all nine CLI graphics edges pass on 24.04, which pins the `*_to_integrated`-lands-on-`compute`
+  defect as **26.04-specific**; its four red items were my setter clicking a stored fraction `(0.955, 0.12)`
+  onto an unverified panel while returning `success=True` (fixed: measured panel via the verified-open search,
+  click at the measured row band's center, `tooling: True` and a test skip when the row is unmeasurable).
+  26.04, bundle `20261227T205649Z-58fe5e`: `outcomes: 53, not_run: 0`, the reboot guard firing under real boots;
+  its only product reds are the two `*_to_integrated` edges (sixth corroboration), the two other failures being
+  the last model-word witnesses - since replaced by measured marks, verified green on 26.04 in bundle
+  `20261227T215817Z-f55c0f` (all six perf transitions confirmed by ink, applet reflection test passed).
 
 The 26.04 failure is the same fault as the 24.04 one, so the two runs corroborate
 each other rather than adding a second problem: `docs/cosmic-platform.md` carries the

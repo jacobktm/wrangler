@@ -326,6 +326,29 @@ The lesson is the day's recurring one: a gate is only as good as the question it
 intends to come back?" and "is this desktop busy?" are different questions, and only during cleanup do they differ -
 which is exactly when it costs a run.
 
+## The 24.04 full suite at the final digest: nine CLI graphics edges green, and a setter that clicked a remembered fraction
+
+Bundle `20261227T222630Z-e81a9b` (24.04, all 53 items, `outcomes: 53, not_run: 0`, guard line in the log):
+
+* **24.04 passes all nine CLI graphics transitions** - including both `*_to_integrated` edges that land on
+  `compute` on 26.04.  The product defect is 26.04-specific, now corroborated from the other box's green.
+* All reboot, brightness, profile-CLI and aggregate items passed - the verified-open search and mark witnesses
+  worked through the whole suite, ten boots, no lost resumes.
+* Four `test_gui_perf_profile_transition` failures told a different story than any product claim: every summary
+  read `cli=balanced` whatever the target, and the archived action line named the cause -
+  `set profile battery: raw=(0.955, 0.12) ... src=(1920, 1200) panel=(1920, 1200)` - the setter clicked a
+  **fraction remembered from an older arrangement** onto a panel it never verified open, and **returned
+  success=True anyway**.  The two items targeting `balanced` passed vacuously; the machine never left it.  The
+  new mark witness behaved the whole time: `detected=balanced` was measured ink agreeing with the CLI and
+  disagreeing with the item's supposed change - the witnesses exposed their own setter.
+
+The fix: the verified-open search is extracted to `_open_verified_menu` (shared by read and set), and
+`set_power_profile_gui` clicks the **center of the target row's measured band** - panel by classification, row
+by ink - archiving click, band and menu box.  A session in which no row reads as the target fails with
+`tooling: True`; the transition propagates it and the test **skips**: a locator gap borrows neither the grammar
+of a product success nor that of a product refusal.  Pinned: no `get_profile_coords` in the setter, measured
+panel and row before any click, tooling flag on both gap paths, geometry archived, transition skips.
+
 ## The full 26.04 suite at the guard digest, and the two witnesses that still leaned on a model's word
 
 Bundle `20261227T205649Z-58fe5e` (26.04, all 53 items): the **reboot guard worked under real boots** - the log's
