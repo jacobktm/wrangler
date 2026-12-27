@@ -227,10 +227,14 @@ class TestAModelWordAloneCannotCarryAVerdict:
             "the state file has to keep three states: verified, not verified, and not seen")
 
     def test_the_measurement_is_archived_even_when_it_refuses(self):
-        """An inconclusive read is the read that most needs its frame kept; the first version saved nothing there."""
+        """An inconclusive read is the read that most needs its frame kept; the first version saved nothing there.
+
+        Split at the refusal's `return`, not at `if measured["marked"] is None:` - that substring also occurs
+        inside an `elif` earlier in the body, and a pin that cuts early only proves the text before it.
+        """
         source = (REPO / "workflows" / "system76_power" / "gui.py").read_text()
         body = source.split("def read_menu_selection")[1].split("def detect_graphics_mode")[0]
-        refusal = body.split('if measured["marked"] is None:')[0]
+        refusal = body.split('summary=f"no single marked row')[0]
 
         assert "save_detection" in refusal and "preserve_capture" in refusal, (
             "the evidence has to be written before the refusal returns")
