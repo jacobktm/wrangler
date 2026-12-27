@@ -146,7 +146,10 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
         no report burns the whole watch budget instead of breaking early with an honest UNKNOWN.
         """
         text = WATCHER.read_text()
-        probe = text.split("in_flight()")[1].split("}")[0]
+        # Split at the line-initial `}`, not the first `}`: the body contains `"${QUIET[@]}"`, and a naive
+        # split ended the window before the very command this pin is about (measured on 26.04's self-test:
+        # the needle assert failed on text that stopped at `${QUIET[@]`).
+        probe = text.split("in_flight() {")[1].split("\n}")[0]
 
         for needle in ("pgrep -fc '[b]in/pytest'", "[ -n", "|| c=0"):
             assert needle in probe, f"the count must be captured and defaulted remotely; missing {needle!r}"
