@@ -1799,3 +1799,34 @@ up" upward.
 The general lesson, which is the harness's own rule turned on its author: a screenshot is a rendering, and reading it
 by eye is a *hypothesis*.  Where a run produces a measurement, the measurement is what goes in the record — and where
 my hypothesis and the measurement disagree, the record gets corrected, not the measurement.
+
+## `pytest.sh` could not resolve a node id, and my collector's `UNKNOWN` was right
+
+I ran, on 24.04:
+
+```
+./pytest.sh cosmic-settings/test_time_format.py::test_seconds_appear_in_the_settings_preview …
+```
+
+and the log (`cosmic-2404-focus5`) ends with `collected 0 items`, then a full cleanup — `finish_reboot`, autologin
+force-restored, linger disarmed, `sudo -n systemctl reboot` rc=0.  No bundle, no verdict, box rebooted, ~6 minutes gone.
+The shorthand resolver had tested the **whole argument** as a path: `tests/<arg>` with `::name` on the end is not a path,
+so the argument went through un-prefixed and pytest matched nothing.
+
+Two things worth noting about the shape of this:
+
+* **`VERDICT: UNKNOWN` was correct**, for the first time.  The pointer had not moved and no report existed, and the
+  script said so instead of reaching for the newest bundle directory — which is exactly the mistake that produced
+  borrowed numbers earlier in the week.  The log tail it printed is what led me to `collected 0 items`.
+* **Everything around a zero-item run looks healthy.**  Preflight, sudo grant, idle protection, arming, cleanup, reboot.
+  The only line that says "nothing was tested" is `collected 0 items`, buried in pytest's own output.  So `pytest.sh`
+  now names exit codes 3/4/5 on stderr (`NO TESTS RAN`, with the selection echoed), and `lab-run.sh` greps the log for
+  `collected 0 items` and reports that as a verdict of its own.
+
+Added `./pytest.sh --print-selection <args>`: prints what the selection resolves to and exits before preflight, sudo,
+idle changes, artifacts or arming.  That is the check I should have had before arming a box for nothing.  Nine pins in
+`tests/test_pytest_sh_selection.py` run it on the boxes — they need the venv and **skip loudly** where there isn't one,
+since a self-test that silently does nothing is the failure mode this file keeps hitting.
+
+My own part in this: I read the missing log as a missing file (`cosmic-2404-focus5.log` vs `cosmic-2404-focus5`) because
+the collector wrote the name without an extension.  `lab-run.sh` normalises that now.
