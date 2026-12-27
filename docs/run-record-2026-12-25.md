@@ -1757,3 +1757,45 @@ in the bundle rather than inferred from a folder of PNGs.
 
 The COSMIC Settings checklist is a COSMIC target: 22.04 runs GNOME, so nothing in that checklist is expected to
 cover it, and the COSMIC runs are 24.04 and 26.04 by design.
+
+## 26.04's hostname items went green, and the run that fixed them disproved my diagnosis
+
+`cosmic-settings/test_system_hostname.py` on 26.04, bundle `20261227T022839Z-27e37f`:
+
+```
+passed: 3   not_run: 0   total: 3   Run status: passed
+[PASSED] test_typing_through_the_rows_edit_affordance_reaches_the_system
+[PASSED] test_re_committing_the_stored_name_changes_nothing
+[PASSED] test_the_about_page_still_reports_the_hardware_it_did
+```
+
+The `edit-row` record in that bundle is the proof, and it is the first time this locator produced a *positive*
+measurement of the affordance:
+
+```
+focused_from model   model_calls 1   aim (1704, 367)   snapped onto ink x 1700-1708, y 362-373
+row repainted 255 px (floor 250)   page guard held   hostnamectl --static: pop-os -> pop-os-gt -> pop-os
+```
+
+**That measurement contradicts what I wrote about the bug.**  I had looked at the annotated set-of-mark sheet, read
+the pencil as x 1701-1731, y 327-357, and concluded that the old band missed it on *both* axes and that the icon sat
+above the text line.  The measured ink is **x 1700-1708, y 362-373** — level with the text (mid-y 361).  So:
+
+* the vertical was never broken (the old band's rows 343-379 contain 362-373);
+* the miss is one-axis: the band began at x 1723, **15 px past the icon's right edge**;
+* the model's answer `(1704, 367)` was **right** once it was shown a region that contained the icon — the pixel snap
+  did not move it at all.
+
+An eye-read of a rendering cost me a wrong mechanism, a wrong code comment, and a wrong self-test (the pin asserting
+"missed on both axes", with 14 %-overlap arithmetic computed against the wrong box).  All three now carry the
+measured numbers, and the band is centred on the text line by half an icon each way instead of offset in a direction
+I had invented.
+
+One number worth keeping on its own: **the pencil's stroke is 9 ink columns wide and the detector's floor
+(`ICON_MIN_INK_COLUMNS`) is 8.**  The detector sees the stroke, not the ~30 px outline, so there is one column of
+margin there — raising the floor to 10 would drop this affordance silently.  Pinned, so the floor cannot be "tidied
+up" upward.
+
+The general lesson, which is the harness's own rule turned on its author: a screenshot is a rendering, and reading it
+by eye is a *hypothesis*.  Where a run produces a measurement, the measurement is what goes in the record — and where
+my hypothesis and the measurement disagree, the record gets corrected, not the measurement.
