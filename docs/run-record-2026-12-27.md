@@ -254,3 +254,16 @@ and the fifth is the one that mattered:
 The pattern worth keeping: four failures were about **my sentences** and failed loudly; the one pin that described the
 **world** - the value text must not become a mark - is the one that found a bug.  Both boxes ran the set without a
 desktop in about two and a half minutes.
+
+## The COSMIC collection, re-run on 24.04 after the window-floor refactor: 33/33
+
+Bundle `20261227T155504Z-12ec49` (24.04, whole `cosmic-settings` collection, after the `_window_from_boxes` /
+`MIN_WINDOW_AREA_PX` unification and the `window_placement` probe fixes): **run status passed, 33 outcomes,
+`not_run: 0`, `deselected: 0`, no item without a verdict behind it.**  That matches the earlier green
+(`20261227T045247Z-055fd3`) and matters because this digest changed the one rule every window adoption goes through:
+the display-rearrange halves (`test_dragging_a_display_tile_rearranges_the_displays` and its no-op twin), the panel
+size/opacity items and the placement loop all passed, so the shared floor measures real windows and still refuses the
+`17 x 13` panel-clock regions a failed launch produces.  The harness lines show the other recent fix doing its job
+mid-run: eight `[band] nothing readable ... re-capturing once before asking the model` lines - illegible reads
+re-captured rather than guessed, and never reported as absent.
+
