@@ -787,9 +787,23 @@ SUDOERS
         # reboot this boot requested is still in flight, leave everything armed:
         # the resumed run restores it at its end, and the boot-time recovery unit
         # is the backstop if that end never arrives.
-        if python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from harness.reboot.system import reboot_requested_this_boot; sys.exit(0 if reboot_requested_this_boot() else 1)' "$SCRIPT_DIR"; then
-            echo "Reboot in flight: leaving autologin, linger, the kernel guard, the grant and the resume unit armed."
-            return 0
+        # Measured 2026-12-27 on 26.04 (bundle 20261227T161632Z-1e9bf4): the guard failed at a real shutdown - the
+        # teardown printed its usual line, the resume unit was removed, and the run died at its first reboot test -
+        # yet the very same guard, replayed afterwards with the very same marker files (which were intact, holding
+        # the boot id), answered correctly.  And the same code cleared nine reboots on 24.04 the same day.  What
+        # differs between a replay and the in-flight moment is *when the question is asked*: this trap spawns
+        # `python3` inside a cgroup systemd is actively stopping, and the kill wave can take the interpreter before
+        # it finishes, which makes `if python3 ...` false and tears down the next boot's whole future.  A guard
+        # that can lose a race is not a guard: the comparison is bash builtins and three `cat`s now.
+        local cur m
+        cur=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+        if [[ -n "$cur" ]]; then
+            for m in /tmp/gui-testing-reboot-marker "$HOME/.local/share/gui-testing/boot-id" "$SCRIPT_DIR"/artifacts/*/reboot-marker; do
+                if [[ -r "$m" && "$(cat "$m" 2>/dev/null)" == "$cur" ]]; then
+                    echo "Reboot in flight: leaving autologin, linger, the kernel guard, the grant and the resume unit armed."
+                    return 0
+                fi
+            done
         fi
         echo "Cleaning up reboot test setup..."
         # Undo the safety net first: both grants need the sudoers rule that the
