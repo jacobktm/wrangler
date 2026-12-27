@@ -322,6 +322,31 @@ The lesson is the day's recurring one: a gate is only as good as the question it
 intends to come back?" and "is this desktop busy?" are different questions, and only during cleanup do they differ -
 which is exactly when it costs a run.
 
+## The tray itself drifts, so the menu read finds the panel by reading it - and 24.04 goes 7/7 with pixel witnesses
+
+`probes/tray_locator.py` mapped the 24.04 panel in one session: **power menu at x 0.94** (`[3480,44,360,557]`, OCR read
+battery/balanced/performance), notifications at 0.96-0.97 (`[360x150]`, "do not disturb"), control center at 0.98-0.99
+(`[360x243]`, "settings… lock screen") — the tray on the **HDMI** edge.  The failed 18:14 read had opened
+notifications at the **eDP** edge from the same calibrated click.  Which output owns the tray and how its icons are
+spaced both change between sessions - the panel's version of COSMIC's window-placement drift - so no stored fraction
+is safe.
+
+`read_menu_selection` now searches and verifies: candidates ±0.01/±0.02 around the calibrated click, each followed by
+capture → diff box → a read of what the popup says; a popup with no power/profile word is dismissed and the next
+candidate runs; every attempt is recorded; an exhausted search says `the locator failed`, never "nothing is selected".
+
+The result, bundle `20261227T193126Z-8292e1` (24.04, `-k profile_reflected`): **7 passed, `not_run: 0`** - all six
+transitions with `witness: 'measured check mark'`.  The record shows the search working:
+
+    try [0.955, 0.014] → [3480,44,360,150]  (notifications - nothing power-ish read) → dismissed
+    try [0.945, 0.014] → [3480,44,360,557]  'battery … performanc…'  → the power menu
+
+and the marks land where the CLI put them, entry by entry: `battery_to_performance` → mark on `performance`;
+`balanced_to_battery` → mark on `battery`; `performance_to_balanced` → mark on `balanced`.  Four other regions carry
+mark ink (`se`, `vag`, the GPU notice, the NVIDIA row) and are excluded because what they say is not a profile
+name - the same eight-region shape as 26.04, at the other flavor's scale.  The "reflected in the extension" claim
+now has a measured-pixel witness on **both** flavors.
+
 ## The COSMIC collection, re-run on 24.04 after the window-floor refactor: 33/33
 
 Bundle `20261227T155504Z-12ec49` (24.04, whole `cosmic-settings` collection, after the `_window_from_boxes` /

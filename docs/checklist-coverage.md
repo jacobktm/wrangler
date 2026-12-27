@@ -150,7 +150,10 @@ Two runs at the same digest, one per box, with the destructive/reboot half **ena
   product verdict.  **Re-run after the fix, bundle `20261227T155456Z-fa5199`: 7 passed, `not_run: 0`** - both
   `*_to_performance` items pass with `witness: 'measured check mark'`, the mark measured inside the entry whose label
   reads `performance`, four other mark-ink regions excluded because what they say is not a profile name.  Recorded in
-  full in `docs/run-record-2026-12-27.md`.
+  full in `docs/run-record-2026-12-27.md`.  **24.04, bundle `20261227T193126Z-8292e1`: 7 passed, `not_run: 0`**, all
+  six transitions with `witness: 'measured check mark'` after the verified-open search found the drifted tray (the
+  panel's output and icon pitch change between sessions - `probes/tray_locator.py`), so the claim holds on both
+  flavors with the mark measured from ink.
 
 The 26.04 failure is the same fault as the 24.04 one, so the two runs corroborate
 each other rather than adding a second problem: `docs/cosmic-platform.md` carries the
