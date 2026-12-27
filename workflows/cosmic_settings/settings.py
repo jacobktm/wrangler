@@ -1440,11 +1440,14 @@ class CosmicSettingsWorkflow(Workflow):
         def snap_point(x: int, aim_y: int) -> tuple[int, int, dict[str, Any] | None]:
             """Move an aim onto the icon ink that contains it, and onto that ink's own vertical centre.
 
-            The model's marks were *close*: over the annotated sheet for that 26.04 item it answered
-            `red (1703, 369)` and `green (1780, 365)` for the pencil at x 1701-1731 - the x is right, the y is
-            12-38 px below the ink, which spans 327-357.  A mark on a scaled sheet cannot be more precise than
-            the mark, so the pixels get the last word: the aim moves to the ink's centre, and both the proposal
-            and the aim used are recorded.  A model answer with no ink near it is left alone.
+            A mark drawn on a scaled sheet cannot be more precise than the mark, so where there is ink to measure,
+            the ink gets the last word: the aim moves to that run's centre, and both the proposal and the aim used
+            are recorded (`proposed_as`, `snapped_to_ink`).  Measured on the run that this fixed
+            (`20261227T022839Z-27e37f`): the model answered `(1704, 367)`, the ink run was x 1700-1708, y 362-373,
+            and the snap's centre was `(1704, 367)` - the model was **right** once it was shown a region that
+            contained the icon, and the snap changed nothing here.  What it protects against is the general case: a
+            mark whose x is good and whose y is off, which is the failure mode this row showed when the band
+            excluded the icon and the model had to guess inside a crop with no icon in it.
             """
             for run in icon_runs:
                 if run["left"] - 12 <= x <= run["right"] + 12:
@@ -1518,10 +1521,10 @@ class CosmicSettingsWorkflow(Workflow):
         # The old free-standing guesses - the value's centre, and points 24-120 px in from the content area's
         # right edge - are kept only as the last tier: measured on 24.04 those were x=2790 and x=3284-3380
         # while the pencil's ink spans x=3165-3220, so every one of them landed beside the icon.
-        # Every candidate without its own ink is aimed at the **band's** centre rather than the text line's
-        # mid-y: the failing 26.04 item aimed at y=361 for all nine candidates because that is the row's text
-        # centre, while the pencil's ink spans 327-357.  A candidate that does land near ink is moved onto that
-        # ink's own centre by `snap_point`, so the two paths agree.
+        # A candidate with no ink of its own is aimed at the **band's** centre rather than the text line's mid-y,
+        # so the fallback tier and the ink tier agree about where an icon roughly is.  Measured, the row's text
+        # mid-y was 361 and the pencil's ink spanned 362-373: close, but only because this icon sits level with its
+        # text.  A candidate that does land near ink is moved onto that ink's own centre by `snap_point`.
         icon_y = scan_top + scan[3] // 2
         fallback = ([(f"icon ink at x={run['left']}-{run['right']}", run["x"], run["y"])
                      for run in icon_runs]
@@ -1640,23 +1643,29 @@ class CosmicSettingsWorkflow(Workflow):
     def _affordance_band(self, label_word, value_word, right_edge: int) -> tuple[int, int, int, int]:
         """The box a row's edit affordance is searched for in, from the row's own measured words.
 
-        Both edges of this box were wrong once, and the 26.04 single-output run is what proved it (bundle
-        `20261226T064413Z-d3e102`, item `system.hostname_changes`).  The band that run searched was
-        `[1723, 343, 82, 36]`, and the segmentation found nothing in it; the annotated sheet saved by that same
-        item, looked at afterwards, plainly draws the pencil at x ≈ 1701-1731, y ≈ 327-357.  So the band began
-        22 px **right of the icon's left edge** and 16 px below its top, which is enough to miss it entirely:
-        the value word's OCR box reaches past the icon on that arrangement, so a band starting "8 px right of the
-        value" starts inside the icon, and the icon's ink sits **above** the text line's mid-y, so a band
-        centred on the text misses it vertically too.
+        The left edge of this box was wrong, and the 26.04 single-output run is what proved it (bundle
+        `20261226T064413Z-d3e102`, item `system.hostname_changes`): the band that run searched was
+        `[1723, 343, 82, 36]` and the segmentation found nothing in it.  The ink the fix then aimed at
+        successfully (bundle `20261227T022839Z-27e37f`, same item, one model call, `hostnamectl --static` going
+        `pop-os` -> `pop-os-gt`) is **x 1700-1708, y 362-373** - entirely left of that band's left edge, so the
+        band began **15 px past the icon's right edge**.  The value word's OCR box set that edge
+        (`value right + 8` = 1723), and on this arrangement that box reaches past the icon: "just right of the
+        value" is not "on the icon".
 
-        The rule that replaces it derives nothing from the value word's right edge except as an upper bound: the
-        band starts at whichever is further left - just past the value, or a fixed reach back from the row's
-        right edge (`AFFORDANCE_REACH_PX`, measured) - and its height is one icon above and below the text.
+        Vertically the old band was fine - rows 343-379 contain the ink at 362-373.  My first account of this
+        failure said the icon sat *above* the text line, read off the annotated sheet by eye, and it was wrong by
+        roughly 30 px.  The band is therefore centred on the text line by half an icon each way, which covers a
+        14 px pencil without claiming it must sit high or low.
+
+        The left edge derives nothing from the value word except as an upper bound: it is whichever is further
+        left - just past the value, or a fixed reach back from the row's right edge (`AFFORDANCE_REACH_PX`,
+        measured as 74-104 px on 26.04 at 2560x1440 and 170-225 px on 24.04 at scale 2).
         """
         left = min(value_word.box[0] + value_word.box[2] + 8,
                    right_edge - self.AFFORDANCE_REACH_PX)
-        top = max(0, label_word.box[1] - self.ICON_HEIGHT)
-        return left, top, right_edge - left, label_word.box[3] + self.ICON_HEIGHT + 8
+        top = max(0, label_word.box[1] - self.ICON_HEIGHT // 2)
+        return left, top, right_edge - left, label_word.box[3] + self.ICON_HEIGHT
+
     #: an unlabelled icon on a row is treated as this wide, in ink columns; see `_ink_runs`.  Measured, the
     #: About page's pencil spans 55 columns, and the gaps between words on that row are wider than 8.
     ICON_MIN_INK_COLUMNS = 8
@@ -1697,10 +1706,12 @@ class CosmicSettingsWorkflow(Workflow):
         def close_run(start: int, end: int) -> dict[str, Any]:
             """One run's box, including the vertical centre of **its own ink**.
 
-            The vertical figure is the part that was missing.  Every aim in the failing 26.04 item used the
-            text line's mid-y (361); the pencil's ink spans y ≈ 327-357, so all of them landed 15-30 px below
-            the icon.  Aiming at the ink's own centre is the only vertical measurement available for something
-            OCR cannot name.
+            An aim needs a y as well as an x, and for something OCR cannot name there is no y to read except the
+            ink's own.  Measured on the row that motivated this (`20261227T022839Z-27e37f`): the run was x
+            1700-1708, y 362-373, centre `(1704, 367)` - 9 columns wide, because the detector sees the pencil's
+            stroke rather than its whole 30 px outline, which is why `ICON_MIN_INK_COLUMNS` is small.  Aim at that
+            centre and the entry takes focus; the earlier aims at the text line's mid-y (361) with x forced past
+            the value word landed beside it.
             """
             band_rows = ink[:, start:end]
             rows = np.flatnonzero(band_rows.mean(axis=1) > 0.05)

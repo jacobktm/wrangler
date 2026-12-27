@@ -5,15 +5,21 @@ headless box.
 
 They exist because of 26.04 bundle `20261226T064413Z-d3e102`, item `system.hostname_changes`: the two
 `Device name` items skipped with a reason that blamed the row, while the annotated sheet saved by that same item
-plainly draws the edit pencil.  The numbers say the aim never reached it:
+plainly draws the edit pencil.  The numbers, with the icon's box taken from the run that **fixed** it
+(`20261227T022839Z-27e37f`, where that aim took focus on the first attempt):
 
     search band   [1723, 343, 82, 36]
-    pencil ink    x 1701-1731, y 327-357        (read off that item's own annotated sheet)
+    icon ink      x 1700-1708, y 362-373        centre (1704, 367)
     every aim     y = 361, x = 1749-1819        (nine of them)
 
-So the band began 22 px right of the icon's left edge and 16 px below its top, and each aim was 4-34 px below the
-ink.  Nothing about the product was involved: the harness was clicking beside the pencil, and typing then went to
-the sidebar search field, which is what the page guard caught.
+The band began **15 px past the icon's right edge**, so nothing inside it could have been the icon, and every aim
+was right of that too.  Nothing about the product was involved: the harness was clicking beside the pencil, and
+typing then went to the sidebar search field, which is what the page guard caught.
+
+My first account of the geometry, written from the annotated sheet by eye, put the ink at x 1701-1731, y 327-357 and
+blamed the vertical axis as well as the horizontal.  That was wrong by about 30 px vertically, and the vertical was
+never broken - which is why these pins use the measured box, and why the pin that encoded the eye-read
+(`test_the_old_band_missed_the_icon_on_both_axes`) has been replaced by one that states the single-axis miss.
 """
 from __future__ import annotations
 
@@ -22,16 +28,19 @@ from types import SimpleNamespace
 
 from workflows.cosmic_settings.settings import CosmicSettingsWorkflow
 
-# The `Device name pop-os` row as that bundle recorded it: label word at y 356, 10 px tall; the value word's box
-# ending at x 1715; the content area's right edge at 1805.
+# The `Device name pop-os` row as bundle `20261226T064413Z-d3e102` recorded it: label word at y 356, 10 px tall;
+# the value word's box ending at x 1715; the content area's right edge at 1805.
 LABEL = SimpleNamespace(box=[1126, 356, 104, 10], word="Device")
 VALUE = SimpleNamespace(box=[1670, 356, 45, 10], word="pop-os")
 RIGHT_EDGE = 1805
 
-# The pencil, read off the item's own annotated sheet.
-PENCIL = {"left": 1701, "right": 1731, "top": 327, "bottom": 357}
+#: The pencil's ink, **measured by the run that fixed this item** (`20261227T022839Z-27e37f`): the ink run the
+#: workflow snapped its aim onto was x 1700-1708, y 362-373, centre `(1704, 367)`, and that aim took focus on the
+#: first try.  My first figure for this box - x 1701-1731, y 327-357 - was read off the annotated sheet by eye and
+#: was wrong by roughly 30 px vertically, which is why the measured one is used here.
+PENCIL = {"left": 1700, "right": 1708, "top": 362, "bottom": 373}
 
-#: The band that run actually searched, kept here so the regression is stated as a comparison and not a story.
+#: The band the failing run searched, kept here so the regression is stated as a comparison and not a story.
 OLD_BAND = [1723, 343, 82, 36]
 
 
@@ -45,28 +54,30 @@ def _box_of(band):
 
 
 class TestTheBandTheIconIsSearchedIn:
-    def test_the_old_band_kept_only_a_sliver_of_the_icon(self):
-        """Not "missed it entirely" - that would be a cleaner story and it is not what happened.
+    def test_the_old_band_excluded_the_icon_completely(self):
+        """The failing run's band began 15 px **past the icon's right edge**, not beside it.
 
-        Overlap of the band that run searched with the icon's ink: x 1723-1731 by y 343-357, **135 px of the
-        icon's 961** - 14 % of it, a 9 x 15 corner.  That is why nothing came of it: the segmentation had no
-        whole shape to mark, and the ink-run detector's `ICON_MIN_INK_COLUMNS` floor (8) sits right at the edge
-        of what was left, so the candidates it did offer came from other ink in the band (x 1786-1819), not from
-        the icon.
+        Ink x 1700-1708; band x 1723-1804.  Vertically the band was fine (343-379 contains 362-373), so this is a
+        single-axis mistake - and the axis matters, because my first account of it claimed both axes and was wrong
+        on one of them.
         """
         box = _box_of(OLD_BAND)
-        overlap_x = min(box["right"], PENCIL["right"]) - max(box["left"], PENCIL["left"]) + 1
-        overlap_y = min(box["bottom"], PENCIL["bottom"]) - max(box["top"], PENCIL["top"]) + 1
-        icon_area = (PENCIL["right"] - PENCIL["left"] + 1) * (PENCIL["bottom"] - PENCIL["top"] + 1)
-        assert overlap_x > 0 and overlap_y > 0, (
-            "the band and the icon did overlap, so this is a clipping problem, not a total miss")
-        fraction = (overlap_x * overlap_y) / icon_area
-        assert fraction < 0.25, (
-            f"the band kept {overlap_x}x{overlap_y} = {overlap_x * overlap_y} px of the icon's {icon_area} "
-            f"({fraction:.0%}); the whole point of the fix is that the icon is inside the band, not grazed by it")
-        assert overlap_x < _workflow().ICON_MIN_INK_COLUMNS * 2, (
-            f"only {overlap_x} ink columns survived, and the run-detection floor is "
-            f"{_workflow().ICON_MIN_INK_COLUMNS} - which is why this produced candidates somewhere else")
+        assert box["left"] > PENCIL["right"], (
+            f"the band began at {box['left']}, past the icon's right edge at {PENCIL['right']}: nothing in that "
+            "band could have been the icon, which is why the segmentation offered no candidate in it")
+        assert box["top"] <= PENCIL["top"] and box["bottom"] >= PENCIL["bottom"], (
+            "and the vertical was never the problem here, so a fix aimed at the vertical would have changed nothing")
+
+    def test_the_measured_row_produces_a_band_that_contains_the_pencil_with_margin(self):
+        left, top, width, height = _workflow()._affordance_band(LABEL, VALUE, RIGHT_EDGE)
+        box = {"left": left, "right": left + width - 1, "top": top, "bottom": top + height - 1}
+        for edge, value, name in (("left", PENCIL["left"], "left"), ("right", PENCIL["right"], "right")):
+            margin = (box["left"] - value) if name == "left" else (value - box["right"])
+            assert margin <= -10, (
+                f"the band's {name} edge is {box[edge]} and the icon's is {value}: {abs(margin)} px of margin, "
+                f"less than the 10 px a row this small needs")
+        assert box["top"] <= PENCIL["top"] and box["bottom"] >= PENCIL["bottom"] + 5, (
+            f"the band {box} must bracket the ink at {PENCIL} with room, since the aim is the ink's centre")
 
     def test_the_measured_row_produces_a_band_that_contains_the_pencil(self):
         left, top, width, height = _workflow()._affordance_band(LABEL, VALUE, RIGHT_EDGE)
@@ -112,7 +123,11 @@ class TestTheInkThatSaysWhereTheIconIs:
 
     @staticmethod
     def _frame(light: bool = False):
-        """A row drawn to the measured layout: icon ink high in the band, text line below it.
+        """A synthetic row with the icon ink **high** in the band and the text line below it.
+
+        Synthetic on purpose: it exists to prove that a reported `y` tracks the ink rather than the band, so the
+        icon is placed where the real one is *not*.  The measured geometry - icon level with its text - is the
+        other test in this class.
 
         Frames in this harness are **numpy arrays**, the shape `cosmic-screenshot` is decoded into - which is
         what `crop_box` reads (`frame.shape[:2]`) and what `_ink_runs` reshapes.  The first version of these
@@ -160,6 +175,30 @@ class TestTheInkThatSaysWhereTheIconIs:
         frame = np.zeros((40, 100, 3), dtype=np.uint8)
         frame[:, :] = (28, 28, 30)
         assert _workflow()._ink_runs(frame, [0, 0, 100, 40]) == []
+
+    def test_the_measured_pencil_is_nine_columns_wide_and_the_floor_is_below_that(self):
+        """The measured stroke is 9 ink columns (x 1700-1708); the detection floor is 8.
+
+        That is one column of margin, and it is the reason the floor stays where it is: the detector sees the
+        pencil's **stroke**, not its ~30 px outline, so a floor of 10 would lose this affordance on the row that
+        matters.  Raised above 9, this test fails by design.
+        """
+        import numpy as np
+
+        frame = np.zeros((120, 400, 3), dtype=np.uint8)
+        frame[:, :] = (28, 28, 30)
+        frame[62:74, 60:69] = (235, 235, 235)          # 9 columns x 12 rows, level with the text line
+        frame[56:67, 100:300] = (200, 200, 205)        # the row's text, beside it
+
+        runs = _workflow()._ink_runs(frame, [0, 50, 400, 40])
+        stroke = [run for run in runs if run["left"] <= 60 <= run["right"]]
+        assert stroke, f"the measured 9-column stroke was not found among {runs}"
+        assert stroke[0]["ink_columns"] == 9, f"the run is {stroke[0]['ink_columns']} columns wide"
+        assert _workflow().ICON_MIN_INK_COLUMNS < stroke[0]["ink_columns"], (
+            f"the floor is {_workflow().ICON_MIN_INK_COLUMNS} and the real affordance is 9 columns: raising the "
+            "floor to 10 or more silently loses the edit pencil on this row")
+        assert 62 <= stroke[0]["y"] <= 73, (
+            f"the aim for that stroke is y {stroke[0]['y']}, outside the ink at 62-73")
 
     def test_a_band_outside_the_frame_is_not_an_error(self):
         """`crop_box` clamps and returns None past the edge; the ink scan has to answer with no runs."""
