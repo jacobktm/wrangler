@@ -51,8 +51,18 @@ echo "### pointer before this run: ${BEFORE:-none}"
 # fired at an hour, `rc=124`, while pytest on the box carried on to the end), and a cap firing looks like a run
 # outcome when it is the collector's own limit.  Detached, the run survives its watcher, and `watch_run.sh` can join
 # it at any point.
+#
+# `RUN_DESTRUCTIVE_TESTS=1` here forwards that opt-in to the box rather than leaving it to the caller's shell on the
+# box.  A reboot suite is the only way to exercise the resume ledger and the cross-boot verdict stamping, so it has to
+# be possible to ask for it from one command - and it has to stay opt-in, so the default here is the same "0" the
+# harness uses.
+EXTRA_ENV=""
+if [[ "${RUN_DESTRUCTIVE_TESTS:-0}" == "1" ]]; then
+  EXTRA_ENV="export RUN_DESTRUCTIVE_TESTS=1;"
+  echo "### destructive/reboot tests: ON (this box will reboot during the run)"
+fi
 echo "### $HOST: starting ${ARGS} detached"
-timeout 200 "${QUIET[@]}" "$HOST" "cd ~/gui-testing && nohup setsid bash -c './pytest.sh $ARGS > ~/logs/$LOG 2>&1' \
+timeout 200 "${QUIET[@]}" "$HOST" "cd ~/gui-testing && nohup setsid bash -c '$EXTRA_ENV ./pytest.sh $ARGS > ~/logs/$LOG 2>&1' \
   > /dev/null 2>&1 < /dev/null & echo started; sleep 3; pgrep -fc 'bin/pytest' || echo 0"
 echo "launch ssh rc=$? (255 would mean the box rebooted under us; 0 with a process count above is the normal ending)"
 

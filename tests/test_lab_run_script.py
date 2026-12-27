@@ -60,6 +60,17 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
             "the watcher has to distinguish a long run from a run whose process disappeared - without that check a "
             "silent death and a slow suite print the same line")
 
+    def test_a_boot_in_progress_is_not_read_as_a_run_that_died(self):
+        """A reboot suite has no pytest process between boots, by design: 13 boots on the 26.04 graphics run."""
+        text = WATCHER.read_text()
+        assert "reboot-marker" in text and "run-active" in text, (
+            "the markers that say 'this run intends to come back' have to be checked before 'no pytest process' "
+            "is allowed to mean 'it did not finish', or every multi-boot run is reported as dead in the gap "
+            "between its boots")
+        death = text.split("the run's process is gone")[0].rsplit("if ", 1)[-1]
+        assert "WAITING" in death, (
+            f"the break must require both no process and nothing awaiting a boot: {death.strip()[:160]}")
+
     def test_a_reboot_cutting_the_ssh_is_not_treated_as_a_failed_run(self):
         """The suite's last act is a reboot, so the watching ssh dies with rc=255 on a *successful* run."""
         text = _text(DRIVER, WATCHER)

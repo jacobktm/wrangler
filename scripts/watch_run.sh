@@ -36,9 +36,13 @@ for i in $(seq 1 "$ITERS"); do
     # Still in flight is a **state**, not a failure, and saying which state it is in is the difference between
     # waiting and declaring nothing: the process check is what tells a long run from a run that died silently.
     ALIVE="$(timeout 60 "${QUIET[@]}" "$HOST" "pgrep -fc 'bin/pytest' 2>/dev/null || echo 0" 2>/dev/null)"
-    echo "  [$i] in flight: $CAND (pytest processes: ${ALIVE:-0})"
-    if [[ "${ALIVE:-0}" -eq 0 ]]; then
-      echo "  the run's process is gone and no report exists - it did not finish"
+    # A reboot run has **no pytest process between boots** - that is the design, not a death.  The bundle's
+    # `reboot-marker` and the harness's `run-active` marker are what say "this run intends to come back", so the
+    # watcher waits instead of declaring a 13-boot suite finished-but-unnamed.
+    WAITING="$(timeout 60 "${QUIET[@]}" "$HOST" "[ -f '$CAND/reboot-marker' ] || [ -e ~/.local/share/gui-testing/run-active ] && echo yes || echo no" 2>/dev/null)"
+    echo "  [$i] in flight: $CAND (pytest processes: ${ALIVE:-0}, awaiting a reboot: ${WAITING:-no})"
+    if [[ "${ALIVE:-0}" -eq 0 && "${WAITING:-no}" != "yes" ]]; then
+      echo "  the run's process is gone, nothing awaits a boot, and no report exists - it did not finish"
       break
     fi
   else
