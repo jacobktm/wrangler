@@ -108,6 +108,31 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
                         f"{quoted!r} matches the command line that runs the check: {checker!r}")
         assert found >= 2, f"neither script invokes a bracketed process check any more ({found} found)"
 
+    def test_the_driver_waits_for_a_box_that_is_finishing_a_run(self):
+        """Markers alone cannot see cleanup: measured, a box with no markers still had `pytest.sh` alive and rebooting.
+
+        On 2026-12-27 I launched a profile run on 24.04 while the COSMIC run's cleanup was in flight - pytest had
+        exited, `finish_reboot` had cleared every marker, so `suite_is_running()` said idle - and the outgoing run's
+        final reboot killed mine mid-preflight.  The driver now asks the process question, bracketed, **before** it
+        deploys anything, and aborts rather than starting onto a busy desktop.
+        """
+        text = DRIVER.read_text()
+        code = _code_lines(text)
+
+        wrapper_checks = [i for i, line in enumerate(code) if 'pgrep -fc "[p]ytest' in line]
+        pytest_checks = [i for i, line in enumerate(code) if 'pgrep -fc "[b]in/pytest' in line]
+        assert wrapper_checks, (
+            "the bash wrapper `bash ./pytest.sh ...` is the process alive during cleanup; the driver must count it, "
+            "bracketed so the check cannot match its own command line")
+        assert pytest_checks, "and the python process itself"
+
+        deploy_at = next(i for i, line in enumerate(code) if line.startswith("bash scripts/deploy.sh"))
+        assert max(wrapper_checks + pytest_checks) < deploy_at, (
+            "the quiet gate has to come before the deploy - deploying onto a run in cleanup is how the 2026-12-27 "
+            "collision happened")
+        abort = [line for line in code if "ABORT" in line]
+        assert abort, "a box that stays busy has to end the driver, not be talked around"
+
     def test_a_boot_in_progress_is_not_read_as_a_run_that_died(self):
         """A reboot suite has no pytest process between boots, by design: 13 boots on the 26.04 graphics run."""
         text = WATCHER.read_text()

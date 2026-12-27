@@ -26,6 +26,30 @@ if [[ $# -gt 0 ]]; then echo "extra arguments: put all pytest.sh args in one quo
 SSH=(ssh -o ConnectTimeout=25 -o ConnectionAttempts=10 -o ServerAliveInterval=30)
 QUIET=(ssh -o ConnectTimeout=25 -o ConnectionAttempts=3)
 
+# Measured on 2026-12-27: I launched a profile run on 24.04 while the COSMIC run's **cleanup** was still in flight.
+# Its pytest had exited and `finish_reboot` had already cleared the markers, so every existing gate said "idle" -
+# but `bash ./pytest.sh cosmic-settings` (pid 4033) was still alive and about to reboot the box.  My run reached the
+# GUI preflight and died in that reboot: the pointer never moved, no bundle, no verdict.  A box *finishing* a run is
+# not an idle box, and the markers alone cannot see that moment, so the driver asks the process question directly -
+# bracketed, as everywhere else, so the check cannot match itself.
+echo "### $HOST: box must be quiet before it is touched (processes, not just markers)"
+busy_seen=0
+for i in $(seq 1 10); do
+  ans=$(timeout 60 "${QUIET[@]}" "$HOST" \
+    'echo "py=$(pgrep -fc "[b]in/pytest" 2>/dev/null || echo 0) wrap=$(pgrep -fc "[p]ytest\.sh" 2>/dev/null || echo 0)"' 2>/dev/null)
+  case "$ans" in
+    *py=0*wrap=0*) echo "  quiet after $i probe(s): $ans"; break;;
+    py=*|wrap=*) busy_seen=1; echo "  still finishing a run (probe $i): $ans"; sleep 45;;
+    *) echo "  probe $i: no answer (rebooting?); waiting"; sleep 45;;
+  esac
+done
+if ! timeout 60 "${QUIET[@]}" "$HOST" \
+     '[ "$(pgrep -fc "[b]in/pytest" 2>/dev/null || echo 0)" = "0" ] && [ "$(pgrep -fc "[p]ytest\.sh" 2>/dev/null || echo 0)" = "0" ]' \
+     2>/dev/null; then
+  echo "ABORT: $HOST still has a suite or its cleanup running; one driver per desktop, and finishing counts as running" >&2
+  exit 3
+fi
+
 echo "### $HOST: deploy"
 bash scripts/deploy.sh "$HOST" 2>&1 | tail -2
 
