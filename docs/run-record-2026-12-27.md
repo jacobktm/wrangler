@@ -274,6 +274,14 @@ times, and aborting if it stays busy — and the gate sits before the deploy, si
 what made the collision possible.  Pinned: the wrapper count must exist, the gate must precede `deploy.sh`, and a busy
 box must end the driver.
 
+And the gate itself failed its first live use in the other direction - it **aborted an idle box**: the probe was
+`$(pgrep -fc "[b]in/pytest" 2>/dev/null || echo 0)`, and `pgrep -c` prints `0` *and* exits 1 when nothing matches, so
+the substitution captured `"0\n0"` and the comparison to `"0"` failed.  Measured on the box both ways: the old capture
+was literally two lines; the fixed probe (`py=$(pgrep ...); [ -n "$py" ] || py=0`) says `py=0 wrap=0`, the bracketed
+wrapper pattern counts a live `bash pytest.sh` decoy, and the driver's exact probe string counts nothing on an idle
+box.  Two pgrep rules now come from measurement, not assumption: keep the pattern bracketed in the checking command
+line, and never fold `|| echo 0` into a substitution of `pgrep -c`.
+
 The lesson is the day's recurring one: a gate is only as good as the question it asks.  "Do the markers say a run
 intends to come back?" and "is this desktop busy?" are different questions, and only during cleanup do they differ -
 which is exactly when it costs a run.
