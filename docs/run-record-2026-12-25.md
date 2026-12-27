@@ -1680,3 +1680,63 @@ Skipped: test_a_volume_drag_does_not_reset_the_balance
 
 That is a slider locator gap on this box, reported as one, with the numbers the aim produced.  The balance item does
 not pretend to have moved volume and does not blame the sound stack.
+
+## Two of my self-tests were wrong, and both were caught on the box rather than in review
+
+The focused re-runs started with the offline self-tests, and five failed on **both** boxes:
+
+```
+FAILED tests/test_row_affordance.py::TestTheInkThatSaysWhereTheIconIs::test_a_run_reports_its_own_vertical_centre
+FAILED ...::test_a_band_that_starts_below_the_icon_finds_no_icon
+FAILED ...::test_the_background_is_measured_not_assumed
+FAILED ...::test_an_empty_band_yields_no_runs          (5 failed, 54-62 passed)
+```
+
+* **The frame type.**  All four `_ink_runs` tests handed in `PIL.Image` objects.  Frames here are numpy arrays —
+  that is what `crop_box` reads (`frame.shape[:2]`) and what `_ink_runs` reshapes — so the tests failed on the
+  argument type and proved nothing about the fix they were written for.  Rebuilt on numpy frames, plus a case for a
+  band outside the frame.
+* **My own claim about the pencil.**  `test_the_old_band_missed_the_icon_on_both_axes` asserted non-overlap, and the
+  old band *does* overlap the icon — by `135 px` of its `961`, a `9 x 15` corner, **14 % of it**.  The real
+  mechanism is clipping, not a total miss, and it explains the rest better: with 9 ink columns left against the
+  detector's `ICON_MIN_INK_COLUMNS = 8` floor, there was no whole shape to offer, so the candidates that came back
+  were from other ink in the band (x 1786-1819).  The pin measures the clipping now.
+
+Both failures are the same lesson as the day's other ones: a check that never ran correctly is worse than no check,
+because it reports confidence.  Running the self-tests on the box, where numpy and cv2 exist, is what caught them —
+they pass in my head locally and fail in the environment they describe.
+
+## The bundle a run produces now outlives that run's own reboot
+
+Both focused runs finished cleanly and I could not read their verdicts, for the same reason twice: **the last thing
+a suite does is reboot the box**, which kills the ssh watching it (`rc=255`), and the follow-up read of the log hit
+a box mid-boot — `kex_exchange_identification: read: Connection reset by peer` → an empty string → "no bundle
+produced", for a run that had produced one.  An empty answer and a missing answer looked identical, and this is the
+second time this week a bundle-lookup has produced a confident wrong statement.
+
+`_ensure_run` now writes `~/.local/share/gui-testing/last-run` (via a temp and `os.replace`, since the reader is
+usually a loop poking a rebooting box) and cleanup never removes it.  `scripts/lab-run.sh` reads that pointer,
+requires it to have **moved** from the value read before the run, requires `test_report.txt` inside it, and otherwise
+prints `VERDICT: UNKNOWN`.  Six pins on the script's rules, because the errors that cost time this week were all in
+the hand-written shell layer — including one that forbids `ls -1dt` outside a comment.
+
+## A slider's attempt is now evidence, not a returned value
+
+The 24.04 run's one skip was the added balance-after-volume probe:
+
+```
+the volume drag did not land (target 94, channels {'front-left': 49, 'front-right': 41})
+```
+
+Honest, and still undebuggable: the bundle held only `volume.aim0…aim3` and `volume.step0…step2` screenshot
+folders.  Reading the JSON that *was* there tells part of the story — `volume.press-track` came back with a
+`groove_note` instead of a complete groove, so the press tier was **refused** (for the good reason recorded in that
+code: a span built from accent fill alone is narrower than the control), the drag tier ran three steps, and the sink
+never moved — while later in the same item a **press** at the 84 position restored the row without trouble.  That is
+consistent with the harness's own standing note that `drag` has never been proven on these boxes.
+
+So `set_slider_value` is now a wrapper that saves its per-step report as a `slider` detection under the caller's
+`item_id`, on success and on failure; the actuation moved to `_set_slider_value` so no caller can opt out.  Four
+pins, one of them exactly this skip's shape (`reached: false` still recorded).  What the numbers will say next time
+is the point: if presses work where drags do not on this row, that is a finding about the control, and it should be
+in the bundle rather than inferred from a folder of PNGs.
