@@ -727,27 +727,26 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
         )
 
     def _read_entry_label(self, frame, row_box: list[int], flavor) -> str:
-        """One menu entry's **first line**, read and normalized: 'High Performance' -> 'performance'.
+        """One menu entry's **label line**, read and normalized: 'High Performance' -> 'performance'.
 
-        The first line only, measured: an entry's label band is y 248-261 and its description 268-279, and OCR over
-        both lines returns a sentence that matches no profile name.  This is the half of the read that needs a reader;
-        which entry to ask about is decided by the mark's ink, not by counting rows.
+        Measured, the entry's label ink is y 248-261 and its description 268-279, so only the words in the top line
+        are the label - OCR over both lines yields a sentence that matches no profile name.  `read_words` rather than
+        `ocr_line` because these labels are 14 px, which is the case the OCR module already records: `--psm 7` mis-read
+        a 14 px heading (`Scrolling` came back as `ee`) while `read_words` read it at conf 97.
         """
         from harness.cosmic.rows import crop_box as cut
-        from harness.gui.menu_read import ink_bands
-        from harness.gui.ocr import ocr_line
+        from harness.gui.ocr import read_words
 
         strip = cut(frame, row_box)
         if strip is None or not strip.size:
             return ""
-        bands = ink_bands(strip, 0, strip.shape[1], 0, strip.shape[0])
-        line = [0, bands[0][0] - 2, strip.shape[1], (bands[0][1] - bands[0][0]) + 5] if bands else \
-            [0, 0, strip.shape[1], strip.shape[0]]
-        words = (ocr_line(strip, line) or "").strip()
+        words = read_words(strip)
         if not words:
             return ""
-        first = words.splitlines()[0].strip() if words.splitlines() else words
-        return flavor.normalize_profile(first.lower())
+        top = min(word.box[1] for word in words)
+        line = [word for word in words if word.box[1] <= top + 12]
+        text = " ".join(word.word for word in sorted(line, key=lambda word: word.box[0])).strip()
+        return flavor.normalize_profile(text.lower()) if text else ""
 
     MIN_MENU_AREA_PX = 20_000
 
