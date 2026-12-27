@@ -33,19 +33,19 @@ QUIET=(ssh -o ConnectTimeout=25 -o ConnectionAttempts=3)
 # not an idle box, and the markers alone cannot see that moment, so the driver asks the process question directly -
 # bracketed, as everywhere else, so the check cannot match itself.
 echo "### $HOST: box must be quiet before it is touched (processes, not just markers)"
+# `pgrep -c` prints 0 **and** exits 1 when nothing matched, so `$(pgrep -c X || echo 0)` yields two lines - which made
+# this gate abort a perfectly idle box on 2026-12-27, on its very first use.  Capture, default empty, compare once.
+QUIET_PROBE='py=$(pgrep -fc "[b]in/pytest" 2>/dev/null); [ -n "$py" ] || py=0; wrap=$(pgrep -fc "[p]ytest\.sh" 2>/dev/null); [ -n "$wrap" ] || wrap=0'
 busy_seen=0
 for i in $(seq 1 10); do
-  ans=$(timeout 60 "${QUIET[@]}" "$HOST" \
-    'echo "py=$(pgrep -fc "[b]in/pytest" 2>/dev/null || echo 0) wrap=$(pgrep -fc "[p]ytest\.sh" 2>/dev/null || echo 0)"' 2>/dev/null)
+  ans=$(timeout 60 "${QUIET[@]}" "$HOST" "$QUIET_PROBE; echo \"py=\$py wrap=\$wrap\"" 2>/dev/null | tr '\n' ' ')
   case "$ans" in
-    *py=0*wrap=0*) echo "  quiet after $i probe(s): $ans"; break;;
-    py=*|wrap=*) busy_seen=1; echo "  still finishing a run (probe $i): $ans"; sleep 45;;
+    *"py=0 wrap=0"*) echo "  quiet after $i probe(s): $ans"; break;;
+    *"py="*) busy_seen=1; echo "  still finishing a run (probe $i): $ans"; sleep 45;;
     *) echo "  probe $i: no answer (rebooting?); waiting"; sleep 45;;
   esac
 done
-if ! timeout 60 "${QUIET[@]}" "$HOST" \
-     '[ "$(pgrep -fc "[b]in/pytest" 2>/dev/null || echo 0)" = "0" ] && [ "$(pgrep -fc "[p]ytest\.sh" 2>/dev/null || echo 0)" = "0" ]' \
-     2>/dev/null; then
+if ! timeout 60 "${QUIET[@]}" "$HOST" "$QUIET_PROBE; [ \"\$py\" = 0 ] && [ \"\$wrap\" = 0 ]" 2>/dev/null; then
   echo "ABORT: $HOST still has a suite or its cleanup running; one driver per desktop, and finishing counts as running" >&2
   exit 3
 fi

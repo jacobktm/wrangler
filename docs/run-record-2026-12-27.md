@@ -255,6 +255,29 @@ The pattern worth keeping: four failures were about **my sentences** and failed 
 **world** - the value text must not become a mark - is the one that found a bug.  Both boxes ran the set without a
 desktop in about two and a half minutes.
 
+## A launch of mine collided with a run that was finishing: the markers said idle while a reboot was armed
+
+`profile-2404-mark` (24.04) died without ever writing a bundle: the pointer still named the previous run, no pytest
+process, no verdict.  The box's own records explain it: at the moment I armed, `bash ./pytest.sh cosmic-settings`
+(pid 4033) was still alive — the COSMIC run's **cleanup** was in flight, and its last act is a reboot.  Every gate I
+had answered "idle":
+
+* `recovery.suite_is_running()` reads the markers, and `finish_reboot` clears them at the very start of cleanup;
+* the `[b]in/pytest` count does not match the wrapper's command line, which is `bash ./pytest.sh ...`;
+* the deploy gate stands on both of those.
+
+So my deploy, arm and launch all proceeded onto a desktop that was about to reboot, and the outgoing run's reboot
+killed mine at the GUI preflight.  The pointer rule did its job — the run is reported as **wrote no bundle**, not as
+someone's result — but the collision itself was avoidable and is now gated: `lab-run.sh` opens by requiring the box to
+be process-quiet, counting **both** `[b]in/pytest` and `[p]ytest\.sh` (bracketed, as everywhere), probing up to ten
+times, and aborting if it stays busy — and the gate sits before the deploy, since deploying onto a box in cleanup is
+what made the collision possible.  Pinned: the wrapper count must exist, the gate must precede `deploy.sh`, and a busy
+box must end the driver.
+
+The lesson is the day's recurring one: a gate is only as good as the question it asks.  "Do the markers say a run
+intends to come back?" and "is this desktop busy?" are different questions, and only during cleanup do they differ -
+which is exactly when it costs a run.
+
 ## The COSMIC collection, re-run on 24.04 after the window-floor refactor: 33/33
 
 Bundle `20261227T155504Z-12ec49` (24.04, whole `cosmic-settings` collection, after the `_window_from_boxes` /

@@ -132,6 +132,9 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
             "collision happened")
         abort = [line for line in code if "ABORT" in line]
         assert abort, "a box that stays busy has to end the driver, not be talked around"
+        assert 'pgrep -fc "[b]in/pytest" 2>/dev/null || echo 0)' not in text, (
+            "`pgrep -c` prints 0 AND exits 1 with no match, so `$(pgrep -c X || echo 0)` yields two lines and the "
+            "comparison `\"0\\n0\" = \"0\"` fails - the first version of this gate aborted an idle box")
 
     def test_a_boot_in_progress_is_not_read_as_a_run_that_died(self):
         """A reboot suite has no pytest process between boots, by design: 13 boots on the 26.04 graphics run."""
