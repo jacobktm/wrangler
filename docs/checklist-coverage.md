@@ -220,9 +220,15 @@ stored key instead of effective state.  Re-running exactly those items, bundle `
 **4 passed, 0 failed, 0 skipped**, with the panel evidence in the bundle - `Workspaces Applications Dec 25,
 10:30PM` before the toggle and `Dec 25, 22:30` after it, so the 24-hour claim is witnessed on 26.04 as well.
 
-**24.04's whole collection at the current digest** (bundle `20261226T063438Z-eaa5ff`, digest `93b92bc`): **31
-passed, 1 failed, 1 skipped, `not_run: 0`**, and its placement record shows no placement problem anywhere - all 33
-settings sessions opened in one launch on eDP-1 at scale 2.  Both non-passing items were traced to this harness and
+**24.04's whole collection at the current digest** (bundle `20261227T045247Z-055fd3`, digest `6a1348b2d2d600f5`):
+**33 passed, 0 skipped, 0 failed, `not_run: 0`, `Run status: passed`** - every item of the checklist with a verdict,
+and no item left without one.  Both `test_display_rearrange` halves ran (the box has two enabled outputs), and the
+added balance-after-volume probe passed, which was the last standing skip on this box; its bundle also records why the
+*accurate* slider tier is unavailable there - the pixel read sees only the accent fill on the volume row, never the
+unfilled groove, so an absolute press cannot be aimed and the drag tier is used instead.  An earlier run at the previous
+digest (bundle `20261226T063438Z-eaa5ff`, digest `93b92bc`) reported **31 passed, 1 failed, 1 skipped**, and its
+placement record shows no placement problem anywhere - all 33 settings sessions opened in one launch on eDP-1 at
+scale 2.  Both non-passing items there were traced to this harness and
 not to cosmic-settings: the failure was my seconds pattern rejecting the clock `1:12:;04AM` that the page was
 drawing (fixed by `_seconds_in`: punctuation-only tolerance, and `True`/`False`/`None` so "no seconds" and "cannot
 read the seconds" remain different claims), and the skip is the added volume-drag probe on this box, reported with
