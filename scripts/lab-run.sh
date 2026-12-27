@@ -6,6 +6,7 @@
 set -u
 HOST="$1"; shift
 LOG="$1"; shift
+LOG="${LOG%.log}.log"            # always an explicit extension: guessing it is how a log gets "missing"
 ARGS="$1"; shift
 if [[ $# -gt 0 ]]; then echo "extra arguments: put all pytest.sh args in one quoted string" >&2; exit 2; fi
 SSH=(ssh -o ConnectTimeout=25 -o ConnectionAttempts=10 -o ServerAliveInterval=30)
@@ -38,6 +39,13 @@ cd ~/gui-testing || exit 1
 echo "pytest.sh rc=\$?"
 EOS
 echo "run ssh rc=$? (255 = the run's own cleanup reboot cut it, which is normal)"
+
+# A selection that matches nothing is a different failure from a suite that ran and failed, and it looks like one
+# in the log: setup happened, cleanup happened, the box rebooted.  Measured on 24.04, log `cosmic-2404-focus5`.
+if timeout 120 "${QUIET[@]}" "$HOST" "grep -q 'collected 0 items' ~/logs/$LOG" 2>/dev/null; then
+  echo "VERDICT: NO TESTS COLLECTED - the selection matched nothing, so no bundle exists. Selection was: $ARGS"
+  exit 1
+fi
 
 echo "### waiting for the pointer to name a bundle other than $BEFORE"
 # The rule this whole block exists for: the bundle must be **this run's**, and "no bundle" must be reported as

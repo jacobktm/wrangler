@@ -10,6 +10,7 @@
 #   ./pytest.sh --clean                            # remove old artifact runs, then run
 #   ./pytest.sh --clean-only                        # remove old artifact runs and exit
 #   ./pytest.sh --cleanup                           # undo machine state left by an aborted run, then exit
+#   ./pytest.sh --print-selection system76-power    # show what a selection resolves to, then exit (touches nothing)
 #   ./pytest.sh --setup-only                        # arm sudo/autologin/linger, then exit (no tests)
 #
 # Environment variables:
@@ -54,6 +55,7 @@ CLEAN=false
 CLEAN_ONLY=false
 MACHINE_CLEANUP=false
 SETUP_ONLY=false
+PRINT_SELECTION=false
 PYTEST_ARGS=()
 
 for arg in "$@"; do
@@ -71,17 +73,43 @@ for arg in "$@"; do
         --setup-only)
             SETUP_ONLY=true
             ;;
+        --print-selection)
+            PRINT_SELECTION=true
+            ;;
         *)
             # Resolve shorthand: if arg doesn't exist as a path but
             # tests/<arg> does, use that.
-            if [[ ! -e "$arg" && -e "tests/$arg" ]]; then
-                PYTEST_ARGS+=("tests/$arg")
+            #
+            # The path part has to be taken **before** the `::`, or a node id is not resolved at all: measured on
+            # 24.04 (log `cosmic-2404-focus5`), `cosmic-settings/test_time_format.py::test_seconds_appear_in_the_
+            # settings_preview` failed both `-e` tests - `tests/cosmic-settings/test_time_format.py` exists but
+            # `tests/cosmic-settings/test_time_format.py::test_...` is not a path - so it was passed through
+            # un-prefixed, pytest could not resolve it, and the run reported `collected 0 items` and exited after
+            # its full setup, including arming autologin and rebooting the box at the end.
+            path_part="${arg%%::*}"
+            if [[ ! -e "$path_part" && -e "tests/$path_part" ]]; then
+                PYTEST_ARGS+=("tests/${arg}")
             else
                 PYTEST_ARGS+=("$arg")
             fi
             ;;
     esac
 done
+
+# --- Resolve-and-exit: what would this selection actually run? ---
+# Added because a wrong selection was discovered only after a full run's setup and cleanup (see the node-id note
+# in the argument loop above).  This answers the question before any of that: no sudo, no autologin, no idle
+# changes, no artifacts.
+if $PRINT_SELECTION; then
+    if [[ ${#PYTEST_ARGS[@]} -eq 0 ]]; then
+        echo "SELECTION <all tests>"
+    else
+        for resolved in "${PYTEST_ARGS[@]}"; do
+            echo "SELECTION $resolved"
+        done
+    fi
+    exit 0
+fi
 
 # --- Cleanup old artifact runs ---
 if $CLEAN; then
@@ -853,4 +881,24 @@ else
     pytest -vv -s "${PYTEST_ARGS[@]}"
     status=$?
 fi
+
+# A run that collected nothing is not a run.  It is easy to mistake for one, because everything around it
+# happened: preflight, sudo grant, autologin, idle protection, and a cleanup that reboots the box.  Measured on
+# 24.04, where a node id that `pytest.sh` had failed to resolve gave `collected 0 items`, no bundle, and an
+# otherwise healthy-looking log.  pytest's own codes are named here so the reason is legible without looking up
+# the number: 3 internal error, 4 usage error (a selection that matches nothing, or a bad option), 5 no tests
+# collected.
+case "$status" in
+    3|4|5)
+        echo "NO TESTS RAN (pytest exit $status: $(
+            case $status in
+                3) echo 'internal error' ;;
+                4) echo 'usage error - a selection that matched nothing, or a bad option' ;;
+                5) echo 'no tests collected' ;;
+            esac).  Selection: ${PYTEST_ARGS[*]:-<all>}" >&2
+        echo "  Check the path against the tree: a shorthand needs the \`tests/\` prefix resolved, and a node id's" >&2
+        echo "  path part is what gets resolved - the \`::name\` suffix is not part of any filename." >&2
+        echo "  No run bundle was created, so no verdict exists for this invocation." >&2
+        ;;
+esac
 exit "$status"
