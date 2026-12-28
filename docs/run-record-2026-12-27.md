@@ -568,3 +568,22 @@ processes and adopting the launch that landed** (`one driver per desktop`); `ref
 self-test/arm stage and again at the launch, using the process count - deploy.sh's busy check asks a marker
 *file*, and files go stale when runs are cut by reboots; `--allow-busy` is the opt-in override.
 
+**(4) A compositor that cannot paint windows is lab state, and the driver must see it before a suite does.**
+final5 (`a17d03`) ran alone on a fresh boot and still lost most visual items: `alive=True, boxes=6` (the app
+lives, the launch changes 18x6 px), sidebar labels unreadable, and a slider crop the model described as
+*"abstract lines and dots ... rather than a slider"*.  The journal answered: 24 ×
+`Failed to render texture ... import for wrong devices DrmNode { dev: 57984 }` with
+`modifier: Unrecognized(72057594037927951)` - on this hybrid-GPU box the compositor failed to import
+nvidia-modified client buffers, so **windows existed but painted nothing**.  The same boot's log also proves
+the dialog dismissal working (`[cosmic] blocking dialog ... sent its cancel key`) - after that fix the residue
+was no longer the dialog but the GPU state.  Earlier boots of the same day painted fine, so the lever is the
+box, not the code; but a red from an invisible window is a product lie, so lab-run now counts the boot's
+failed imports in the journal (the user can read it - measured), reboots once and re-asks, and **refuses** a
+still-blind session.  One test-side fault fell out of the same run:
+`test_power_mode_change_is_witnessed_by_the_daemon` read `result.data["witness_changes"]` before asserting
+`result.success`, turning an honest tooling failure into a `KeyError` - verdict first, bookkeeping after.
+
+Two rungs in the same ladder, stated plainly: the *product* verdicts come from witnesses (daemon, ink, diff);
+everything about the *box* - sessions, dialogs, GPU state - is the driver's to see, name, and refuse on.
+Silence about the second kind is how the first kind gets polluted.
+
