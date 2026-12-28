@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import re
 import time
+from pathlib import Path
 from typing import Any
 
 from .state import CONFIG_ROOT, read_config_value, run_witness
@@ -212,50 +213,134 @@ def settled_state(which: str, want_percent: int | None, *, tolerance: int = 2,
 #: witness that never moved under a balance press (final7/`82da46`, 2026-12-28, channels stuck at
 #: `{front-left: 12, front-right: 10}`) has only ever been seen in that suspended state.  So the harness
 #: reproduces the **structure** of the manual method - two concurrent streams into the default sink -
-#: deterministically and offline: two looping tones via `pw-play`, not Firefox and YouTube (network and a
-#: browser would add variance the witness does not need).  If the server behaves differently with a live
-#: sink, that difference belongs to the precondition, and the items state it.
-def tone_wav(path: str, *, seconds: int = 120, hz: int = 330, rate: int = 8000) -> str:
-    """Write a small two-channel sine file; stdlib only, no fixtures on disk to ship."""
+#: deterministically and offline: two looping streams of a QUIET chime file, not Firefox and YouTube
+#: (network and a browser would add variance the witness does not need).  If the server behaves
+#: differently with a live sink, that difference belongs to the precondition, and the items state it.
+#:
+#: Loudness is a rule, not a preference (stated 2026-12-28 by the person living next to the box:
+#: the first form - two 120-second sines at -13 dBFS through a sink sitting at 40-51% - was "a
+#: really annoying buzz that gets really loud").  `assets/probe-chime.mp3` peaks at about
+#: -31 dBFS, is two soft plucks with silence between, and loops; the streams exist ONLY to put a
+#: stream on the Applications sub-page and keep the sink out of SUSPENDED - the slider items
+#: verify that the sliders move, which a quiet file proves exactly as well.  `start_streams`
+#: additionally drops a sink above `STREAM_VOLUME_CAP_PCT` for the duration of the streams and
+#: restores it afterwards: a probe never plays through a 100% sink, and the restore is the same
+#: hygiene rule every other write follows (leave the device where you found it).
+STREAM_VOLUME_CAP_PCT = 30
+
+
+def probe_audio_path(name: str = "probe-chime.mp3") -> str:
+    """Resolve a test resource: cache -> hub server -> repo copy -> synthesized quiet fallback.
+
+    The server that hosts this testing (the results hub, `docs/hub-design.md`) is where shared
+    resources live; boxes fetch and cache them.  A box that cannot reach the hub still runs: the
+    repo copy rides along with deploy, and the fallback needs neither.  Which source answered is
+    worth a line in the log, because "the chime file the box used" is a fact about the run.
+    """
+    from harness.config.config import section as config_section
+
+    cache = Path.home() / ".cache" / "gui-testing" / "assets" / name
+    if cache.exists() and cache.stat().st_size > 0:
+        return str(cache)
+
+    base = (config_section("resources").get("base_url") or "").rstrip("/")
+    if base:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        got = run_witness(f"curl -fsSL --max-time 30 {base}/{name} -o {cache}.part "
+                          f"&& mv {cache}.part {cache}")
+        if got["returncode"] == 0 and cache.exists():
+            print(f"[audio] resource {name} fetched from the hub: {base}", flush=True)
+            return str(cache)
+
+    repo = Path(__file__).resolve().parents[2] / "assets" / name
+    if repo.exists():
+        return str(repo)
+
+    print(f"[audio] WARNING: resource {name} found nowhere; using the synthesized quiet fallback",
+          flush=True)
+    return quiet_wav_fallback(str(Path("/tmp") / f"gui-testing-{name}.wav"))
+
+
+def quiet_wav_fallback(path: str, *, rate: int = 22050) -> str:
+    """The same chime shape (soft plucks, silence, ~-31 dBFS peak) written as WAV.
+
+    The old generator - one unbroken 120-second sine at 3000/32767 - is what earned the buzz
+    complaint; amplitude 900/32767 with attack/decay envelopes and silence is the fix, kept here
+    so a box without the asset still stays quiet.
+    """
     import math
     import struct
     import wave
 
+    chord = (220.0, 277.18, 329.63, 440.0)
+
+    def pluck(start_s: float, dur_s: float = 1.1) -> list[int]:
+        out: list[int] = []
+        for n in range(int(start_s * rate), int((start_s + dur_s) * rate)):
+            t = (n - start_s * rate) / rate
+            env = min(1.0, t / 0.012) * math.exp(-3.2 * t)
+            v = sum(math.sin(2 * math.pi * f * t + i) for i, f in enumerate(chord)) / len(chord)
+            s = int(900 * env * v)
+            out += [s, s]
+        return out
+
+    samples = [0] * int(0.2 * rate) + pluck(0.2) + [0] * int(1.4 * rate) + pluck(1.8, 1.6) \
+        + [0] * int(0.6 * rate)
     with wave.open(path, "wb") as out:
         out.setnchannels(2)
         out.setsampwidth(2)
         out.setframerate(rate)
-        frames = bytearray()
-        for n in range(rate * seconds):
-            v = int(3000 * math.sin(2 * math.pi * hz * n / rate))
-            frames += struct.pack("<hh", v, v)
-        out.writeframes(bytes(frames))
+        out.writeframes(b"".join(struct.pack("<hh", s, s) for s in samples))
     return path
+
+
+def _sink_percent() -> int | None:
+    state = device_state("sink") or {}
+    channels = state.get("channels") or {}
+    values = [v for v in channels.values() if isinstance(v, (int, float))]
+    return int(max(values)) if values else None
 
 
 def start_streams(count: int = 2) -> dict:
     """Put `count` concurrent streams on the default sink, like the manual method's tabs.
 
-    Returns `{"pids": [...], "note": ...}`; never raises - a box without `pw-play` simply answers with no
-    pids, and the caller keeps its existing skip grammar rather than failing on playback plumbing.
+    Returns `{"pids": [...], "note": ..., "volume_cap": {...}}`; never raises - a box without
+    `pw-play` simply answers with no pids, and the caller keeps its existing skip grammar rather
+    than failing on playback plumbing.
     """
-    import os
     import subprocess
 
-    procs = []
-    for n in range(count):
-        path = tone_wav(os.path.join("/tmp", f"gui-testing-tone-{n}.wav"), hz=330 + 110 * n)
-        try:
-            procs.append(subprocess.Popen(["pw-play", path], start_new_session=True,
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-        except (OSError, FileNotFoundError):
-            break
-    return {"pids": [p.pid for p in procs], "procs": procs,
+    procs: list = []
+    cap: dict = {"dropped_from": None, "restored": None}
+    if count > 0:
+        path = probe_audio_path()
+        pct = _sink_percent()
+        if pct is not None and pct > STREAM_VOLUME_CAP_PCT:
+            set_volume("sink", STREAM_VOLUME_CAP_PCT)
+            cap["dropped_from"] = pct
+        help_out = run_witness("pw-play --help 2>&1 | tr -d '\\n'")
+        loops = "--loop" in (help_out.get("stdout") or "")
+        for _ in range(count):
+            try:
+                if loops:
+                    procs.append(subprocess.Popen(["pw-play", "--loop", path], start_new_session=True,
+                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+                else:                       # no --loop flag: a shell loop keeps the stream present
+                    procs.append(subprocess.Popen(
+                        ["sh", "-c", f"while :; do pw-play {path!r}; sleep 0.1; done"],
+                        start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            except (OSError, FileNotFoundError):
+                break
+    return {"pids": [p.pid for p in procs], "procs": procs, "volume_cap": cap,
             "note": None if procs else "pw-play could not be started"}
 
 
 def stop_streams(result: dict) -> None:
-    """End the streams; also `pkill` the players, because the tones loop via the shell in some versions."""
+    """End the streams; also `pkill` the players, because the tones loop via the shell in some versions.
+
+    Undoing the volume cap is part of stopping: the cap was a courtesy during playback, and the
+    device goes back to exactly the level the run found it at.
+    """
     import subprocess
 
     for proc in result.get("procs") or []:
@@ -263,6 +348,12 @@ def stop_streams(result: dict) -> None:
             proc.terminate()
         except OSError:
             pass
+    cap = result.get("volume_cap") or {}
+    if cap.get("dropped_from") is not None:
+        back = set_volume("sink", int(cap["dropped_from"]))
+        cap["restored"] = bool(back.get("ok"))
+        if not cap["restored"]:
+            print(f"[audio] WARNING: sink left at the capped volume: {back.get('note')}", flush=True)
     subprocess.run(["pkill", "-f", "pw-[p]lay"], check=False)
 
 

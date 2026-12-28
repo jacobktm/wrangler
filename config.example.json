@@ -12,5 +12,8 @@
       "port": "8080",
       "model": "<strata-vision-model>"
     }
+  },
+  "resources": {
+    "base_url": "http://<hub-host>:8080/resources"
   }
 }

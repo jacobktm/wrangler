@@ -750,3 +750,19 @@ armable" - tying it to one lab owner's ISO design would make portability a claim
 property.  What stays in the framework is the knowledge (this entry): when a lab box has
 accumulated too much state, *ask the box* how it wants to be reset.
 
+**(16) The sound precondition buzzed; loudness is now a rule, and resources come from the server.**
+The Sound items' "two live streams" precondition played two **120-second sines at -13 dBFS**
+through whatever volume the sink sat at - "a really annoying buzz that gets really loud", said by
+the person sharing the room with the box, with three rules: don't, never probe at 100% volume,
+and don't run probes longer than verifying the slider needs.  The fix is `assets/probe-chime.mp3`
+(two soft plucks, silence between, ~-31 dBFS peak, loops; synthesized quietly even when the asset
+is missing), a sink dropped to 30% for the streams' duration and *restored* when they stop, and
+`pw-play --loop` with a shell-loop fallback for releases lacking the flag.  The streams exist to
+keep a stream on the Applications sub-page and the sink out of SUSPENDED - a quiet chime proves
+exactly as much as a buzz.  The asset's canonical home is the **hub server's `/resources/`**:
+boxes resolve resources cache -> hub -> repo copy -> fallback (`config.json: resources.base_url`),
+and `docs/hub-design.md` now carries the manual-test registry too - manual items are *registered*,
+and while registered the box collects evidence plus a verbatim `apt-cache policy` block, because
+Pop version strings embed the source commit (`1.12.0~...~24.04~33991c1`), so a recorded version is
+a recorded commit.
+

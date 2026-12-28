@@ -160,7 +160,9 @@ def sound_page(settings):
 
     The fixture also puts the two concurrent streams on the sink that the audio checks get made **by
     hand** with ("more than one YouTube video in Firefox tabs", stated 2026-12-28) - reproduced as two
-    looping `pw-play` tones so it needs no network and no browser.  Every automated reading so far was
+    looping streams of a quiet chime file (the asset comes from the hub server's resources, then
+    the repo copy, then a synthesized quiet fallback - see `harness/cosmic/audio.py`) so it needs
+    no network and no browser.  Every automated reading so far was
     taken with both sinks `SUSPENDED` on an idle desktop; the balance presses that left the channels
     stuck (`b50259`/`82da46`) have only ever been seen in that state, and a suspended PipeWire sink and
     a live one are not the same machine.  The stream state is printed with every run, so a witness
