@@ -405,6 +405,27 @@ three fresh frames - and gaps still end as `tooling: True` → skip.  (It also v
 were wrong: OCR takes ~1 s, not tens of seconds, and the menu does not auto-close mid-read - the runs' misses
 were the same offset, not a stale menu.)
 
+## Three geometric models of the pointer, three measured defeats - and the design that stopped modeling
+
+The daemon-calibrated setter failed honestly, and its skips said so: bundle `66a598` (26.04) - run status
+passed, 24 outcomes, **all six GUI transitions skipped as tooling**, nothing claiming a false success; bundle
+`6b619e` (24.04) - four skipped, the two `*_to_balanced` clicks landed.  Its log carried two more measurements:
+
+* the pointer-to-frame mapping is neither the identity nor a constant: aimed y 204 landed the pointer on the
+  row at 253 (+49); aimed y 131 landed it on the row at 206 (+75) - the calibration constant did not exist;
+* a bad-OCR session read the menu header's `...battery reduced and nerformance` as a real `performance` row,
+  so even the label of the target band was untrustworthy - label classification protects the *witness* (a mark
+  needs a real label) but a mis-seeded *aim* only moves where the search starts.
+
+So the setter stopped modeling geometry and became a **search with the daemon as oracle**: verified-open menu,
+aims seeded from the labeled rows plus offsets (±35/±70, deduped, cap 12), one aim per fresh open, daemon read
+after every click, stop when it reports the target - and every aim and answer archived in `outcome["search"]`,
+so the bundle contains the whole staircase the search walked.  Exhaustion remains `tooling: True` → skip.
+
+The rule underneath: every check either consults something that can answer (daemon, ink, diff) or is a guess
+about the machine.  The pointer mapping was the last guess in the profile path, and it went the way of the
+stored fraction, the measured-band click, and the calibrated offset.
+
 ## The tray itself drifts, so the menu read finds the panel by reading it - and 24.04 goes 7/7 with pixel witnesses
 
 `probes/tray_locator.py` mapped the 24.04 panel in one session: **power menu at x 0.94** (`[3480,44,360,557]`, OCR read
