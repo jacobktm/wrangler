@@ -148,6 +148,17 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
                 f"{script.name}: `\\\\$` in a double-quoted string frees the substitution at the driver - "
                 f"remote expansions carry one backslash: {bad}")
 
+    def test_the_watch_budget_outlives_the_slowest_healthy_collection(self):
+        """A too-short budget turns a live run into a needless UNKNOWN.
+
+        Measured 2026-12-28 (`b50259`): the 24.04 cosmic collection was still running, healthy and
+        single-driver, when the 120-poll watcher gave up - its own comment admitted the collection
+        needs >1 h while the default was exactly 1 h.  The default now covers two hours.
+        """
+        text = WATCHER.read_text()
+        assert "WAIT_ITERS:-240" in text, (
+            "the default watch budget must outlive the slowest measured healthy run")
+
     def test_the_driver_hands_the_watcher_a_baseline_captured_before_the_launch(self):
         """'Has the pointer moved?' only means something if 'moved from what' predates the run.
 

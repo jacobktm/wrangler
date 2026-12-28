@@ -24,7 +24,10 @@ LOG="${LOG%.log}.log"
 BEFORE="${1:-}"
 QUIET=(ssh -o ConnectTimeout=25 -o ConnectionAttempts=3)
 SSH=(ssh -o ConnectTimeout=25 -o ConnectionAttempts=10 -o ServerAliveInterval=30)
-ITERS="${WAIT_ITERS:-120}"          # 120 x 30 s = an hour of patience: measured, the 24.04 collection needs >1 h
+ITERS="${WAIT_ITERS:-240}"          # 240 x 30 s = two hours.  Measured 2026-12-28 (`b50259`): a healthy
+                                    # 24.04 cosmic collection was still running when a 120-poll watcher
+                                    # gave up; the suite itself never stopped - a too-short budget turns
+                                    # a live run into a needless UNKNOWN.
 SLEEP="${WAIT_SLEEP:-30}"
 
 # `pgrep -f` matches command **lines**, so an unbracketed pattern matches the check itself: the remote shell running
