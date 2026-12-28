@@ -300,7 +300,10 @@ class TestAModelWordAloneCannotCarryAVerdict:
         assert "switch_perf_profile(other)" in body, (
             "the search primes a different profile first: a target already in place is not a click that worked"
             " (150b43 scored two no-op searches as passes)")
-        assert "row_band" in body and "archive(" in body, "the measured click's geometry must be archived"
+        assert "aim_x = float" in code and '"click"' in body, (
+            "the aim x comes from the click that actually opened this menu - whatever space that click lives"
+            " in, it hit the tray the popup hangs from (150b43: frame-derived x landed on the desktop)")
+        assert "archive(" in body, "the search, pass or fail, must be archived"
 
         transition = source.split("def transition_perf_profile")[1].split("def _record_verdict")[0]
         assert '"tooling": True' in transition, "the tooling flag must survive the transition's wrapping"
