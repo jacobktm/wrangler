@@ -168,11 +168,29 @@ def get_display_resolution() -> tuple[int, int]:
         LAST_GEOMETRY_SOURCE = "gdk"
         return (geom["width"], geom["height"])
     # Try cosmic-randr.
+    #
+    # Measured 2026-12-28 (26.04): a launch right after an arm reboot died at exactly this call with
+    # "cosmic-randr, xrandr and GDK all failed (wayland: was '', found wayland-1 ...)" - the note
+    # proves the socket WAS found (that note is ensure_wayland_display's own), so the session
+    # environment was fine and the resolver failed anyway.  The reason is the 5-second timeout: a
+    # compositor moments past boot answers `cosmic-randr list` slower than 5 s, and
+    # wait_for_session.sh asks the same question at 20 s and passes minutes before.  A cold first
+    # answer is expected boot state, not an absent display server: patience and one retry, and the
+    # error still means what it says when the compositor truly does not answer.
     try:
         import subprocess, re
-        result = subprocess.run(
-            ["cosmic-randr", "list"], capture_output=True, text=True, timeout=5
-        )
+        result = None
+        for _attempt in (1, 2):
+            try:
+                result = subprocess.run(
+                    ["cosmic-randr", "list"], capture_output=True, text=True, timeout=20
+                )
+                if result.returncode == 0:
+                    break
+            except subprocess.TimeoutExpired:
+                result = None
+        if result is None or result.returncode != 0:
+            raise RuntimeError(f"cosmic-randr answered {(result.returncode if result else 'timeout')}")
         ansi_re = re.compile(r'\x1b\[[0-9;]*m')
         clean = ansi_re.sub('', result.stdout)
         lines = clean.splitlines()
