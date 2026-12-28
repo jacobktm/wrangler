@@ -21,6 +21,7 @@ So: the selection that will execute is what gets recorded, and a caller's filter
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 # `from conftest import ...` at module level is a name-collision gamble: whichever conftest.py
