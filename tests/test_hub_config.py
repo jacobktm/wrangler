@@ -1,0 +1,203 @@
+"""Pins for the hub's settings: the values a run needs that no box can answer about itself.
+
+What these tests defend is one sentence - **the page edits what the harness reads**.  A settings page that
+writes a document nothing consumes, or that writes it under different key names than the reader uses, is worse
+than a hand-edited file because it looks authoritative.  So the pins cover:
+
+* the field paths are the exact names `harness/config/config.py` and the Ollama client read;
+* validation refuses a mistake instead of saving it, and saves nothing partial;
+* the secret stays out of every rendered or HTTP-visible form, while still being recognisable by fingerprint;
+* the document reaches a box over ssh, on stdin, mode 0600 - never on a command line;
+* an unreadable settings file stays a visible problem and is never quietly treated as "empty".
+"""
+from __future__ import annotations
+
+import json
+import stat
+from pathlib import Path
+
+import pytest
+
+from hub import config as hubconfig
+from hub.render import config_page, run as run_page
+from hub.store import Store
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+class TestThePageEditsWhatTheHarnessReads:
+    @pytest.mark.parametrize("source,path", [
+        ("harness/config/config.py", "'provider'"),
+        ("harness/config/config.py", "'timeout'"),
+        ("harness/config/config.py", "'ollama'"),
+        ("harness/llm_client/ollama_client.py", "REMOTE_OLLAMA_IP"),
+        ("harness/llm_client/ollama_client.py", "REMOTE_OLLAMA_PORT"),
+        ("harness/config/config.py", "'screenshot_tool'"),
+    ])
+    def test_every_field_name_exists_on_the_reader_too(self, source, path):
+        """The document is only honest if the code that reads it asks for these same keys."""
+        assert path in (REPO / source).read_text(), f"{source} no longer mentions {path}"
+
+    def test_field_paths_are_paths_into_one_document(self):
+        for spec in hubconfig.FIELDS:
+            assert hubconfig.PATH_RE.match(spec["path"]), spec["path"]
+
+    def test_a_saved_document_is_the_shape_llm_config_returns(self):
+        document, errors = hubconfig.validate({"llm.provider": "ollama",
+                                               "llm.ollama.REMOTE_OLLAMA_IP": "10.17.89.81",
+                                               "llm.ollama.REMOTE_OLLAMA_PORT": "11434",
+                                               "llm.ollama.model": "qwen2.5-vl",
+                                               "llm.timeout": "300"})
+        assert errors == []
+        assert set(document["llm"]) == {"provider", "timeout", "ollama"}
+        assert document["llm"]["ollama"] == {"REMOTE_OLLAMA_IP": "10.17.89.81",
+                                             "REMOTE_OLLAMA_PORT": "11434", "model": "qwen2.5-vl"}
+        assert document["llm"]["timeout"] == 300
+
+
+class TestValidationRefusesMistakes:
+    def test_a_port_out_of_range_is_refused(self):
+        _, errors = hubconfig.validate({"llm.ollama.REMOTE_OLLAMA_PORT": "99999"})
+        assert errors, "an unusable port saved quietly is an hour of blaming the model server"
+
+    def test_a_typo_in_an_address_is_refused(self):
+        _, errors = hubconfig.validate({"llm.ollama.REMOTE_OLLAMA_IP": "10.17.89. 81;"})
+        assert errors
+
+    def test_the_selected_provider_must_have_an_address(self):
+        # This is the failure mode the page exists to prevent: a run whose vision endpoint was never set fails
+        # inside the locator, and the bundle reads like a product problem.
+        _, errors = hubconfig.validate({"llm.provider": "strata"})
+        assert any("strata" in error for error in errors), errors
+
+    def test_an_unknown_field_is_refused_rather_than_stored(self):
+        _, errors = hubconfig.validate({"llm.provider": "ollama", "llm.ollama.REMOTE_OLLAMA_IP": "10.0.0.1",
+                                        "llm.ollama.modle": "typo"})
+        assert any("modle" in error for error in errors)
+
+    def test_a_resource_url_has_to_be_a_url(self):
+        _, errors = hubconfig.validate({"resources.base_url": "10.17.89.81:8080/resources"})
+        assert any("http" in error for error in errors)
+
+    def test_blanking_a_field_turns_the_setting_off(self):
+        existing = {"llm": {"provider": "ollama", "ollama": {"REMOTE_OLLAMA_IP": "10.0.0.1",
+                                                             "REMOTE_OLLAMA_PORT": "11434"}},
+                    "screenshot_tool": "cosmic-screenshot"}
+        document, errors = hubconfig.validate({"screenshot_tool": ""}, existing=existing)
+        assert errors == []
+        assert "screenshot_tool" not in document, ("absent means the harness's own default, which is how a "
+                                                   "setting is really turned off")
+
+    def test_clearing_the_last_key_prunes_the_section(self):
+        existing = {"artifacts": {"debug": "true"}}
+        document, _ = hubconfig.validate({"artifacts.debug": ""}, existing=existing)
+        assert "artifacts" not in document, "an empty `{}` left behind reads like a setting"
+
+
+class TestTheSecretStaysASecret:
+    KEY = "sk-super-secret-value"
+
+    def test_the_page_shows_a_fingerprint_not_the_key(self, tmp_path):
+        store = Store(tmp_path)
+        document = {"llm": {"provider": "strata", "strata": {"host": "10.0.0.9", "port": "8080",
+                                                             "model": "m", "api_key": self.KEY}}}
+        html = config_page(store, document)
+        assert self.KEY not in html, "a settings page that echoes a key is a key in every browser history"
+        assert hubconfig.secret_fingerprint(document, "llm.strata.api_key") in html
+
+    def test_the_http_endpoint_omits_it_entirely(self):
+        document = {"llm": {"provider": "strata", "strata": {"host": "h", "api_key": self.KEY}}}
+        assert "api_key" not in json.dumps(hubconfig.redact(document))
+
+    def test_a_blank_secret_field_leaves_the_stored_one_alone(self):
+        existing = {"llm": {"provider": "strata", "strata": {"host": "h", "api_key": self.KEY}}}
+        document, errors = hubconfig.validate({"llm.strata.host": "h"}, existing=existing)
+        assert errors == [] and hubconfig.dig(document, "llm.strata.api_key") == self.KEY
+
+    def test_an_explicit_clear_removes_it(self):
+        existing = {"llm": {"provider": "strata", "strata": {"host": "h", "api_key": self.KEY}}}
+        document, _ = hubconfig.validate({"clear:llm.strata.api_key": "on"}, existing=existing)
+        assert hubconfig.dig(document, "llm.strata.api_key") is None
+
+    def test_the_fingerprint_is_stable_and_short(self):
+        first = hubconfig.secret_fingerprint({"a": "b"}, "a")
+        assert first and len(first) == 10 and first == hubconfig.secret_fingerprint({"a": "b"}, "a")
+
+
+class TestGettingItOntoABox:
+    def test_values_never_appear_in_the_command_line(self):
+        argv = hubconfig.push_argv("system76@10.17.90.120", "gui-testing/config.json")
+        joined = " ".join(argv)
+        assert "cat >" in joined and "umask 077" in joined, ("the document goes in on stdin; anything on the "
+                                                             "remote command line shows up in the box's ps")
+        assert "api_key" not in joined
+
+    def test_pushing_nothing_does_not_erase_the_box(self):
+        # An empty hub config must not become an empty box config: that turns "nobody configured this" into a
+        # box with no vision endpoint, and the next locator failures read as product faults.
+        from hub.worker import push_dut_config
+        record = push_dut_config("system76@10.17.90.120", {})
+        assert record["pushed"] is False and "left as it was" in record["note"]
+
+    def test_an_unreadable_hub_config_is_not_pushed_as_empty(self):
+        from hub.worker import push_dut_config
+        record = push_dut_config("system76@10.17.90.120", {"_unreadable": "not valid JSON"})
+        assert record["pushed"] is False
+
+    def test_the_run_page_says_which_settings_the_run_ran_under(self, tmp_path):
+        store = Store(tmp_path)
+        store.save_run("h", "r1", {"host": "h", "suite": "s", "run_status": "passed", "versions": {},
+                                   "dut_config": {"pushed": False, "sha256": None,
+                                                  "note": "push failed rc=255: ssh refused",
+                                                  "settings": {"provider": "ollama"}}})
+        html = run_page(store, "h", "r1")
+        assert "push failed rc=255" in html, ("a run whose settings came from somewhere else must say so - its "
+                                              "verdicts are not a claim about this hub's rig")
+        assert "not the hub's" in html
+
+
+class TestTheBoxKeepsWhatTheHubDoesNotOwn:
+    def test_a_push_does_not_delete_the_boxs_own_sections(self):
+        hub_document = {"llm": {"provider": "strata", "strata": {"host": "10.0.0.9", "port": "8002"}}}
+        box_document = {"llm": {"provider": "ollama", "ollama": {"REMOTE_OLLAMA_IP": "10.0.0.5"}},
+                        "bluetooth": {"peer": "pi-5", "mac": "AA:BB:CC:DD:EE:FF"}}
+        merged = hubconfig.merge_config(hub_document, box_document)
+        assert merged["bluetooth"] == box_document["bluetooth"], ("per-machine facts live in the box's config; "
+                                                                 "wiping them makes the next peer-dependent "
+                                                                 "run fail for a reason that has nothing to "
+                                                                 "do with the product")
+        assert merged["llm"] == hub_document["llm"], ("the hub owns the rig sections: a stale field on a box "
+                                                      "must not outvote what a person just saved")
+
+    def test_sections_the_hub_does_not_model_are_reported(self):
+        hub_document = {spec["path"].split(".")[0]: {} for spec in hubconfig.FIELDS}
+        box_document = {"llm": {}, "resources": {}, "bluetooth": {"peer": "pi-5"}, "screenshot_tool": "x"}
+        assert hubconfig.box_only_sections(hub_document, box_document) == ["bluetooth"]
+        assert hubconfig.HUB_OWNED_SECTIONS == {"llm", "resources", "artifacts", "screenshot_tool"}
+
+    def test_an_unparseable_box_config_is_replaced_not_preserved(self, tmp_path):
+        # `cat` of a truncated file yields junk; the merge treats it as absent so the hub's good document lands.
+        merged = hubconfig.merge_config({"llm": {"provider": "strata"}}, {})
+        assert merged["llm"]["provider"] == "strata"
+
+
+class TestTheFileItself:
+    def test_save_is_private_and_round_trips(self, tmp_path):
+        path = tmp_path / "config.json"
+        hubconfig.save(path, {"llm": {"provider": "ollama", "timeout": 300,
+                                      "ollama": {"REMOTE_OLLAMA_IP": "10.17.89.81"}}})
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600, "this file may hold an API key"
+        assert hubconfig.load(path)["llm"]["ollama"]["REMOTE_OLLAMA_IP"] == "10.17.89.81"
+
+    def test_corrupt_content_is_reported_not_treated_as_empty(self, tmp_path):
+        path = tmp_path / "config.json"
+        path.write_text('{"llm": {', encoding="utf-8")
+        assert hubconfig.load(path)["_unreadable"], ("a truncated config read as empty would run the next "
+                                                     "suite with no vision endpoint and blame the model")
+
+    def test_the_store_keeps_it_with_the_rest_of_the_state(self, tmp_path):
+        store = Store(tmp_path)
+        assert store.config_path() == tmp_path / "config.json", ("settings belong in the store: same dataset, "
+                                                                 "same snapshots")
+        store.save_config({"llm": {"provider": "ollama", "ollama": {"REMOTE_OLLAMA_IP": "10.0.0.1"}}})
+        assert store.load_config()["llm"]["provider"] == "ollama"

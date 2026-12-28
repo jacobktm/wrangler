@@ -15,12 +15,19 @@
 #   3. **Nothing with data is wiped on an assumption.**  A disk carrying a filesystem signature, a partition
 #      table, or LVM needs its own `--wipe <same by-id>` flag, and `--apply` additionally needs
 #      `--i-have-read-this`.  Refusing is cheaper than explaining.
+#   4. **The mounts are disks; applications live in subdirectories of them.**  `/srv/hub-app` and
+#      `/srv/hub-store` are the two devices and nothing else: an application's code goes in
+#      `/srv/hub-app/<name>` and its store in `/srv/hub-store/<name>`, which is its own ZFS dataset
+#      (`tank/hub/<name>`).  That is what lets this box serve more than one thing - each application gets its
+#      own snapshots, its own quota, its own `zfs send` stream, and its own `zfs destroy`, and none of them
+#      shares a directory with another.
 #
 # usage (on the hub box):
 #   sudo scripts/provision-hub-storage.sh --inspect
 #   sudo scripts/provision-hub-storage.sh --inspect --pool-disk /dev/disk/by-id/ata-ST5000LM000-2AN170_WCJ4R5M8 ...
 #   sudo scripts/provision-hub-storage.sh --apply --dry-run --pool-disk ID --pool-disk ID --pool-disk ID --pool-disk ID \
 #        --app-disk ID --wipe ID --wipe ID ... --i-have-read-this
+#   sudo scripts/provision-hub-storage.sh --apply ... --app-name wrangler --run-user system76
 set -uo pipefail
 
 POOL_DISKS=()
@@ -36,6 +43,15 @@ POOL_DATASET=tank/hub
 # an empty directory where its store should be prints an empty results page that looks like a quiet lab.
 STORE_MOUNT=/srv/hub-store
 APP_MOUNT=/srv/hub-app
+# The application's own name, which becomes one subdirectory on each disk and one dataset on the pool:
+#   code   /srv/hub-app/wrangler            (a directory on the ext4 application disk)
+#   store  /srv/hub-store/wrangler          (the dataset tank/hub/wrangler, mounted there by ZFS)
+# A second application on this box is `--app-name other`: /srv/hub-app/other and tank/hub/other.  The parent
+# dataset (tank/hub) holds no data of its own - it is the namespace that makes the per-application datasets,
+# and therefore their snapshots, quotas and sends, independent of each other.
+APP_NAME=wrangler
+RUN_USER=system76
+STORE_QUOTA=""
 KEY_DIR=/etc/guitesting-hub/keys
 READ_THIS=0
 SCRUB_MONTH=1              # first Sunday of the month, 03:15
@@ -52,6 +68,9 @@ while [[ $# -gt 0 ]]; do
     --app-disk) APP_DISK="$2"; shift ;;
     --wipe) WIPE+=("$2"); shift ;;
     --pool) POOL_NAME="$2"; shift ;;
+    --app-name) APP_NAME="$2"; shift ;;
+    --run-user) RUN_USER="$2"; shift ;;
+    --store-quota) STORE_QUOTA="$2"; shift ;;
     --min-pool-gib) MIN_POOL_GIB="$2"; shift ;;
     --passphrase-file) PASSPHRASE_FILE="$2"; shift ;;
     --i-have-read-this) READ_THIS=1 ;;
@@ -61,6 +80,18 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 DRY="${DRY:-0}"
+
+# Derived once, here, so no function below can invent a different layout.  The application name is validated
+# because it becomes a ZFS dataset name AND a path component: a stray `/` or `@` in it would silently address a
+# different dataset (ZFS uses `@` for snapshots) or escape the mount point it belongs under.
+if [[ ! "$APP_NAME" =~ ^[a-z][a-z0-9_-]*$ ]]; then
+  log "refusing: --app-name '$APP_NAME' must be lowercase letters, digits, '-' or '_'"
+  log "        it names a dataset (tank/...) and a directory (/srv/...); '@' and '/' mean something else there"
+  exit 2
+fi
+APP_DATASET="$POOL_DATASET/$APP_NAME"
+STORE_SUBDIR="$STORE_MOUNT/$APP_NAME"
+APP_SUBDIR="$APP_MOUNT/$APP_NAME"
 
 log() { printf '%s\n' "$*"; }
 run() {
@@ -96,6 +127,22 @@ resolved_disk() {
     return 2
   fi
   printf '%s\n' "$target"
+}
+
+disk_is_own_work() {
+  # True for a disk this script already built: a member of the pool being provisioned, or the application disk
+  # already mounted at our own mount point.  Such a disk carries signatures BY DEFINITION - `crypto_LUKS` and
+  # `zfs_member` are what an encrypted pool is made of - and re-running `--apply` after a partial build is the
+  # normal thing to do.  Measured 2026-12-28: the second run refused its own healthy array ("carries signatures
+  # (gpt gpt crypto_LUKS zfs_member)"), which would have nudged a person into re-wiping four good disks just to
+  # change a mount point.  Foreign data and our own work are not the same risk, and the guard has to tell them
+  # apart to be worth having.
+  local disk="$1" name target
+  name="$(basename "$disk")"
+  if zpool status "$POOL_NAME" 2>/dev/null | grep -q "hub-crypt-$name"; then return 0; fi
+  target="$(findmnt -rn -S "${disk}1" -o TARGET 2>/dev/null | head -1)"
+  if [[ -n "$target" && "$target" == "$APP_MOUNT" ]]; then return 0; fi
+  return 1
 }
 
 disk_is_in_use() {
@@ -281,7 +328,35 @@ create_pool() {
   fi
   run zfs set compression=zstd atime=off "$POOL_DATASET"
   run mkdir -p "$STORE_MOUNT"
-  log "store dataset: $(zfs list -H -o name,mountpoint,health "$POOL_DATASET" 2>/dev/null)"
+
+  # The application's own dataset, mounted in a subdirectory of the store mount.  This is the piece that makes
+  # the box shareable: snapshots, quota, `zfs send` and `zfs destroy` all address a dataset, so per-application
+  # datasets mean one app's backup, retention or deletion never reaches another app's data.  The parent holds no
+  # files of its own - it is the namespace.
+  if ! zfs list "$APP_DATASET" >/dev/null 2>&1; then
+    run zfs create -o mountpoint="$STORE_SUBDIR" "$APP_DATASET" || return 1
+  fi
+  run zfs set compression=zstd atime=off "$APP_DATASET"
+  if [[ -n "$STORE_QUOTA" ]]; then
+    run zfs set quota="$STORE_QUOTA" "$APP_DATASET"
+    log "  quota on $APP_DATASET: $STORE_QUOTA (a runaway artifact writer cannot fill the pool for everyone)"
+  fi
+
+  # Ownership, or the hub service cannot write anything.  It runs unprivileged on purpose; a root-owned store
+  # directory means every page it renders is a page it failed to update.  0750 because on a box serving several
+  # applications, one app's evidence is not another app's readable directory.
+  if ! id "$RUN_USER" >/dev/null 2>&1; then
+    log "refusing: --run-user '$RUN_USER' does not exist on this box; create it first, or the store would be"
+    log "        root-owned and the hub service would fail every write it attempts"
+    return 1
+  fi
+  if [[ "$DRY" == 1 ]]; then
+    printf 'WOULD RUN: chown -R %s:%s %s\n' "$RUN_USER" "$RUN_USER" "$STORE_SUBDIR"
+  else
+    chown -R "$RUN_USER:$RUN_USER" "$STORE_SUBDIR"
+    chmod 0750 "$STORE_SUBDIR"
+  fi
+  log "store dataset: $(zfs list -H -o name,mountpoint,used,health "$APP_DATASET" 2>/dev/null)"
 }
 
 create_app_disk() {
@@ -312,6 +387,20 @@ create_app_disk() {
   if [[ "$DRY" != 1 ]] && ! findmnt -rn -S "$part" >/dev/null 2>&1; then
     run mount "$APP_MOUNT" || run mount -a
   fi
+}
+
+application_directory() {
+  # The application's directory on the application disk: `/srv/hub-app/<name>`, sibling to every other
+  # application this box serves.  Its own function because it must run on EVERY apply, and `create_app_disk`
+  # returns early when the disk is already mounted - measured 2026-12-28, where that early return meant the
+  # subdirectory was never created on a re-run and the deploy had nowhere to land.
+  if [[ "$DRY" == 1 ]]; then
+    printf 'WOULD RUN: mkdir -p %s && chown -R %s:%s %s\n' "$APP_SUBDIR" "$RUN_USER" "$RUN_USER" "$APP_SUBDIR"
+    return 0
+  fi
+  run mkdir -p "$APP_SUBDIR"
+  run chown -R "$RUN_USER:$RUN_USER" "$APP_SUBDIR"
+  log "application directory: $APP_SUBDIR (owned by $RUN_USER)"
 }
 
 timers() {
@@ -362,51 +451,61 @@ timers() {
 }
 
 snapshots() {
-  # Snapshots are the recovery path for a hub mistake - a bad deploy, a mistaken delete, a run that wrote
-  # over evidence.  They are NOT a backup: they live on the same pool.  The off-box backup path is `zfs send`,
-  # which is a later piece; what this buys is "yesterday's store is still there".
+  # Snapshots are the recovery path for a mistake - a bad deploy, a mistaken delete, a run that wrote over
+  # evidence.  They are NOT a backup: they live on the same pool.  The off-box backup path is `zfs send`, which
+  # is a later piece; what this buys is "yesterday's store is still there".
+  #
+  # Every dataset on the pool gets snapshotted, not just this application's.  On a box that serves more than one
+  # application, a snapshot regime that covers only the first app is a silent gap: the other apps look protected
+  # (the pool is scrubbed, the timers exist) and are not.  The scrub below is already pool-wide for the same
+  # reason.
   local helper=/usr/local/libexec/guitesting-hub-snapshot
   if [[ "$DRY" == 1 ]]; then
-    echo "WOULD WRITE: $helper + hourly/daily snapshot timers"
+    echo "WOULD WRITE: $helper + hourly/daily snapshot timers (every dataset on $POOL_NAME)"
     return 0
   fi
   cat > "$helper" <<'HELPER'
 #!/usr/bin/env bash
-# One snapshot of the hub store dataset, plus retention.  Kept small and readable on purpose: this is the
-# script a person reaches for at 2am, when a cleverer one is a liability.
+# Snapshot every dataset on a pool, with retention.  Kept small and readable on purpose: this is the script a
+# person reaches for at 2am, when a cleverer one is a liability.
+#
+#   guitesting-hub-snapshot [pool] [hourly|daily]
 set -uo pipefail
-dataset="${1:-tank/hub}"
-keep_hourly="${2:-48}"      # 48 hourly snapshots = two days of undo
-keep_daily="${3:-30}"       # 30 daily = a month
-now="$(date -u +%Y%m%dT%H%M%S)"
-zfs snapshot "$dataset@hourly-$now" 2>/dev/null || { echo "snapshot failed: $dataset@hourly-$now"; exit 1; }
-if [[ "$(date +%H%M)" == "0015" ]] || ! zfs list -H -o name -t snapshot "$dataset" 2>/dev/null |
-     grep -q "daily-$(date -u +%Y%m%d)$"; then
-  zfs snapshot "$dataset@daily-$(date -u +%Y%m%d)" 2>/dev/null || true
+pool="${1:-tank}"
+mode="${2:-hourly}"
+keep_hourly="${KEEP_HOURLY:-48}"      # 48 hourly snapshots = two days of undo
+keep_daily="${KEEP_DAILY:-30}"        # 30 daily = a month
+keep=$keep_hourly; stamp=$(date -u +%Y%m%dT%H%M%S)
+if [[ "$mode" == daily ]]; then keep=$keep_daily; stamp=$(date -u +%Y%m%d); fi
+
+mapfile -t datasets < <(zfs list -H -o name -t filesystem 2>/dev/null | grep -E "^${pool}(/|$)")
+if [[ ${#datasets[@]} -eq 0 ]]; then
+  echo "no datasets on pool $pool - nothing snapshotted"; exit 1
 fi
-# Prune oldest-first, by the timestamp in the name, keeping the counts above.
-for prefix in hourly daily; do
-  case "$prefix" in hourly) keep=$keep_hourly ;; daily) keep=$keep_daily ;; esac
-  mapfile -t snaps < <(zfs list -H -o name -t snapshot -s creation "$dataset" 2>/dev/null |
-                       grep -E "@$prefix-" )
+failed=0
+for dataset in "${datasets[@]}"; do
+  zfs snapshot "$dataset@$mode-$stamp" || { echo "SNAPSHOT FAILED: $dataset@$mode-$stamp"; failed=1; }
+  # Prune oldest-first, keeping `keep` of this kind, per dataset: one app's retention is another app's business.
+  mapfile -t snaps < <(zfs list -H -o name -t snapshot -s creation "$dataset" 2>/dev/null | grep -E "@$mode-")
   excess=$(( ${#snaps[@]} - keep ))
   (( excess > 0 )) || continue
   for snap in "${snaps[@]:0:$excess}"; do
     zfs destroy "$snap" && echo "pruned $snap"
   done
 done
-echo "snapshots now: $(zfs list -H -o name -t snapshot "$dataset" 2>/dev/null | grep -c . )"
+echo "$mode: ${#datasets[@]} dataset(s) on $pool snapshotted at $stamp"
+exit $failed
 HELPER
   chmod 0755 "$helper"
-  "$helper"
+  "$helper" "$POOL_NAME" hourly
   for unit in hourly daily; do
     local path="/etc/systemd/system/guitesting-hub-snapshot-$unit.service"
     local timer="/etc/systemd/system/guitesting-hub-snapshot-$unit.timer"
     local calendar='*:00:00'
     [[ "$unit" == daily ]] && calendar='01:15:00'
-    printf '%s\n' '[Unit]' "Description=Hub store snapshot ($unit)" \
-                  '[Service]' 'Type=oneshot' "ExecStart=$helper $POOL_DATASET" > "$path"
-    printf '%s\n' '[Unit]' "Description=Hub store snapshot ($unit)" \
+    printf '%s\n' '[Unit]' "Description=Pool $POOL_NAME snapshot ($unit)" \
+                  '[Service]' 'Type=oneshot' "ExecStart=$helper $POOL_NAME $unit" > "$path"
+    printf '%s\n' '[Unit]' "Description=Pool $POOL_NAME snapshot ($unit)" \
                   '[Timer]' "OnCalendar=*-*-* $calendar" 'Persistent=true' \
                   '[Install]' 'WantedBy=timers.target' > "$timer"
     systemctl enable --now "guitesting-hub-snapshot-$unit.timer" ||
@@ -433,11 +532,16 @@ case "$MODE" in
     declare -a RESOLVED=()
     for id in "${POOL_DISKS[@]}"; do
       dev="$(resolved_disk "$id")" || exit 2
-      if disk_is_in_use "$dev"; then
+      own=0
+      if disk_is_own_work "$dev"; then
+        own=1
+        log "  $id ($dev): already a member of $POOL_NAME or our own app disk - not foreign data"
+      fi
+      if [[ $own == 0 ]] && disk_is_in_use "$dev"; then
         log "refusing: $id ($dev) is in use"; exit 2
       fi
       sigs="$(disk_signatures "$dev")"
-      if [[ -n "$sigs" ]] && ! printf '%s\n' "${WIPE[@]}" | grep -qx "$id"; then
+      if [[ $own == 0 ]] && [[ -n "$sigs" ]] && ! printf '%s\n' "${WIPE[@]}" | grep -qx "$id"; then
         log "refusing: $id ($dev) carries signatures ($sigs).  If wiping it is what you want, name that same"
         log "disk with --wipe $id"
         exit 2
@@ -491,6 +595,7 @@ case "$MODE" in
     done
     create_pool || { log "pool creation failed"; exit 1; }
     create_app_disk
+    application_directory
     if [[ "${CRYPTTAB_CHANGED:-0}" == 1 && "$DRY" != 1 ]]; then
       # The keyfile lives on the root filesystem, so it has to be inside the initramfs for the pool to open
       # during boot; without this line cryptsetup-initramfs silently leaves it out and the box boots with no
@@ -506,7 +611,7 @@ case "$MODE" in
     if [[ "$DRY" == 1 ]]; then
       log "dry run complete - nothing was written"
     else
-      log "done.  hub env: GUI_TESTING_HUB_ROOT=$STORE_MOUNT"
+      log "done.  hub env: GUI_TESTING_HUB_ROOT=$STORE_SUBDIR   code: $APP_SUBDIR"
       zpool status "$POOL_NAME" | head -12
     fi
     ;;

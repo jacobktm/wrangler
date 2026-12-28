@@ -26,7 +26,27 @@ arms, launches the suite (`scripts/lab-run.sh` - its hardcoded password lines be
 and collects the result into the store.  The submitted password is used once to plant a key;
 after that, key auth.
 
-## Resources (*planned - first piece wired 2026-12-28*)
+## Settings (`/config`)
+
+Some facts about a run cannot be measured on the box that runs it: where the vision model lives (address, port,
+model), which provider answers, the reply budget for one request, the screenshot tool, whether every working
+frame is archived, and this hub's own resource URL.  Those are **hub settings**, edited on a page and stored at
+`<store>/config.json` (0600, on the pool, therefore in the store's snapshots).
+
+The page is wired, not decorative:
+
+* the document has the same shape the harness reads (`harness/config/config.py`), and pins in
+  `tests/test_hub_config.py` fail if the reader stops mentioning a field name the page writes;
+* before a hub job starts a suite, the worker **pushes it to the box** over ssh (JSON on stdin, `umask 077`),
+  merging so sections the hub does not model - the box's own peer facts - survive;
+* what the box received, and which sections stayed the box's, is recorded on the run page under "Rig settings",
+  because a verdict that depended on a vision model is only meaningful with the endpoint that was asked;
+* a secret field is shown as a fingerprint, omitted from `/config.json` (the unauthenticated endpoint), and
+  carried only in the ssh push;
+* the lab address allow-list and a box's sudo passphrase are **not** editable here - the first is a
+  code-reviewed boundary, the second is a submitted job secret.
+
+## Resources (wired 2026-12-28)
 
 The hub serves the shared test resources (`/resources/`): audio files and any other fixture a
 suite plays or opens.  Boxes resolve a resource **cache -> hub -> repo copy -> synthesized

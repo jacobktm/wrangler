@@ -19,9 +19,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+from hub import config as hubconfig
 from hub import render
 from hub.store import Store, host_allowed
-from hub.worker import process_job, start_manual_evidence
+from hub.worker import process_job, push_dut_config, start_manual_evidence
 
 
 class Hub:
@@ -86,6 +87,13 @@ class Handler(BaseHTTPRequestHandler):
             self._page(render.manual_entry(store, parts[1]))
         elif parts[0] == "resources" and len(parts) == 1:
             self._page(render.resources(store))
+        elif parts[0] == "config" and len(parts) == 1:
+            self._page(render.config_page(store, store.load_config(),
+                                          saved=bool(parse_qs(parsed.query).get("saved"))))
+        elif parts[0] == "config.json":
+            document = store.load_config()
+            self._send(200, (json.dumps(hubconfig.redact(document), indent=2, sort_keys=True) + "\n").encode(),
+                       "application/json; charset=utf-8")
         elif parts[0] == "resources" and len(parts) == 2:
             self._serve_file(store.resource_dir() / parts[1], store.resource_dir())
         elif parts[0] == "bundle" and len(parts) >= 3:
@@ -132,8 +140,31 @@ class Handler(BaseHTTPRequestHandler):
             self._manual_register(fields)
         elif len(parts) == 3 and parts[0] == "manual" and parts[2] in ("record", "close"):
             self._manual_update(parts[1], parts[2], fields)
+        elif parts == ["config"]:
+            self._config(fields)
         else:
             self._send(404, b"no such action")
+
+    def _config(self, fields: dict[str, str]) -> None:
+        """Save the settings page.  All-or-nothing, and never over a file it could not read.
+
+        The unreadable case matters more here than anywhere: an unreadable `config.json` (a truncated write,
+        a pool that came back wrong) reads as `{}` from the rest of the code, and saving over it would turn
+        "we cannot read the settings" into "the settings are empty" - the second is the lie.
+        """
+        current = self.hub.store.load_config()
+        if current.get("_unreadable"):
+            self._send(400, render.page(
+                "refused", f"<div class='banner'>{render.esc(current['_unreadable'])}  Saving over an unreadable "
+                           "config file would replace 'we cannot read this' with 'nothing is configured', and a "
+                           "run would then blame the model for the hub's own file.</div>").encode())
+            return
+        document, errors = hubconfig.validate(fields, existing=current)
+        if errors:
+            self._send(400, render.config_page(self.hub.store, current, errors=errors).encode())
+            return
+        self.hub.store.save_config(document)
+        self._redirect("/config?saved=1")
 
     def _submit(self, fields: dict[str, str]) -> None:
         host = (fields.get("host") or "").strip()
@@ -223,6 +254,12 @@ def main() -> int:
     Handler.hub = hub
     stop = threading.Event()
     if not args.no_worker:
+        # Before any claim: a job left `running` by a previous hub process would make every claim return None,
+        # i.e. a hub that looks idle and refuses all work forever.  Said out loud, because the alternative is a
+        # queue that silently never drains.
+        reopened = store.reconcile_orphans()
+        if reopened["abandoned"] or reopened["locks"]:
+            print(f"[hub] reopened work left by a previous process: {reopened}", flush=True)
         threading.Thread(target=worker_loop, args=(hub, stop), daemon=True).start()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"[hub] serving {store.root} from {args.repo} on :{args.port} "

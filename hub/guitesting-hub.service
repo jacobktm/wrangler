@@ -1,6 +1,6 @@
 [Unit]
 Description=COSMIC testing hub (pages, submissions, collector)
-Documentation=file:///srv/hub-app/harness/docs/hub-design.md
+Documentation=file:///srv/hub-app/wrangler/docs/hub-design.md
 After=network-online.target zfs-import.target zfs-mount.target
 Wants=network-online.target
 
@@ -8,15 +8,21 @@ Wants=network-online.target
 Type=simple
 User=system76
 Group=system76
-WorkingDirectory=/srv/hub-app/harness
-# The store lives on the ZFS pool; the code lives on the application disk.  Keeping those separate is the
-# whole point of the split: a storage fault cannot take down the code that reads the storage.
-Environment=GUI_TESTING_HUB_ROOT=/srv/hub-store
+# One subdirectory per application on each disk: this application's code is /srv/hub-app/wrangler and its store
+# is /srv/hub-store/wrangler (the dataset tank/hub/wrangler).  `/srv/hub-app` and `/srv/hub-store` are the two
+# devices and hold nothing else, so another application served by this box lives beside it, never inside it.
+WorkingDirectory=/srv/hub-app/wrangler
+# The store lives on the ZFS pool; the code lives on the application disk.  Keeping those separate is the whole
+# point of the split: a storage fault cannot take down the code that reads the storage.
+Environment=GUI_TESTING_HUB_ROOT=/srv/hub-store/wrangler
 Environment=PYTHONDONTWRITEBYTECODE=1
 # The ssh password the worker feeds to the arm step is in a 0600 file, not in this unit: unit files are
 # world-readable, and a hub that leaks its own lab password is a self-inflicted incident.
 EnvironmentFile=/etc/guitesting-hub/env
-ExecStart=/usr/bin/python3 -m hub.serve --repo /srv/hub-app/harness --port 8080
+# Port 8080 is reserved for this application.  The pages use root-absolute paths (/run, /bundle/...), so if a
+# reverse proxy is ever put in front of this box it must give the hub its own port or its own hostname - a
+# path prefix like /hub/ would break every link on every page.
+ExecStart=/usr/bin/python3 -m hub.serve --repo /srv/hub-app/wrangler --port 8080
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
@@ -24,7 +30,10 @@ TimeoutStopSec=30
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=full
-ReadWritePaths=/srv/hub-store
+# Write scope is this application's store subdirectory only - not the store mount, and certainly not the
+# application disk.  On a box serving several applications, the sandbox is what keeps one app's bug from
+# writing inside another app's data.
+ReadWritePaths=/srv/hub-store/wrangler
 MemoryMax=2G
 TasksMax=256
 

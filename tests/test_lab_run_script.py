@@ -368,9 +368,13 @@ class TestTheDriverDoesNotDecideHowLongARunMayTake:
         text = DRIVER.read_text()
         assert "ssh -t" not in text, (
             "`-t` allocates a tty and the arm prompt then goes to the terminal instead of the pipe")
-        assert "printf '%s\\n' system76 |" in text, (
+        assert "printf '%s\\n' \"$SSH_PASSWORD\" |" in text, (
             "arm_gui_session.sh reads the sudo passphrase from stdin; without the pipe it fails and takes the "
             "whole run down with it")
+        assert "printf '%s\\n' system76 |" not in text, (
+            "the passphrase is the hub job's submitted secret, fed in through GUI_TESTING_SSH_PASSWORD; a "
+            "literal in the script would put the lab password on every remote command line, where the box's "
+            "own process list shows it")
 
     def test_one_box_per_invocation(self):
         for path in (DRIVER, WATCHER):

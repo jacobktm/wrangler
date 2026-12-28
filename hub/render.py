@@ -12,6 +12,7 @@ verdict -> witness -> evidence frame.  Every row links, and every label is a fac
 from __future__ import annotations
 
 import html
+import json
 from typing import Any
 
 from hub.store import Store, version_evidence_text
@@ -37,7 +38,8 @@ def page(title: str, body: str) -> str:
     return (f"<!doctype html><meta charset=utf-8><title>{esc(title)} - COSMIC testing hub</title>"
             f"<style>{CSS}</style><h1><a href=\"/\">COSMIC testing hub</a> / {esc(title)}<h1>"
             f"<nav><a href=\"/\">boxes &amp; runs</a> · <a href=\"/jobs\">jobs</a> · "
-            f"<a href=\"/manual\">manual tests</a> · <a href=\"/resources\">resources</a></nav>"
+            f"<a href=\"/manual\">manual tests</a> · <a href=\"/resources\">resources</a> · "
+            f"<a href=\"/config\">settings</a></nav>"
             f"{body}")
 
 
@@ -152,6 +154,32 @@ def run(store: Store, host: str, run_id: str) -> str:
                         f"<pre>{esc(meta['versions_raw'])}</pre></details>")
     else:
         body.append("<p class='note'>No version evidence recorded for this run.</p>")
+
+    # What the rig itself was set to.  This belongs on the run page because some verdicts are only meaningful
+    # with it: an item that had to find a control through the vision model rested on whatever endpoint these
+    # settings named, and a hub that hid that would be asking a reviewer to trust an unrecorded dependency.
+    settings = meta.get("dut_config") or {}
+    if settings:
+        body.append("<h2>Rig settings <span class='note'>(what the box could not know about its own test "
+                    "rig)</span></h2>")
+        if settings.get("pushed"):
+            body.append(f"<p>Pushed to the box before the suite started; document "
+                        f"<code>{esc(settings.get('sha256'))}</code>.</p>")
+            if settings.get("box_sections_kept"):
+                body.append(f"<p class='note'>Left alone because the hub does not model them: "
+                            f"{esc(', '.join(settings['box_sections_kept']))} - facts about that machine, "
+                            "which belong on the box.</p>")
+        else:
+            fallback = "the hub did not deliver its settings to this box"
+            body.append("<div class='banner'>" + esc(settings.get("note") or fallback) +
+                        " - read this run's results as the box's own configuration, not "
+                        "the hub's.</div>")
+        summary = settings.get("settings") or {}
+        if summary:
+            body.append("<pre>" + esc(json.dumps(summary, indent=2, sort_keys=True)) + "</pre>")
+    elif meta.get("run_id"):
+        body.append("<p class='note'>No rig-settings record for this run: it was not started by this hub, or "
+                    "it predates the settings page.</p>")
 
     if manifest:
         items = manifest.get("tests") or []
@@ -276,3 +304,89 @@ def directory_listing(title: str, base_url: str, names: list[str]) -> str:
         body.append(f"<tr><td><a href=\"{base_url}/{esc(name)}\">{esc(name)}</a></td></tr>")
     body.append("</table>")
     return page(title, "".join(body))
+
+
+def config_page(store: Store, document: dict[str, Any], *, errors: list[str] | None = None,
+                saved: bool = False) -> str:
+    """The hub's settings: what a run needs that no box can answer about itself.
+
+    The honesty rule is the same one the run pages follow.  A field that has never been set is shown as
+    **not set**, next to the default the harness would use instead - not as a value the hub is pretending to
+    have.  A secret is shown as its fingerprint or as not set, never as its characters.  And the page says what
+    it does NOT control, so nobody hunts through forms for the lab allow-list.
+    """
+    from hub import config as hubconfig
+
+    body: list[str] = []
+    if errors:
+        body.append("<div class='banner'><b>not saved</b> - nothing was changed, because a half-applied "
+                    "settings change is how a box ends up pointed at a model that does not exist:"
+                    "<ul>" + "".join(f"<li>{esc(error)}</li>" for error in errors) + "</ul></div>")
+    if saved:
+        body.append("<div class='banner ok'><b>saved</b>. The next job pushed to a box carries these values, "
+                    "and that job's run page records them.</div>")
+    path = store.config_path()
+    if document.get("_unreadable"):
+        body.append(f"<div class='banner'>{esc(document['_unreadable'])} - every value below reads as unset, "
+                    "which is what an unreadable file looks like from here.  Fix the file before trusting a "
+                    "run's vision results.</div>")
+    else:
+        body.append(f"<p class='note'>Stored at <code>{esc(path)}</code> (mode 0600, on the pooled dataset, so "
+                    "it is in the store's snapshots).  This is the document a box receives as "
+                    "<code>~/gui-testing/config.json</code> before a hub job starts its suite.</p>")
+
+    body.append("<table><tr><th>setting</th><th>value</th><th>what it is for</th></tr>")
+    for spec in hubconfig.FIELDS:
+        value = hubconfig.dig(document, spec["path"])
+        label = f"{esc(spec['label'])}<br><code>{esc(spec['path'])}</code>"
+        if spec["kind"] == "secret":
+            fingerprint = hubconfig.secret_fingerprint(document, spec["path"])
+            if fingerprint:
+                current = (f"<code>set ({esc(fingerprint)})</code><br>"
+                           "<input type=password name=" + esc(spec["path"]) + " placeholder='replace'> "
+                           "<label><input type=checkbox name=clear:" + esc(spec["path"]) + "> remove</label>")
+            else:
+                current = ("<em>not set</em><br><input type=password name=" + esc(spec["path"]) +
+                           " placeholder='set'>")
+        elif spec["kind"] == "choice":
+            options = "".join(f"<option value='{esc(choice)}'{selected(value, choice)}>"
+                              f"{esc(choice or '(harness default)')}</option>"
+                              for choice in spec["choices"])
+            current = f"<select name={esc(spec['path'])}>{options}</select>"
+        else:
+            shown = "" if value is None else value
+            current = f"<input name={esc(spec['path'])} value=\"{esc(shown)}\" size=34>"
+            if value is None:
+                current += (f"<br><span class='note'>not set - the harness uses its own default"
+                            + (f" ({esc(spec['default'])})" if spec.get("default") else "") + "</span>")
+        help_text = esc(spec["help"]) or "&nbsp;"
+        body.append(f"<tr><td>{label}</td><td>{current}</td><td class='note'>{help_text}</td></tr>")
+    body.append("</table>")
+    body.append("<form method=post action=\"/config\"><button type=submit>save settings</button> "
+                "<span class='note'>blank removes a setting; the provider's address must be non-empty for "
+                "the selected provider, and the page says so rather than saving a run that would fail</span>"
+                "</form>")
+
+    body.append("<h2>Not settable here, on purpose</h2><ul>"
+                "<li><b>the lab address allow-list</b> (<code>hub/store.py: ALLOWED_HOST_PATTERNS</code>) - the "
+                "boundary that decides which machine the hub will ever ssh to, changed in reviewed code, not "
+                "through a form</li>"
+                "<li><b>a box's sudo passphrase</b> - submitted with the job, held in that job's 0600 file, "
+                "dropped when the job ends; it is not a hub setting</li>"
+                "<li><b>the store root and mount points</b> - <code>GUI_TESTING_HUB_ROOT</code> in "
+                "<code>/etc/guitesting-hub/env</code>, because moving the store is a filesystem operation that "
+                "a web form cannot do safely</li></ul>")
+
+    body.append("<h2>What a box receives</h2><pre>"
+                f"{esc(json.dumps(hubconfig.redact(document), indent=2, sort_keys=True))}</pre>"
+                f"<p class='note'>Redacted: secrets never leave the store over HTTP.  The ssh push to a lab box "
+                f"carries the whole document, because the box's harness is what reads the key.  Hash of the "
+                f"redacted document: <code>{esc(hubconfig.document_sha256(document))}</code>, which is recorded "
+                "in every run this hub starts.</p>")
+    seen_by_run = json.dumps(hubconfig.summary(document), sort_keys=True)
+    body.append(f"<p class='note'>As a run sees it: {esc(seen_by_run)}</p>")
+    return page("settings", "".join(body))
+
+
+def selected(value: Any, choice: Any) -> str:
+    return " selected" if (value or "") == (choice or "") else ""

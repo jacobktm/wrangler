@@ -28,18 +28,34 @@ from workflows.cosmic_settings import CosmicSettingsWorkflow
 
 @pytest.fixture(scope="session", autouse=True)
 def residue_report():
-    """Name, at the end of every cosmic run, any probed value left away from where the run found it.
+    """Leave the box's config and sound state where the run found it, and say whether that worked.
 
     Reported 2026-12-28 by the person using the box: after runs, values the suite had probed were still
     set (`show_seconds = true` long after its item passed, a sink left at 51% against a 40% start).  A
     WARNING inside one test can miss that - the write may have come from an earlier test whose restore
     printed nothing, or from an interrupted run whose test never reached its `finally`.  The session sees
-    the whole run: whatever it leaves, it says so.  This is a report, not a verdict - the items' verdicts
-    are already recorded; residue is the harness's own housekeeping.
-    """
-    from harness.cosmic.audio import default_device, device_state
-    from harness.cosmic.state import CONFIG_ROOT, read_config_value
+    the whole run: whatever it leaves, it puts back, and then proves it did.
 
+    **Restore, not report.**  The first version of this fixture only compared a list of six key names, and
+    measured runs showed that was not enough twice over: on the pristine 24.04 overlay (bundle
+    `20261228T192022Z-1d5d0b`) it named six leftover keys while a second look at the box found **eleven**
+    leftover files, because a check that only watches the names it was written with cannot see a key it was
+    not written with.  So the baseline is now the whole `~/.config/cosmic` tree with its bytes
+    (`snapshot_config_contents`), and the teardown writes back what changed and deletes what the run
+    created.  Deleting is the correct return for a COSMIC setting: the file IS the override, and the state
+    the box was found in was "no override".
+
+    The verification is measured after the restore, on the same tree, so the sentence
+    "every probed value is back where the run found it" is an observation rather than a hope.  What cannot
+    be put back - an audio card that vanished mid-run, a config file the run could not read - is named as a
+    gap, never as a pass.
+    """
+    from harness.cosmic.audio import default_device, device_state, set_volume
+    from harness.cosmic.state import (CONFIG_ROOT, read_config_value, restore_config_contents,
+                                      snapshot_config, snapshot_config_contents)
+
+    #: the keys individual items probe by name.  Kept for the *message* - a leftover `Panel/v1/size` is more
+    #: legible to a reviewer than a file path - while the restore itself works on the whole tree.
     keys = ("com.system76.CosmicPanel.Panel/v1/autohide",
             "com.system76.CosmicPanel.Dock/v1/autohide",
             "com.system76.CosmicPanel.Panel/v1/size",
@@ -47,25 +63,70 @@ def residue_report():
             "com.system76.CosmicAppletTime/v1/show_seconds",
             "com.system76.CosmicAppletTime/v1/military_time")
     config_baseline = {k: read_config_value(CONFIG_ROOT, k) for k in keys}
+    tree_baseline = snapshot_config_contents()
+    tree_hashes = snapshot_config()
     audio_baseline = {w: device_state(w) for w in ("sink", "source")}
+    audio_names = {w: default_device(w) for w in ("sink", "source")}
 
     yield
 
     left: list[str] = []
+    gaps: list[str] = []
+
+    # 1. Put the config tree back, then look again.
+    restored = restore_config_contents(contents=tree_baseline)
+    if restored.get("note"):
+        gaps.append(f"config: {restored['note']}")
+    if restored["rewrote"]:
+        print(f"[residue] config rewritten to the baseline: {restored['rewrote']}", flush=True)
+    if restored["removed"]:
+        print(f"[residue] config files the run created, removed: {restored['removed']}", flush=True)
+    for failure in restored["failed"]:
+        gaps.append(f"config: could not restore {failure}")
+    after = snapshot_config()
+    if after != tree_hashes:
+        for rel in sorted(set(after) | set(tree_hashes)):
+            if after.get(rel) != tree_hashes.get(rel):
+                left.append(f"config file {rel}: {tree_hashes.get(rel)} -> {after.get(rel)}")
+
+    # 2. The named keys, stated in the words a reviewer expects, checked against what was found.
     for k, was in config_baseline.items():
         now = read_config_value(CONFIG_ROOT, k)
         if (now or "") != (was or ""):
             left.append(f"{k}: {was!r} -> {now!r}")
+
+    # 3. Sound state, written back with the server's own command (the aim-free path), then re-read.
     for which, was in audio_baseline.items():
+        if not was:
+            gaps.append(f"{which}: no device at session start - nothing to compare against at the end")
+            continue
+        channels = was.get("channels") or {}
+        if channels:
+            target = {channel: value.get("percent") for channel, value in channels.items()
+                      if isinstance(value, dict) and value.get("percent") is not None}
+            written = set_volume(which, target or was.get("percent"))
+            if not written.get("ok"):
+                gaps.append(f"{which}: could not write the baseline back ({written.get('note')})")
         now = device_state(which)
-        if was and now and (now.get("channels") or {}) != (was.get("channels") or {}):
-            left.append(f"{which} {default_device(which)}: {was.get('channels')} -> {now.get('channels')}")
+        if now and (now.get("channels") or {}) != channels:
+            name = default_device(which)
+            if name != audio_names[which]:
+                gaps.append(f"{which}: the default device changed ({audio_names[which]} -> {name}); "
+                            f"its volumes cannot be compared as the same object")
+            else:
+                left.append(f"{which} {name}: {channels} -> {now.get('channels')}")
+
+    if gaps:
+        print("[residue] could not verify these, so they are NOT counted as clean:", flush=True)
+        for line in gaps:
+            print(f"  [residue] {line}", flush=True)
     if left:
-        print("[residue] this run LEFT probed values away from where it found them:", flush=True)
+        print("[residue] this run LEFT these away from where it found them, after restoring:", flush=True)
         for line in left:
             print(f"  [residue] {line}", flush=True)
-    else:
-        print("[residue] none: every probed value is back where the run found it", flush=True)
+    if not left and not gaps:
+        print("[residue] none: the config tree and the sound state are byte-for-byte and percent-for-percent "
+              "where the run found them", flush=True)
 
 
 @pytest.fixture(scope="module")

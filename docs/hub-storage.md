@@ -7,13 +7,51 @@ application drive, and four 5TB disks to be pooled).
 
 | device | role | mount |
 |---|---|---|
-| 128GB | Ubuntu Server (already installed) | `/` |
-| 1TB | hub app: code checkout, venv, job store, key file | `/srv/guitesting` |
-| 4×5TB | **the artifact store** - ZFS raidz1, LUKS2 per disk | `/srv/guitesting/store` (dataset `tank/hub`) |
+| 128GB NVMe | Ubuntu Server (LVM root) | `/` |
+| 1TB (ext4, label `guitesting-app`) | **application disk** | `/srv/hub-app` |
+| 4×5TB (LUKS2 per disk → ZFS raidz1, pool `tank`) | **the artifact store** | `/srv/hub-store` |
 
-Usable capacity: ~13.6TiB (three data-equivalents of the four 4.55TiB disks).  That is not a throughput
-decision - bundle sizes are tens to hundreds of MB and the hub's own pages are the only reader.  It is a
-durability decision, made once, in the shape of the array.
+Measured on the box: `tank` ONLINE, raidz1-0 with four `hub-crypt-sd?` vdevs, 18.2TiB of pool space (about
+13.6TiB usable after ZFS/raidz1 accounting), `ashift=12`, `compression=zstd`, `autotrim=off` (these are
+spinning disks).
+
+### Mounts are devices; applications are subdirectories
+
+The two mounts above are the two devices and nothing else.  An application lives **inside** them, one
+subdirectory each, and gets its own ZFS dataset on the pool:
+
+```
+/srv/hub-app/wrangler          the harness checkout this hub deploys        (a directory on the 1TB)
+/srv/hub-store/wrangler        that application's store                     (dataset tank/hub/wrangler)
+    runs/ jobs/ manual/ resources/ config.json
+```
+
+The parent dataset `tank/hub` (mounted at `/srv/hub-store`) holds no files of its own - it is the namespace
+that makes the per-application datasets.  This is deliberate and it is what lets the box serve more than one
+thing:
+
+* **snapshots, quotas, `zfs send` and `zfs destroy` all address a dataset**, so one application's retention,
+  backup or deletion never reaches another's data.  A quota on `tank/hub/wrangler` stops a runaway artifact
+  writer from filling the pool for everybody;
+* **the hub service's write scope is its own subdirectory** (`ReadWritePaths=/srv/hub-store/wrangler`), so a
+  bug in the hub cannot write inside a neighbour's data;
+* the store subdirectory is `0750`, owned by the service user - on a shared box one application's evidence is
+  not another application's readable directory.
+
+A second application is `--app-name other` on the provisioning script: `/srv/hub-app/other` and
+`tank/hub/other` mounted at `/srv/hub-store/other`, snapshotted by the same timers (they snapshot **every**
+dataset on the pool, which was proven by creating a throwaway `tank/hub/demo-app` and watching it get its own
+snapshot before it was destroyed).
+
+Two things are reserved by the hub and worth knowing before placing another service on this box:
+**port 8080** (the hub's pages), and the fact that the hub's HTML uses root-absolute paths, so a reverse proxy
+must give it its own hostname or port - mounting it under a path prefix like `/hub/` would break every link on
+every page.
+
+The store is deliberately **not nested inside** the application mount.  A ZFS dataset mounted inside another
+filesystem's mount point makes boot order a question ("what if ZFS mounts before ext4?"), and a hub that comes
+up with an empty directory where its store should be prints an empty results page that looks like a quiet lab -
+the most convincing kind of wrong.
 
 ## Why raidz1 and not md+ext4
 
@@ -65,10 +103,15 @@ key file, header backups) so a storage fault cannot take the code that reads the
 
 ## Snapshots and scrub
 
-* monthly `zpool scrub` (systemd timer), and the hub surfaces the last scrub time on its index page -
-  a storage health claim the hub can back with a command it ran;
-* hourly snapshots of `tank/hub`, kept 48h, plus daily kept 30 days (`zfs-auto-snapshot`), so a bad hub
-  change or a mistaken deletion is a `zfs rollback` / a file copy out of `.zfs/snapshot`, not a disaster;
+* monthly `zpool scrub` (systemd timer, `zfs-scrub-monthly.{service,timer}`, first Sunday 03:15 UTC), proven at
+  install time by `systemd-analyze calendar` plus `systemctl is-active` - this script shipped a timer systemd
+  refused to start twice before it learned to check its own work;
+* hourly snapshots of **every dataset on the pool**, kept 48, plus daily kept 30, written by
+  `/usr/local/libexec/guitesting-hub-snapshot` and driven by `guitesting-hub-snapshot-{hourly,daily}.timer`.
+  Not `zfs-auto-snapshot`, and not one dataset: on a box serving several applications, a snapshot regime that
+  covers only the first app looks like protection and is not;
+* so a bad change or a mistaken deletion is a `zfs rollback`, or a file copy out of `.zfs/snapshot/`, per
+  application, without touching anyone else's dataset;
 * snapshots are not backups: they share the pool.  The off-box backup path is `zfs send` of an incremental
   to a second machine, which is a later piece, not this one.
 

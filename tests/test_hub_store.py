@@ -130,6 +130,24 @@ class TestJobsAndSecrets:
         assert first["state"] == "running"
         assert store.claim_next_job() is None, "job-b stays queued while a job is running"
 
+    def test_a_crashed_worker_does_not_wedge_the_queue(self, store):
+        # The rule above needs a door out: a job left `running` when the hub process died would make every
+        # later claim return None - a hub that looks idle and refuses all work, forever.
+        store.create_job({"id": "job-c", "state": "queued", "host": "h", "password": "p", "created": "1"})
+        assert store.claim_next_job()["id"] == "job-c"
+        (store.root / "jobs" / "job-c.lock").touch()      # what a kill mid-claim leaves behind
+
+        reopened = store.reconcile_orphans()
+        assert reopened["abandoned"] == ["job-c"] and reopened["locks"] == ["job-c.lock"]
+        record = json.loads((store.root / "jobs" / "job-c.json").read_text())
+        assert record["state"] == "abandoned", ("the hub stopped knowing about this job; that is not a verdict "
+                                                "on the product run, so it is not `failed`")
+        assert "bundle" in record["error"], "the note has to point at the box's bundle, which IS the record"
+        assert "password" not in record, "an abandoned job keeps no password either"
+
+        store.create_job({"id": "job-d", "state": "queued", "host": "h", "created": "2"})
+        assert store.claim_next_job()["id"] == "job-d", "after reconciling, the queue drains again"
+
     def test_an_unreadable_store_file_is_reported_not_silently_empty(self, store):
         path = store.root / "jobs" / "broken.json"
         path.write_text("{not json", encoding="utf-8")

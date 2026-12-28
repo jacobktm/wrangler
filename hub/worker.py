@@ -73,6 +73,66 @@ def witness_snapshot(host: str, user: str) -> dict[str, str]:
     return answers
 
 
+def push_dut_config(target: str, document: dict[str, Any], *,
+                    remote_path: str = "gui-testing/config.json",
+                    env: dict[str, str] | None = None) -> dict[str, Any]:
+    """Deliver the hub's settings document to a box, over the same ssh channel the run uses.
+
+    The values here are the ones no box can answer about itself - where the vision model is, which provider,
+    the reply budget, where to fetch probe audio.  They go over **ssh with the JSON on stdin**, not through the
+    HTTP endpoint and not in the command line: one field may be an API key, and a value on a remote command line
+    is visible in the box's own process list.
+
+    Three outcomes, all recorded, none of them silent:
+
+    * pushed - the run used the hub's settings, and `sha256` names which document that was;
+    * not configured - the hub has no settings saved, so the box's existing `config.json` is **left alone**.
+      Writing `{}` there would turn "nobody set this up" into "this box has no vision endpoint", and the next
+      run's locator failures would look like product faults;
+    * failed - the push errored; the run proceeds on the box's own file, and the run page says the settings are
+      the box's, not the hub's, so nobody reads the verdict as one made under these settings.
+    """
+    from hub import config as hubconfig
+
+    document = {key: value for key, value in document.items() if key != "_unreadable"}
+    summary = hubconfig.summary(document) if document else {}
+    if not document:
+        return {"pushed": False, "ok": False, "sha256": None, "settings": summary,
+                "note": "no settings saved on the hub: the box's own config.json was left as it was"}
+    read = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=25",
+                           "-o", "StrictHostKeyChecking=accept-new", target,
+                           "cat gui-testing/config.json 2>/dev/null || true"],
+                          capture_output=True, text=True, timeout=120, env=env)
+    try:
+        box_document = json.loads(read.stdout) if read.stdout.strip() else {}
+    except ValueError:
+        # A box whose config.json will not parse is a box whose next run will fail in the vision client with a
+        # message about JSON.  Replacing it is the fix, and the run record says that is what happened.
+        box_document = {}
+        read.stdout = "existing config.json on the box did not parse; replaced"
+    merged = hubconfig.merge_config(document, box_document if isinstance(box_document, dict) else {})
+    kept = hubconfig.box_only_sections(document, box_document if isinstance(box_document, dict) else {})
+    argv = hubconfig.push_argv(target, remote_path)
+    started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    try:
+        done = subprocess.run(argv, input=json.dumps(merged, indent=2, sort_keys=True), capture_output=True,
+                              text=True, timeout=120, env=env)
+        rc, error = done.returncode, ((done.stderr or "") + (done.stdout or "")).strip()
+    except subprocess.TimeoutExpired:
+        rc, error = 124, "timed out after 120s"
+    record = {"pushed": rc == 0, "ok": rc == 0, "sha256": hubconfig.document_sha256(merged),
+              "hub_sha256": hubconfig.document_sha256(document), "settings": summary, "rc": rc,
+              "box_sections_kept": kept, "started": started,
+              "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    if rc == 0:
+        record["note"] = (f"pushed to {target}:{remote_path} (0600 on the box)"
+                          + (f"; kept the box's own sections: {kept}" if kept else ""))
+    else:
+        record["note"] = (f"push failed rc={rc}: this run ran under the BOX's own config.json, not the hub's; "
+                          f"{error[:300]}")
+    return record
+
+
 def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]:
     """Deploy -> launch -> wait -> collect, recording every step.  Returns the meta it saved."""
     host, user = job["host"], job.get("user") or "system76"
@@ -90,13 +150,18 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
         "run_id": None, "host": host, "suite": suite, "selection": tests or None,
         "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "finished": None,
         "submitted_by_job": job["id"], "steps": [], "versions": {}, "versions_raw": "",
-        "versions_command": version_evidence_text(), "run_status": "unknown",
+        "versions_command": version_evidence_text(), "run_status": "unknown", "dut_config": {},
     }
 
     deploy = run_command(["bash", "scripts/deploy.sh", target], env=env, timeout=900)
     meta["steps"].append({"step": "deploy", "rc": deploy["rc"], "tail": deploy["output"][-800:]})
     if deploy["rc"] not in (0, 10):  # deploy.sh's busy refusal is rc 10: recorded, and the run still proceeds
         meta["error"] = "deploy failed"
+
+    # Settings the box cannot know about its own test rig, delivered before the suite starts, and recorded
+    # either way: a verdict about a slider that had to be found by a vision model means nothing unless the run
+    # also says which model was asked.
+    meta["dut_config"] = push_dut_config(target, store.load_config(), env=env)
 
     driver = run_command(["bash", "scripts/lab-run.sh", target, run_name, tests], env=env, timeout=7200)
     meta["steps"].append({"step": "driver", "rc": driver["rc"], "tail": driver["output"][-1500:]})

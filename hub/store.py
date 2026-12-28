@@ -158,11 +158,23 @@ class Store:
                 out.append(job)
         return out
 
+    def running_jobs(self) -> list[dict[str, Any]]:
+        return [job for job in self.jobs() if job.get("state") == "running"]
+
     def claim_next_job(self) -> dict[str, Any] | None:
-        """Take the oldest queued job.  One worker, one job at a time: a lab box runs one suite at a time,
-        and two hub workers launching into the same desktop is the interleaving failure the harness already
-        refuses locally."""
-        queued = [job for job in sorted(self.jobs(), key=lambda job: str(job.get("created") or ""))
+        """Take the oldest queued job, **only if nothing else is running**.
+
+        One worker, one job at a time: a lab box runs one suite at a time, and two hub workers launching into
+        the same desktop is the interleaving failure the harness already refuses locally (bundles `9eb06e` /
+        `9dfefd`).  The per-job lock file below stops two claims of the *same* job; it never asked whether a
+        *different* job was already in flight, and the pin that states this rule caught it (2026-12-28, run on
+        the lab box: `job-b stays queued while a job is running` failed, because the second claim succeeded).
+        The rule has to live in the store, not in the loop's good manners.
+        """
+        all_jobs = self.jobs()
+        if any(job.get("state") == "running" for job in all_jobs):
+            return None
+        queued = [job for job in sorted(all_jobs, key=lambda job: str(job.get("created") or ""))
                   if job.get("state") == "queued"]
         if not queued:
             return None
@@ -178,6 +190,33 @@ class Store:
             return self.update_job(job_id, state="running", claimed=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
         finally:
             lock.unlink(missing_ok=True)
+
+    def reconcile_orphans(self) -> dict[str, list[str]]:
+        """Account for work left `running` by a hub process that is gone.  Called once, at startup.
+
+        The single-consumer rule above needs a way out, or a crash wedges the queue forever: a job stuck in
+        `running` makes every later claim return None, and the hub looks idle while refusing all work.  This is
+        honest rather than clever - the service is one unit with one worker thread, so at startup a `running`
+        job was necessarily claimed by a process that no longer exists.
+
+        It says **abandoned**, not **failed**: the hub stopped knowing about the job, which is not a claim that
+        the product run failed.  The run itself may still be executing on the box, and the box's own bundle is
+        the record of it - which is exactly why the note tells a person to look there instead of trusting this
+        page.  The submitted password goes with it.
+        """
+        report: dict[str, list[str]] = {"abandoned": [], "locks": []}
+        for job in self.running_jobs():
+            self.update_job(job["id"], state="abandoned", finished=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                            error="the hub process that claimed this job is no longer running; the suite it "
+                                  "launched may still be on the box - that box's bundle is the record")
+            self.drop_job_secret(job["id"])
+            report["abandoned"].append(str(job.get("id")))
+        # A claim lock is held only for the microseconds of a claim; a leftover one is a corpse of a killed
+        # process, and leaving it would silently block that job forever.
+        for lock in sorted((self.root / "jobs").glob("*.lock")):
+            lock.unlink(missing_ok=True)
+            report["locks"].append(lock.name)
+        return report
 
     def drop_job_secret(self, job_id: str) -> None:
         """Forget the submitted password the moment the work is done with it."""
@@ -209,6 +248,25 @@ class Store:
 
     def resource_dir(self) -> Path:
         return self.root / "resources"
+
+    # ---------- settings the hub owns (see hub/config.py) ----------
+
+    def config_path(self) -> Path:
+        """`<root>/config.json`: the hub's settings document, the same shape a box's `config.json` has.
+
+        In the store rather than next to the code because the store is the hub's mutable state: it is on the
+        pooled dataset, it is in the hourly snapshots, and a settings change that a run depended on can be
+        recovered after the fact.  Mode 0600 - one field is an API key.
+        """
+        return self.root / "config.json"
+
+    def load_config(self) -> dict[str, Any]:
+        from hub.config import load
+        return load(self.config_path())
+
+    def save_config(self, document: dict[str, Any]) -> None:
+        from hub.config import save
+        save(self.config_path(), document)
 
     def resources(self) -> list[dict[str, Any]]:
         out = []
