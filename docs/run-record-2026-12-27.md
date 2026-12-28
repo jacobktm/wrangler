@@ -693,3 +693,27 @@ be tested at all until the balance can be established off-centre, which is exact
 makes possible.  `cosmic-2404-close` runs the whole 33-item collection at the final digest to bind it
 to one bundle.
 
+**(12) "A second display plugged in" became a precondition the harness can establish.**  The ask came
+from the person on the box: *give the framework the capability to enable that external display*.  The
+verb was the compositor's own - `cosmic-randr enable|disable`, measured live on 26.04 moving HDMI-A-1
+between `(enabled)` and `(disabled)` with `list` agreeing - the same state the Displays page's
+`Enable display` toggle drives.  Into the framework as `set_enabled()` (re-read after every call;
+**rc=0 without a state change is a failure**; never raises; remembers `was` so the caller can restore)
+and `workflow.enable_display` with a registered cleanup, and the arrangement fixture now *establishes*
+the second-display precondition before it would skip.  The first probe of this feature committed my own
+residue sin: reading `(enabled)`, then my restore line flipping it to disabled - the discipline applies
+to probes.  Offline pins cover every failure path; 26.04's close run is the field test: HDMI deliberately
+disabled at launch, the run's own fixture expected to bring it up.
+
+**(13) A killed driver never "completed"; and two drivers on one box is the collision the gates
+describe.**  The harness reported the first `cosmic-2604-close` launch "completed, exit 0" while its
+driver process was very much alive - I launched a second, and the box's arm stage correctly refused,
+naming the first attempt's still-running self-test pytest.  Every confusing "kex reset" in between was
+that collision, not sshd.  Two rules: after killing a driver, **pgrep is the truth, the notification is
+a rumor**; and one driver's output goes through `tee` to a file I control, because two long runs'
+harness captures came back empty or partial and the box-side logs had to reconstruct them.
+The one self-test red (`1 failed, 276 passed`) was a **pin bug, not a driver bug**: the busy-gate
+ordering assertion searched for the bare phrase `offline self-tests` and found the driver's *header
+comment* - first-occurrence matching against prose - while the gate sat exactly where it has always
+been, ahead of the stage's echo.  Pinned by anchoring on `echo "### $HOST: offline self-tests`.
+
