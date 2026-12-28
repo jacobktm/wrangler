@@ -171,6 +171,19 @@ COSMIC_SETTINGS_REQUIREMENTS: tuple[Requirement, ...] = (
         why="the terminal window a Super-T / default-terminal check waits to see appear",
     ),
     Requirement(
+        name="gnome-terminal",
+        packages=("gnome-terminal",),
+        commands=("gnome-terminal",),
+        suites=("cosmic-settings",),
+        required=False,
+        why="the named GTK app for two checklist halves: the dark/light item needs a GNOME app "
+            "(its claimed behavior is to switch only after restart, which a COSMIC app cannot "
+            "witness), and the Super-T default-terminal item needs a second terminal to switch "
+            "TO.  Substitute chosen by the person who runs this by hand (gnome-terminal, "
+            "stated 2026-12-28) and recorded as a substitute, per the checklist's own warning "
+            "that a stand-in must never read as the named example app",
+    ),
+    Requirement(
         name="audio witnesses",
         packages=("wireplumber", "pulseaudio-utils", "pipewire-bin", "pipewire-tools"),
         commands=("wpctl", "pactl", "pw-play"),

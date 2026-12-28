@@ -438,7 +438,7 @@ reviewer can tell them apart from a checklist verdict - and each is witnessed at
 | finger/touchpad events | 27, 28 |
 | a runner that survives its own network being switched off | 1 |
 | a control that opens a **list of choices** rather than a switch: COSMIC draws `>` on those rows, and aiming at the row's word opens the list instead of changing anything | 15 (the panel's auto-hide behaviour), and any other `>` row |
-| an X11 client with global shortcuts | 30 |
+| an X11 client with global shortcuts - **built 2026-12-28**: a synthetic Xlib grabber (`probes/x11_grab_witness.py`, chord Super+Ctrl+Alt+F10 - chosen to dodge the wlroots VT-switch family) and the item are in; the application-shaped version the box's owner uses by hand (**obs-studio start/stop recording**) awaits a first-boot measurement of OBS on a lab box, then becomes the second item, substitute recorded | 30 |
 | a measured lock-screen capture | the second half of 32 |
 | an app launcher that can open a named COSMIC app and a named GTK app | the two halves of 7 |
 
