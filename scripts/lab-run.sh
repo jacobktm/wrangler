@@ -86,12 +86,26 @@ if [[ "${RUN_DESTRUCTIVE_TESTS:-0}" == "1" ]]; then
   echo "### destructive/reboot tests: ON (this box will reboot during the run)"
 fi
 echo "### $HOST: starting ${ARGS} detached"
-# Bracketed for the same reason as `watch_run.sh`: `pgrep -f` would otherwise count the checking shell itself, and
-# this particular count is the one that decides whether the run started at all.  Measured on 2026-12-27: the 26.04
-# attempt printed `started` and `2`, and nothing had launched.
-timeout 200 "${QUIET[@]}" "$HOST" "cd ~/gui-testing && nohup setsid bash -c '$EXTRA_ENV ./pytest.sh $ARGS > ~/logs/$LOG 2>&1' \
-  > /dev/null 2>&1 < /dev/null & echo started; sleep 3; pgrep -fc '[b]in/pytest' || echo 0"
-echo "launch ssh rc=$? (255 would mean the box rebooted under us; 0 with a process count above is the normal ending)"
+# A box mid-boot is transient, not a launch failure.  Measured on 26.04 (`gui-2604-calib`, 2026-12-27): the arm
+# phase rebooted the box, and the launch ssh landed on a half-started sshd - `kex_exchange_identification: read:
+# Connection reset by peer`, rc=255 - so nothing launched and the run ended in an honest-but-useless UNKNOWN.
+# Wait until ssh answers, and retry while no attempt has actually reached the box.  The count verb judges its
+# printed value with the empty case defaulted remotely - never `pgrep -c || echo 0` inside the substitution
+# (double-print, measured twice today), never exit-code logic on `pgrep -c` (it prints 0 AND exits 1).
+launched=0
+for try in 1 2 3 4 5 6; do
+  if timeout 60 "${QUIET[@]}" "$HOST" true 2>/dev/null; then
+    timeout 200 "${QUIET[@]}" "$HOST" "cd ~/gui-testing && nohup setsid bash -c '$EXTRA_ENV ./pytest.sh $ARGS > ~/logs/$LOG 2>&1' \
+      > /dev/null 2>&1 < /dev/null & echo started; sleep 3; c=\$(pgrep -fc '[b]in/pytest' 2>/dev/null); [ -n \"\$c\" ] || c=0; echo \"\$c\""
+    lrc=$?
+    if [[ $lrc -eq 0 ]]; then launched=1; break; fi
+    echo "launch attempt $try: ssh rc=$lrc (255 = the box was not reachable mid-boot); waiting for it to come up"
+  else
+    echo "launch attempt $try: ssh not answering yet; waiting for the box to finish booting"
+  fi
+  sleep 30
+done
+echo "launch finished: reached_box=$launched (0 means every attempt failed to reach the box - the watcher will call the no-bundle state UNKNOWN, which is the honest label)"
 
 # A selection that matches nothing is a different failure from a suite that ran and failed, and it looks like one
 # in the log: setup happened, cleanup happened, the box rebooted.  Measured on 24.04, log `cosmic-2404-focus5`.

@@ -40,6 +40,20 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
         assert 'CAND" != "$BEFORE' in text, (
             "a pointer still naming the previous bundle means this run never created one")
 
+    def test_a_launch_attempt_that_never_reached_the_box_is_retried(self):
+        """The arm phase reboots the box; the launch ssh can land on a half-started sshd.
+
+        Measured 2026-12-27 (`gui-2604-calib`): launch hit `kex_exchange_identification: read: Connection reset
+        by peer` right after the arm reboot, treated a transient boot as a finished launch attempt, and the run
+        ended in an honest-but-useless UNKNOWN (no bundle, no log).  A box that is booting is not a failure to
+        launch: the driver must wait for ssh and retry while nothing has reached the box.
+        """
+        text = DRIVER.read_text()
+        assert "launch attempt" in text, "each launch try must say what happened"
+        loop = text.split("echo \"### $HOST: starting")[-1].split("# A selection that matches nothing")[0]
+        assert "for try in" in loop, "the launch retries inside a loop"
+        assert "true 2>/dev/null" in loop, "ssh must be probed before the launch command is attempted"
+
     def test_the_driver_hands_the_watcher_a_baseline_captured_before_the_launch(self):
         """'Has the pointer moved?' only means something if 'moved from what' predates the run.
 
