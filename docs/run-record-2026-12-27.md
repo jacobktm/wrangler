@@ -624,6 +624,12 @@ the stray was killed with `b50259`'s report untouched, and the loop now adopts o
 process **or a pointer that moved from the pre-launch baseline**, because the pointer is the run's identity
 and it does not care whether the run is still working.  Pinned.
 
+Correction added the same night, after the `py-spy` lesson below: the "stray" pytest I killed at final7
+turned out to be **archiving** (`ReportWriter.archive`, a 639 MB bundle), and the kill truncated
+`20261228T105940Z-b50259.tar.xz` (`xz -t`: unexpected end of input).  The bundle directory - the actual
+evidence - survived intact; the archive was regenerated from it and verified.  A kill is not free even
+when the report is safe: *finishing counts as running* applies to the compression pass too.
+
 **(8) A session can decay component by component, and a red against a missing component is a lie twice
 over.**  Probing the 24.04 box after repro runs: `cosmic-panel` was alive and the *top* panel rendered,
 but the model read both outputs' bottoms as "a solid black bar without any icons" - **no dock was drawn**,
@@ -646,4 +652,23 @@ streams, deterministically as looping `pw-play` tones instead of browser and net
 `sink_states()` with every run, so every witness answer can be read in the state it was taken in.  The
 six-item re-probe (`cosmic-2404-repro2`) carries the question: dock verdicts against a dock that is
 actually drawn, balance against a live sink - or named skips saying why not.
+
+**(10) repro2 (`33f78f`) answered in three grammars, and the new gates showed their worth in the field.**
+Dock items: **skipped** by the presence gate with the model's fixed-shape answer in the reason
+("`DOCK: NO none` ... no visible application icons") - no more reds about an undrawn strip. Display
+tiles: **passed** - the aim tooling recovered in a fresh session, as suspected. Balance: **failed a
+third time, and this time under the manual method's own conditions** - the fixture's two tones had the
+analog sink `RUNNING` (`states={'...hdmi': 'SUSPENDED', '...analog': 'RUNNING'}` in the log) and the
+channels still never moved (`{front-left: 12, front-right: 10}`) while the disc visibly did. One
+confound was still open: all three reds were against the analog sink, and the afternoon pass may have
+run against HDMI - so a scope run follows with `pactl set-default-sink` aimed at HDMI, which either
+narrows the defect to the analog sink or widens the claim to the row itself. The dock's absence was
+repaired at the box level (panel `entries` re-registered `Dock`; the folder had survived all along).
+
+One more thermometer lesson about my own impatience: the busy gate refused a launch while repro2 was
+**still finishing**, and I suspected a stuck process again - `py-spy dump` closed the argument with a
+stack, not a guess: `ReportWriter.archive` was xz-compressing a 227 MB bundle under `nice 12`
+(the 639 MB `b50259` had taken ~20 min). "Finishing counts as running" was right; the process was
+working. The same tool would have saved the final7 archaeology minutes - a stack is a witness, a
+top-snapshot is a rumor.
 
