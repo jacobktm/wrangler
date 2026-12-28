@@ -8,9 +8,15 @@ Two things happen here, and both are decisions the individual tests should not h
   prints in its `Skipped:` section; that is different from `not_run`, and different from a pass.
   Measured 2026-12-21: 10.17.90.167 (22.04, GNOME/X11) has no COSMIC at all, so its whole suite must
   be a skip rather than forty tests that click nothing.
-* **One window per module.** A leftover settings window corrupts the launch's changed-region check -
-  the region becomes the union of two windows - so the fixture closes anything already open, opens
-  its own, and closes it afterwards.
+* **One window for the whole session.** Measured 2026-12-28 by the person watching the box: the
+  old per-test cycle "really doesn't need to happen" - settings closed and reopened once per
+  test, a launcher dance and a window flash every few seconds.  The window is now opened once
+  and reused while `settings_running()` and an adopted window stand; only a death respawns it
+  (close3 measured a useful state: `alive=True, boxes=3` - process alive, no usable window
+  after a page crash - which is respawned, not skipped past).  The union rule that made the
+  fixture close leftovers is inside `open_settings` itself: a fresh launch is measured as the
+  region it changed, and it closes anything running before launching, so one window at a time
+  is enforced where the measurement happens, not only at teardown.
 """
 from __future__ import annotations
 
@@ -91,29 +97,52 @@ def pytest_runtest_makereport(item, call):
         _problem_outcomes.setdefault(item.nodeid, []).append(f"{report.when}:{report.outcome}")
 
 
+#: the one window of the session, kept between tests (opened by the first that needs it)
+_shared_window: dict[str, CosmicSettingsWorkflow] = {}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def one_window_per_session():
+    """Close the shared window once, at the end of the session, and report it.
+
+    This is also the honest place for the old per-test "still running after teardown" note: a
+    window that outlives the session is harness housekeeping, seen once, not 35 times.
+    """
+    yield
+    wf = _shared_window.pop("wf", None)
+    if wf is None:
+        return
+    closed = wf.close_settings(item_id="cosmic_settings.session")
+    if not closed.success:
+        print(f"[cosmic] settings window still running at session end: {closed.summary}", flush=True)
+
+
 @pytest.fixture
 def settings(artifacts, cosmic, request):
-    """One open COSMIC Settings window, closed whatever the test does to it."""
+    """The session's COSMIC Settings window: reused while it lives, respawned when it dies."""
     from harness.cleanup import register_cleanup
+    from harness.cosmic.state import settings_running
 
-    workflow = CosmicSettingsWorkflow(artifacts=artifacts)
-    opened = workflow.open_settings(item_id="cosmic_settings.session")
-    if not opened.success:
-        pytest.skip(f"COSMIC Settings did not open: {opened.summary}")
-    if "not on" in opened.summary:
-        # Which output the compositor opened the window on is not the harness's decision, and on a two-output box
-        # it decides how legible the page is: six items skipped on 24.04 (bundle 20261226T015444Z-ad7887) over a
-        # window placed on the scale-1 output.  Saying so here means a later skip's cause is in the log next to
-        # the launch, not only in that item's message.
-        print(f"[cosmic] WARNING: {opened.summary}", flush=True)
-    register_cleanup(workflow.close_window)
-    yield workflow
-    closed = workflow.close_settings(item_id="cosmic_settings.session")
-    if not closed.success:
-        print(f"[cosmic] settings window still running after teardown: {closed.summary}", flush=True)
+    wf = _shared_window.get("wf")
+    if wf is None:
+        wf = CosmicSettingsWorkflow(artifacts=artifacts)
+        _shared_window["wf"] = wf
+        register_cleanup(wf.close_window)     # an interrupted run still closes the window
+    if not (settings_running() and wf.window):
+        opened = wf.open_settings(item_id="cosmic_settings.session")
+        if not opened.success:
+            _shared_window.pop("wf", None)    # a failed open must not poison the shared slot
+            pytest.skip(f"COSMIC Settings did not open: {opened.summary}")
+        if "not on" in opened.summary:
+            # Which output the compositor opened the window on is not the harness's decision, and on a two-output box
+            # it decides how legible the page is: six items skipped on 24.04 (bundle 20261226T015444Z-ad7887) over a
+            # window placed on the scale-1 output.  Saying so here means a later skip's cause is in the log next to
+            # the launch, not only in that item's message.
+            print(f"[cosmic] WARNING: {opened.summary}", flush=True)
+    yield wf
     problems = _problem_outcomes.get(request.node.nodeid)
     if problems:
-        workflow.flush_working("failed-" + "-".join(problems))
+        wf.flush_working("failed-" + "-".join(problems))
 
 
 # --------------------------------------------------------------------------- the Sound page

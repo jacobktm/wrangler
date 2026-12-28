@@ -16,6 +16,24 @@ def _config_path():
     return Path(__file__).resolve().parents[2] / 'config.json'
 
 
+def section(name: str) -> dict:
+    """One top-level section of config.json, or {} - forgiving read, same as the rest of this module.
+
+    Per-box facts (which Bluetooth peer to reach, say) belong in config.json, never hardcoded in
+    test code: `docs/bluetooth-peer-pi.md` names the sections this is for.
+    """
+    config_path = _config_path()
+    if not config_path.exists():
+        return {}
+    try:
+        with open(config_path, "r", encoding="utf-8") as config_file:
+            config = json.load(config_file)
+    except (OSError, ValueError):
+        return {}
+    value = config.get(name)
+    return value if isinstance(value, dict) else {}
+
+
 def debug_artifacts() -> bool:
     """Keep every intermediate frame in the run bundle, not only the ones a verdict rests on.
 
