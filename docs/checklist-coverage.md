@@ -434,7 +434,7 @@ reviewer can tell them apart from a checklist verdict - and each is witnessed at
 | balance against **each available output sink**, not just the default - the analog defect (2026-12-28) surfaced only because `pactl set-default-sink` was aimed by hand; the machinery exists (`pactl set-default-sink`, `sink_states()`, per-channel witness), what is missing is a parameterized run over sinks | the Sound balance item's full claim on multi-device boxes |
 | a row that sits below the fold - **fixed 2026-12-24**: `wheel` was missing from the harness entirely, so pages were only ever read in the part that fit the window | anything whose page is taller than the window, including the Panel page's opacity row |
 | a maximize verb (no `wmctrl` on COSMIC) | 12, 14, and the tiling-free half of 11 |
-| a paired Bluetooth device near the box | 2, 3, 4 |
+| a paired Bluetooth device near the box - **the recipe exists now**: a Pi 2 B (no onboard BT - add any mainlined USB dongle) with a fixed name/MAC and a tiny peer daemon, `docs/bluetooth-peer-pi.md` | 2, 3, 4 |
 | finger/touchpad events | 27, 28 |
 | a runner that survives its own network being switched off | 1 |
 | a control that opens a **list of choices** rather than a switch: COSMIC draws `>` on those rows, and aiming at the row's word opens the list instead of changing anything | 15 (the panel's auto-hide behaviour), and any other `>` row |

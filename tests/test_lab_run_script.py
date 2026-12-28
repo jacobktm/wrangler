@@ -76,8 +76,13 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
             "is judged")
         assert "--allow-busy" in text, "the override exists but is opt-in"
         busy_gate = text.index("refuse_if_busy \"before self-tests")
-        assert busy_gate < text.index("offline self-tests"), (
-            "the first gate precedes every stage that touches the box: even arm reboots it")
+        stage = text.index('echo "### $HOST: offline self-tests')
+        assert busy_gate < stage, (
+            "the first gate precedes every stage that touches the box: even arm reboots it.  Anchored "
+            "on the stage's own echo, NOT the bare phrase - the header comment mentions offline "
+            "self-tests two lines from the top, and first-occurrence searches found it there first "
+            "(measured: this pin went red on 26.04, 2026-12-28, for that reason alone, while the "
+            "gate was where it has always been)")
 
     def test_the_launch_waits_for_the_desktop_not_only_for_ssh(self):
         """ssh answering is not the same as a desktop existing.
