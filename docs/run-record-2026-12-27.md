@@ -717,3 +717,34 @@ ordering assertion searched for the bare phrase `offline self-tests` and found t
 comment* - first-occurrence matching against prose - while the gate sat exactly where it has always
 been, ahead of the stage's echo.  Pinned by anchoring on `echo "### $HOST: offline self-tests`.
 
+**(14) Overlapped displays: the harness caused a product bug, then made it reproducible on purpose.**
+`cosmic-2604-close2` died at preflight - "cosmic-randr, xrandr and GDK all failed" - and the two
+first guesses (a slow compositor, a missing session environment) were both wrong: the live parse
+said `eDP-1 (enabled) Position 2560,0` and `HDMI-A-1 (disabled) Position 0,0` - **a disabled head
+KEEPS its position**, so the (0,0)-anchored primary search found only the disabled head and every
+resolver refused a perfectly visible desktop.  Geometry now takes the single enabled output as
+primary wherever it sits (with `LAST_GEOMETRY_SOURCE` naming the fallback), and refuses honestly
+when two heads are live and none holds the origin.  Then the physical bug: repairing eDP-1 back to
+(0,0) and letting the enable-workflow bring HDMI up landed **two enabled heads on one origin** -
+the compositor accepted it and the monitors overlapped (screenshot 2560x1440, one logical screen
+stacked).  Reproduction is now a test, not an anecdote: `layout_report_boxes()` classifies any
+arrangement - CONTIGUOUS / GAP / OVERLAP / MIRROR-LIKE, with *touching* rather than bounding-box
+arithmetic so different-height side-by-side panels are normal, and disabled heads never counted -
+and `tests/cosmic-settings/test_display_overlap_gap.py` re-runs the exact incident steps (disable
+the head at the origin, move the panel onto it, re-enable) expecting OVERLAP, plus a page item that
+dragging one tile onto another must not stack the outputs.  A pass on the reproduction item means
+*witnessed and restored*, not *allowed*: the product claim is the recorded witness.
+
+**(15) The lab boxes happen to be immutable-overlay installs - and the framework must not assume it.**
+`findmnt /` on 26.04 reads `subvol=/@overlay-wrangler`: the boxes run an `immutable` Pop!_OS scheme
+(their own CLI, documented in the holodeck project on the dev box) with base/recovery/init/name
+overlays, and the box's own verbs return a drained box to a fresh state: `switch init` + reboot
+(never reset the overlay you are running in - from *outside*, the tool's delete/re-snapshot is
+immediate), `reset <name> --from recovery` (**the default source is the *running* overlay** -
+without `--from` it freshens onto itself), `switch <name>`, reboot, re-provision.  A working
+freshen driver was written and then **moved out of the framework repo to `~/holodeck/lab-fresh.sh`**
+on instruction: the framework's only contract about a target box is "ssh-able, deployable,
+armable" - tying it to one lab owner's ISO design would make portability a claim instead of a
+property.  What stays in the framework is the knowledge (this entry): when a lab box has
+accumulated too much state, *ask the box* how it wants to be reset.
+
