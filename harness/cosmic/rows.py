@@ -101,6 +101,47 @@ def looks_like_hover(effect: dict[str, Any]) -> bool:
     return 0 < pixels < HOVER_MAX_PIXELS and not effect.get("changed_at_other_control")
 
 
+#: the fixed-shape answers the dock-presence question demands; see `classify_dock_answer`.
+DOCK_ANSWER_MARKERS = {"yes": "DOCK: YES", "no": "DOCK: NO", "unclear": "DOCK: UNCLEAR"}
+
+
+def classify_dock_answer(reply: str | None, text: str | None) -> tuple[bool | None, list[str]]:
+    """What a dock-presence answer claims, as three states plus the icons named.
+
+    A dock holds **icons**, which OCR cannot read - the measured bottom strip of a docked desktop OCRed
+    to '' - so presence is asked of the model.  That makes the model a gate on *whether to measure*,
+    never the verdict itself: the caller must abstain (skip) whenever this returns ``None``, and only
+    ``True`` licenses a pixel measurement whose verdict comes from the strip diff.  A single free reply
+    therefore colors nothing.
+
+    The question (see `dock_present` in the settings workflow) demands the reply begin with exactly one
+    of `DOCK: YES`, `DOCK: NO`, `DOCK: UNCLEAR` and then enumerate the icons seen.  Rules:
+
+    * ``True``  - the YES marker, and at least one icon token enumerated after it: a claim with content;
+    * ``False`` - the NO marker alone;
+    * ``None``  - everything else, including both markers (contradiction), no marker, YES with no icon
+      token, or no answer at all: the harness cannot see, which is not the same claim as "not there".
+
+    Returns ``(seen, icons)``; icons are best-effort words from the enumeration line.
+    """
+    blob = " ".join(part for part in (reply, text) if part).upper()
+    if not blob:
+        return None, []
+    yes, no, unclear = (m in blob for m in (DOCK_ANSWER_MARKERS["yes"], DOCK_ANSWER_MARKERS["no"],
+                                            DOCK_ANSWER_MARKERS["unclear"]))
+    if sum((yes, no, unclear)) != 1:
+        return None, []
+    icons: list[str] = []
+    after = blob.split(DOCK_ANSWER_MARKERS["yes"], 1)[1] if yes else ""
+    for token in after.replace(",", " ").split():
+        word = token.strip(".:;").lower()
+        if len(word) >= 3 and word.isalpha():
+            icons.append(word)
+    if yes:
+        return (True if icons else None), icons
+    return (False if no else None), icons
+
+
 def effect_summary(before, after, aim: Sequence[int],
                    group_boxes: Sequence[tuple[str, Sequence[int]]] = ()) -> dict[str, Any]:
     """Where a click's change appeared, and whether that is the kind of change to expect.

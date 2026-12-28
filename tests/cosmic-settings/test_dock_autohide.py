@@ -163,6 +163,12 @@ def test_the_dock_hides_immediately_with_tiling_enabled(settings, dock_page, art
     maximized = False
     try:
         surface = settings.window_output(item_id=ITEM)
+        presence = settings.dock_present(item_id=ITEM, output=surface)
+        if presence["seen"] is not True:
+            pytest.skip(f"the checkbox operates on the dock, and this session draws no dock on "
+                        f"{surface} (seen={presence['seen']}, reply {presence.get('reply')!r}) - "
+                        f"measuring a switch whose subject is not on the screen would be a verdict "
+                        f"about the harness's session, not about the dock")
         tiling = settings.set_tiling(True, item_id=ITEM)
         tiled = tiling.success
         if not tiled:
@@ -198,6 +204,12 @@ def test_the_dock_hides_immediately_after_maximizing_with_tiling_disabled(settin
     maximized = False
     try:
         surface = settings.window_output(item_id=ITEM)
+        presence = settings.dock_present(item_id=ITEM, output=surface)
+        if presence["seen"] is not True:
+            pytest.skip(f"the checkbox operates on the dock, and this session draws no dock on "
+                        f"{surface} (seen={presence['seen']}, reply {presence.get('reply')!r}) - "
+                        f"measuring a switch whose subject is not on the screen would be a verdict "
+                        f"about the harness's session, not about the dock")
         untiled = settings.set_tiling(False, item_id=ITEM)
         before_press, box, before_text = _strip(settings, item_id=ITEM, output=surface)
         maxed = settings.maximize_window(item_id=ITEM)

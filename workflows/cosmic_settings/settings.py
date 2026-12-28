@@ -27,7 +27,8 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from harness.cleanup import register_cleanup
-from harness.cosmic.rows import content_box, control_aim, crop_box, effect_summary, looks_like_hover
+from harness.cosmic.rows import (classify_dock_answer, content_box, control_aim, crop_box,
+                                 effect_summary, looks_like_hover)
 from harness.cosmic.state import (
     CONFIG_ROOT,
     PAGE_IDS,
@@ -1881,6 +1882,52 @@ class CosmicSettingsWorkflow(Workflow):
         """The bottom edge strip - the dock.  See `strip_snapshot`."""
         return self.strip_snapshot(edge="bottom", item_id=item_id, height=height, output=output,
                                     evidence=evidence)
+
+    def dock_present(self, *, item_id: str | None = None, height: int = 90,
+                     output: str | None = None) -> dict[str, Any]:
+        """Whether a dock is **drawn** at the bottom edge - a precondition, never a verdict.
+
+        Measured 2026-12-28 on 24.04 (bundles `b50259`/`82da46`): after a night of compositor failures
+        and reboots the session drew no dock at all - the model read the bottom of both outputs as "a
+        solid black bar without any icons", the panel entries named only `Panel` - while the Dock panel's
+        config folder and the settings switch still existed and still wrote `autohide`.  Both dock
+        auto-hide items then "failed" by measuring 0 px of an undrawn strip: a red about a switch whose
+        subject was not on the screen.  A dock verdict needs a dock.
+
+        The dock holds icons, which OCR cannot read ('' on a docked desktop - measured), so the question
+        goes to the model with a fixed-shape answer; `classify_dock_answer` keeps it three-state.  The
+        model therefore only gates *whether to measure*: `seen=True` licenses the pixel measurement whose
+        verdict comes from the strip diff, and `seen=False`/`seen=None` both mean the caller must abstain
+        - so a model misread can neither fake a green nor manufacture a red.  Never raises: a perception
+        failure comes back as ``seen=None``.
+        """
+        strip, box = self.strip_snapshot(edge="bottom", item_id=item_id, height=height, output=output)
+        if strip is None or box is None or strip.size == 0:
+            return {"seen": None, "note": "the bottom strip could not be cropped from that output"}
+        try:
+            import cv2
+
+            sheet = Path(scratch_dir()) / f"dock-presence-{item_id or 'item'}-sheet.png"
+            cv2.imwrite(str(sheet), cv2.resize(strip, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC))
+            answer = transcribe_with_model(
+                str(sheet),
+                "the bottom edge strip of one COSMIC desktop output, photographed at 2x scale",
+                artifacts=self.artifacts, item_id=item_id, phase="verify", step="dock-presence",
+                extra_context="Begin your reply with exactly one of `DOCK: YES`, `DOCK: NO` or "
+                              "`DOCK: UNCLEAR`, then enumerate the application icons you see, comma "
+                              "separated, or `none`.  A dock is a bar of application icons; wallpaper, "
+                              "a window edge or an empty black bar is not a dock.",
+            )
+        except Exception as exc:              # perception failure is a missing reading, never a verdict
+            return {"seen": None, "note": f"the presence question failed: {exc}"}
+        seen, icons = classify_dock_answer(answer.get("reply"), answer.get("text"))
+        report = {"seen": seen, "icons": icons, "reply": (answer.get("reply") or "")[:300],
+                  "box": box}
+        if self.artifacts is not None and item_id:
+            self.artifacts.save_detection(item_id, "verify", report, step="dock-presence")
+        print(f"  [cosmic] dock presence on {output or 'window output'}: seen={seen} icons={icons[:6]}",
+              flush=True)
+        return report
 
     def panel_band(self, *, item_id: str | None = None, height: int | None = None,
                    output: str | None = None, edge: str = "top",

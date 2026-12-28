@@ -92,6 +92,14 @@ def default_device(which: str) -> str | None:
     return run_witness(query)["stdout"].strip() or None
 
 
+#: PipeWire's null fallback.  Measured 2026-12-28 (24.04, late in a failing session): the ALSA card had
+#: vanished from the server - `pactl list cards short` answered nothing, the only "sink" was
+#: `35 auto_null PipeWire float32le 2ch 48000Hz` - and it answers volume queries like a real device.
+#: A row tested against it would be measured against a device that swallows sound, which is a lab state,
+#: not a product claim, so it is treated as **no device**.
+AUTO_NULL = "auto_null"
+
+
 def device_state(which: str) -> dict[str, Any]:
     """The default device's per-channel volumes, balance, mute flag and base volume.
 
@@ -102,6 +110,9 @@ def device_state(which: str) -> dict[str, Any]:
     name = default_device(which)
     if name is None:
         return {}
+    if which == "sink" and name == AUTO_NULL:
+        return {"name": name, "channels": {},
+                "note": "the default sink is auto_null: the sound server exposes no real output device"}
     list_query = LIST_SINKS if which == "sink" else LIST_SOURCES
     listing = run_witness(list_query)["stdout"]
     # Blocks start at `Sink #60` / `Source #61`; keep the one whose `Name:` is the default device.
@@ -190,6 +201,85 @@ def settled_state(which: str, want_percent: int | None, *, tolerance: int = 2,
             state["waited_s"] = round(timeout, 2)
             return state
         time.sleep(SETTLE_POLL_S)
+
+
+#: --------------------------------------------------------------------------- live playback (the sink must be awake)
+#:
+#: Every audio reading taken so far happened on an idle desktop, with both sinks `SUSPENDED`.  The way the
+#: checklist's audio items get checked **by hand** (stated 2026-12-28) is different: open more than one
+#: YouTube video in Firefox tabs, so several real streams hold the sink RUNNING while you listen.  A
+#: PipeWire sink that is suspended is a different machine state from one that is live, and a per-channel
+#: witness that never moved under a balance press (final7/`82da46`, 2026-12-28, channels stuck at
+#: `{front-left: 12, front-right: 10}`) has only ever been seen in that suspended state.  So the harness
+#: reproduces the **structure** of the manual method - two concurrent streams into the default sink -
+#: deterministically and offline: two looping tones via `pw-play`, not Firefox and YouTube (network and a
+#: browser would add variance the witness does not need).  If the server behaves differently with a live
+#: sink, that difference belongs to the precondition, and the items state it.
+def tone_wav(path: str, *, seconds: int = 120, hz: int = 330, rate: int = 8000) -> str:
+    """Write a small two-channel sine file; stdlib only, no fixtures on disk to ship."""
+    import math
+    import struct
+    import wave
+
+    with wave.open(path, "wb") as out:
+        out.setnchannels(2)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        frames = bytearray()
+        for n in range(rate * seconds):
+            v = int(3000 * math.sin(2 * math.pi * hz * n / rate))
+            frames += struct.pack("<hh", v, v)
+        out.writeframes(bytes(frames))
+    return path
+
+
+def start_streams(count: int = 2) -> dict:
+    """Put `count` concurrent streams on the default sink, like the manual method's tabs.
+
+    Returns `{"pids": [...], "note": ...}`; never raises - a box without `pw-play` simply answers with no
+    pids, and the caller keeps its existing skip grammar rather than failing on playback plumbing.
+    """
+    import os
+    import subprocess
+
+    procs = []
+    for n in range(count):
+        path = tone_wav(os.path.join("/tmp", f"gui-testing-tone-{n}.wav"), hz=330 + 110 * n)
+        try:
+            procs.append(subprocess.Popen(["pw-play", path], start_new_session=True,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        except (OSError, FileNotFoundError):
+            break
+    return {"pids": [p.pid for p in procs], "procs": procs,
+            "note": None if procs else "pw-play could not be started"}
+
+
+def stop_streams(result: dict) -> None:
+    """End the streams; also `pkill` the players, because the tones loop via the shell in some versions."""
+    import subprocess
+
+    for proc in result.get("procs") or []:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    subprocess.run(["pkill", "-f", "pw-[p]lay"], check=False)
+
+
+def sink_states() -> dict[str, str]:
+    """`{name: state}` from `pactl list sinks short` - the `RUNNING`/`SUSPENDED` column.
+
+    The state a reading was taken in, printed with audio verdicts: a balance claim measured against a
+    `SUSPENDED` sink and one measured against a `RUNNING` sink are not the same measurement, and the log
+    has to be able to say which one it was.
+    """
+    out = run_witness("pactl list sinks short 2>/dev/null")["stdout"]
+    states: dict[str, str] = {}
+    for line in out.splitlines():
+        fields = line.split("\t")
+        if len(fields) >= 5:
+            states[fields[1].strip()] = fields[-1].strip()
+    return states
 
 
 def amplification(which: str) -> dict[str, Any]:

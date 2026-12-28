@@ -84,13 +84,29 @@ SOUND_PAGE = "sound"
 def sound_page(settings):
     """The Sound page, reached by its page key, before anything aims at it.
 
-    Shared by the Sound tests so that "how this page is reached" is stated once, and so a failure to reach it is
-    the same skip in every one of them.
+    Shared by the Sound tests so that "how this page is reached" is stated once, and so a failure to
+    reach it is the same skip in every one of them.
+
+    The fixture also puts the two concurrent streams on the sink that the audio checks get made **by
+    hand** with ("more than one YouTube video in Firefox tabs", stated 2026-12-28) - reproduced as two
+    looping `pw-play` tones so it needs no network and no browser.  Every automated reading so far was
+    taken with both sinks `SUSPENDED` on an idle desktop; the balance presses that left the channels
+    stuck (`b50259`/`82da46`) have only ever been seen in that state, and a suspended PipeWire sink and
+    a live one are not the same machine.  The stream state is printed with every run, so a witness
+    answer can always be read in the state it was taken in; playback itself never decides a verdict.
     """
-    nav = settings.go_to_page(SOUND_PAGE, item_id="setup.sound_page")
-    if not nav.success:
-        pytest.skip(f"Sound page unreachable: {nav.summary}")
-    return nav
+    from harness.cosmic.audio import sink_states, start_streams, stop_streams
+
+    streams = start_streams(2)
+    print(f"[audio] live streams: pids={streams['pids']} note={streams['note']} "
+          f"states={sink_states()}", flush=True)
+    try:
+        nav = settings.go_to_page(SOUND_PAGE, item_id="setup.sound_page")
+        if not nav.success:
+            pytest.skip(f"Sound page unreachable: {nav.summary}")
+        yield nav
+    finally:
+        stop_streams(streams)
 
 
 # --------------------------------------------------------------------------- auto-hide starting state
