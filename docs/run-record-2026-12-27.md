@@ -742,8 +742,10 @@ overlays, and the box's own verbs return a drained box to a fresh state: `switch
 (never reset the overlay you are running in - from *outside*, the tool's delete/re-snapshot is
 immediate), `reset <name> --from recovery` (**the default source is the *running* overlay** -
 without `--from` it freshens onto itself), `switch <name>`, reboot, re-provision.  A working
-freshen driver was written and then **moved out of the framework repo to `~/holodeck/lab-fresh.sh`**
-on instruction: the framework's only contract about a target box is "ssh-able, deployable,
+freshen driver was written and then **deleted** - on instruction, nothing from this project goes
+into the holodeck project, which stays purely a *reference* for how the box's `immutable` command
+works (its man page on the dev box, `holodeck/immutable.1`, is what the grammar above was verified
+against).  The framework's only contract about a target box is "ssh-able, deployable,
 armable" - tying it to one lab owner's ISO design would make portability a claim instead of a
 property.  What stays in the framework is the knowledge (this entry): when a lab box has
 accumulated too much state, *ask the box* how it wants to be reset.
