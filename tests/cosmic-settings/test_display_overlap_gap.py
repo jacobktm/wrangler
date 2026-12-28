@@ -55,7 +55,7 @@ def _pack_side_by_side(boxes: dict[str, tuple[int, int, int, int]]) -> dict[str,
     wanted, x = {}, 0
     for name in sorted(boxes, key=lambda k: (boxes[k][0], boxes[k][1])):
         wanted[name] = (x, 0)
-        x += boxes[n][2]
+        x += boxes[name][2]
     return wanted
 
 
