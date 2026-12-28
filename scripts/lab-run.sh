@@ -93,8 +93,21 @@ echo "### $HOST: starting ${ARGS} detached"
 # printed value with the empty case defaulted remotely - never `pgrep -c || echo 0` inside the substitution
 # (double-print, measured twice today), never exit-code logic on `pgrep -c` (it prints 0 AND exits 1).
 launched=0
-for try in 1 2 3 4 5 6; do
+for try in 1 2 3 4 5 6 7 8; do
   if timeout 60 "${QUIET[@]}" "$HOST" true 2>/dev/null; then
+    # ssh answering is not the same as a desktop existing.  Measured 2026-12-28 (`cosmic-2404-final2`): a late
+    # cleanup reboot from the previous run's resume chain raced this arm, its cleanup restored autologin while
+    # this arm assumed it stayed armed, the box booted to a plain greeter - ssh answered, the launch fired,
+    # and the preflight refused (no session env, no wayland socket).  The watcher said UNKNOWN honestly and the
+    # log tail named the cause; the launch loop should have waited.  Gate on the preflight's own criterion:
+    # a wayland-N socket in /run/user/1000 means the desktop session is up.  Value captured and defaulted
+    # remotely (grep -c prints 0 AND exits 1 - never judge it by exit code); the whole probe is one ssh call.
+    ready=$(timeout 60 "${QUIET[@]}" "$HOST" "n=\$(ls /run/user/1000 2>/dev/null | grep -c wayland-); [ -n \"\$n\" ] || n=0; echo \"\$n\"" 2>/dev/null)
+    if [[ ! "${ready}" =~ ^[1-9] ]]; then
+      echo "launch attempt $try: ssh answers but no desktop session yet (no wayland socket under /run/user/1000) - waiting for autologin to bring the session up"
+      sleep 30
+      continue
+    fi
     timeout 200 "${QUIET[@]}" "$HOST" "cd ~/gui-testing && nohup setsid bash -c '$EXTRA_ENV ./pytest.sh $ARGS > ~/logs/$LOG 2>&1' \
       > /dev/null 2>&1 < /dev/null & echo started; sleep 3; c=\$(pgrep -fc '[b]in/pytest' 2>/dev/null); [ -n \"\$c\" ] || c=0; echo \"\$c\""
     lrc=$?

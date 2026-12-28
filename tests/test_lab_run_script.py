@@ -54,6 +54,23 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
         assert "for try in" in loop, "the launch retries inside a loop"
         assert "true 2>/dev/null" in loop, "ssh must be probed before the launch command is attempted"
 
+    def test_the_launch_waits_for_the_desktop_not_only_for_ssh(self):
+        """ssh answering is not the same as a desktop existing.
+
+        Measured 2026-12-28 (`cosmic-2404-final2`): a late cleanup reboot from the previous run's resume chain
+        raced the arm, its cleanup restored (disarmed) autologin while the arm assumed it stayed armed, and the
+        box booted to a plain greeter.  ssh answered, the launch fired immediately, and the preflight refused:
+        no session environment, no wayland socket.  The watcher called the run UNKNOWN honestly and the log
+        tail named the cause, but the loop should have waited.  The gate is the preflight's own criterion -
+        a wayland-N socket under /run/user/1000.
+        """
+        text = DRIVER.read_text()
+        loop = text.split("echo \"### $HOST: starting")[-1].split("# A selection that matches nothing")[0]
+        assert "/run/user/1000" in loop and "wayland" in loop, (
+            "the loop must probe for the desktop session's wayland socket before launching")
+        assert "no desktop session yet" in loop, "waiting for the session must be announced, not silent"
+        assert "continue" in loop, "an unready session must skip the launch for this try, not attempt it"
+
     def test_the_driver_hands_the_watcher_a_baseline_captured_before_the_launch(self):
         """'Has the pointer moved?' only means something if 'moved from what' predates the run.
 
