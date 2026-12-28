@@ -213,19 +213,21 @@ def settled_state(which: str, want_percent: int | None, *, tolerance: int = 2,
 #: witness that never moved under a balance press (final7/`82da46`, 2026-12-28, channels stuck at
 #: `{front-left: 12, front-right: 10}`) has only ever been seen in that suspended state.  So the harness
 #: reproduces the **structure** of the manual method - two concurrent streams into the default sink -
-#: deterministically and offline: two looping streams of a QUIET chime file, not Firefox and YouTube
-#: (network and a browser would add variance the witness does not need).  If the server behaves
-#: differently with a live sink, that difference belongs to the precondition, and the items state it.
+#: deterministically and offline: two looping streams of a QUIET, SHORT-ANNOUNCED chime file, not
+#: Firefox and YouTube (network and a browser would add variance the witness does not need).  If the
+#: server behaves differently with a live sink, that difference belongs to the precondition, and the
+#: items state it.
 #:
-#: Loudness is a rule, not a preference (stated 2026-12-28 by the person living next to the box:
-#: the first form - two 120-second sines at -13 dBFS through a sink sitting at 40-51% - was "a
-#: really annoying buzz that gets really loud").  `assets/probe-chime.mp3` peaks at about
-#: -31 dBFS, is two soft plucks with silence between, and loops; the streams exist ONLY to put a
-#: stream on the Applications sub-page and keep the sink out of SUSPENDED - the slider items
-#: verify that the sliders move, which a quiet file proves exactly as well.  `start_streams`
-#: additionally drops a sink above `STREAM_VOLUME_CAP_PCT` for the duration of the streams and
-#: restores it afterwards: a probe never plays through a 100% sink, and the restore is the same
-#: hygiene rule every other write follows (leave the device where you found it).
+#: Loudness AND duration are rules, not preferences (stated 2026-12-28 by the person living next to
+#: the box: the first form - two 120-second sines at -13 dBFS through a sink sitting at 40-51% - was
+#: "a really annoying buzz that gets really loud"; then, of the quiet replacement: "that's even going
+#: to be the case with a less annoying sound, I don't want it making noise for too long").  The rule
+#: that follows: **the stream is the witness; the sound is a one-time courtesy.**
+#: `assets/probe-chime.mp3` announces itself with two soft plucks (~2 s at -31 dBFS) and then runs
+#: silent for its remaining ~3 minutes, so each stream start says "I am playing" and the rest of the
+#: item plays silently while the sink-inputs stay live.  The sink volume is capped for the streams'
+#: duration and restored afterwards: a probe never plays through a 100% sink, and the restore is the
+#: same hygiene rule every other write follows (leave the device where you found it).
 STREAM_VOLUME_CAP_PCT = 30
 
 
@@ -261,12 +263,13 @@ def probe_audio_path(name: str = "probe-chime.mp3") -> str:
     return quiet_wav_fallback(str(Path("/tmp") / f"gui-testing-{name}.wav"))
 
 
-def quiet_wav_fallback(path: str, *, rate: int = 22050) -> str:
-    """The same chime shape (soft plucks, silence, ~-31 dBFS peak) written as WAV.
+def quiet_wav_fallback(path: str, *, rate: int = 8000) -> str:
+    """The announced-then-silent shape written as WAV: one soft pluck, then ~3 minutes of silence.
 
     The old generator - one unbroken 120-second sine at 3000/32767 - is what earned the buzz
-    complaint; amplitude 900/32767 with attack/decay envelopes and silence is the fix, kept here
-    so a box without the asset still stays quiet.
+    complaint; the rule now is that the stream, not the sound, is the witness.  Amplitude
+    900/32767 (-31 dBFS) for one 1.2-second pluck and silence for the rest keeps the stream live
+    and the room quiet.
     """
     import math
     import struct
@@ -274,7 +277,7 @@ def quiet_wav_fallback(path: str, *, rate: int = 22050) -> str:
 
     chord = (220.0, 277.18, 329.63, 440.0)
 
-    def pluck(start_s: float, dur_s: float = 1.1) -> list[int]:
+    def pluck(start_s: float, dur_s: float = 1.2) -> list[int]:
         out: list[int] = []
         for n in range(int(start_s * rate), int((start_s + dur_s) * rate)):
             t = (n - start_s * rate) / rate
@@ -284,8 +287,7 @@ def quiet_wav_fallback(path: str, *, rate: int = 22050) -> str:
             out += [s, s]
         return out
 
-    samples = [0] * int(0.2 * rate) + pluck(0.2) + [0] * int(1.4 * rate) + pluck(1.8, 1.6) \
-        + [0] * int(0.6 * rate)
+    samples = [0] * int(0.2 * rate) + pluck(0.2) + [0] * int(178.0 * rate)
     with wave.open(path, "wb") as out:
         out.setnchannels(2)
         out.setsampwidth(2)

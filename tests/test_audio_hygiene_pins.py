@@ -27,10 +27,12 @@ class TestAudioProbeHygiene:
         assert "int(900 * env * v)" in text, "peak amplitude ~-31 dBFS, not the old 3000/32767"
         assert "3000 * math.sin" not in text, "the unbroken sine is what earned the buzz complaint"
 
-    def test_the_probe_sound_has_silence_in_it(self):
+    def test_the_probe_sound_is_announced_then_silent(self):
         text = self.text()
-        assert "[0] * int(1.4 * rate)" in text or "[0] * int(1.4 * RATE)" in text, (
-            "plucks with gaps read as a chime; an unbroken tone reads as a buzz")
+        # "the stream is the witness; the sound is a one-time courtesy": one pluck, then a
+        # silence tail measured in MINUTES, so the file outlives an item without making noise.
+        assert "[0] * int(178.0 * rate)" in text, "the fallback body is silence, not signal"
+        assert "pluck(0.2) + [0]" in text, "exactly one announced pluck in the fallback"
 
     def test_streams_cap_and_restore_sink_volume(self):
         text = self.text()
@@ -53,7 +55,8 @@ class TestAudioProbeHygiene:
         text = self.text()
         assert '"--loop" in' in text and "while :; do pw-play" in text
 
-    def test_the_chime_asset_exists_in_the_repo(self):
+    def test_the_chime_asset_announces_then_runs_silent(self):
         asset = Path(__file__).resolve().parents[1] / "assets" / "probe-chime.mp3"
-        assert asset.exists() and asset.stat().st_size > 10_000, (
-            "the repo copy seeds the hub's /resources copy")
+        assert asset.exists() and asset.stat().st_size > 500_000, (
+            "the asset includes its silence tail (the stream must outlive the item quietly) "
+            "and seeds the hub's /resources copy")
