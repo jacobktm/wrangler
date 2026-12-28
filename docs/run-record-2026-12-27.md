@@ -627,7 +627,7 @@ and it does not care whether the run is still working.  Pinned.
 Correction added the same night, after the `py-spy` lesson below: the "stray" pytest I killed at final7
 turned out to be **archiving** (`ReportWriter.archive`, a 639 MB bundle), and the kill truncated
 `20261228T105940Z-b50259.tar.xz` (`xz -t`: unexpected end of input).  The bundle directory - the actual
-evidence - survived intact; the archive was regenerated from it and verified.  A kill is not free even
+evidence - survived intact; the archive was regenerated from it (`xz -t` afterwards is the check).  A kill is not free even
 when the report is safe: *finishing counts as running* applies to the compression pass too.
 
 **(8) A session can decay component by component, and a red against a missing component is a lie twice

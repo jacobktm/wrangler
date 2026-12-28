@@ -396,6 +396,7 @@ reviewer can tell them apart from a checklist verdict - and each is witnessed at
 | need | items it holds up |
 |---|---|
 | a locator for each remaining drag target - **the verb itself is proven** (item 17, 2026-12-24: a model-picked tile aim, `dotool` drag, `cosmic-randr` witness) | 15, 19, 20, 31, and the Sound sliders |
+| balance against **each available output sink**, not just the default - the analog defect (2026-12-28) surfaced only because `pactl set-default-sink` was aimed by hand; the machinery exists (`pactl set-default-sink`, `sink_states()`, per-channel witness), what is missing is a parameterized run over sinks | the Sound balance item's full claim on multi-device boxes |
 | a row that sits below the fold - **fixed 2026-12-24**: `wheel` was missing from the harness entirely, so pages were only ever read in the part that fit the window | anything whose page is taller than the window, including the Panel page's opacity row |
 | a maximize verb (no `wmctrl` on COSMIC) | 12, 14, and the tiling-free half of 11 |
 | a paired Bluetooth device near the box | 2, 3, 4 |
