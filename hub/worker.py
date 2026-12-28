@@ -74,6 +74,37 @@ def witness_snapshot(host: str, user: str) -> dict[str, str]:
     return answers
 
 
+def ssh_push(target: str, remote_path: str, payload: str, *, env: dict[str, str] | None = None,
+             attempts: int = 3, read_only: bool = False) -> dict[str, Any]:
+    """One ssh transfer of a document, with bounded retries, because the failure mode here is transient.
+
+    Measured 2026-12-28: `kex_exchange_identification: read: Connection reset by peer` from the hub to a lab box
+    that every other command was reaching happily a second later - sshd shedding a new connection under load.
+    One such hiccup should not decide that a suite ran under settings the hub did not deliver, so the attempt is
+    retried with a wait, and the number of attempts is part of the record either way: the retry is not allowed to
+    turn a real, persistent failure into a success-shaped one.
+    """
+    from hub import config as hubconfig
+
+    last: dict[str, Any] = {"rc": 255, "stdout": "", "error": "no attempt made"}
+    for attempt in range(1, attempts + 1):
+        if read_only:
+            argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=25",
+                    "-o", "StrictHostKeyChecking=accept-new", target, f"cat {remote_path} 2>/dev/null || true"]
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=120, env=env)
+        else:
+            argv = hubconfig.push_argv(target, remote_path)
+            done = subprocess.run(argv, input=payload, capture_output=True, text=True, timeout=120, env=env)
+        error = ((done.stderr or "") + (done.stdout or "")).strip()
+        last = {"rc": done.returncode, "stdout": done.stdout or "", "error": error, "attempt": attempt,
+                "argv": argv}
+        if done.returncode == 0:
+            return last
+        if attempt < attempts:
+            time.sleep(3 * attempt)     # sshd shedding connections under load clears in seconds
+    return last
+
+
 def push_dut_config(target: str, document: dict[str, Any], *,
                     remote_path: str = "gui-testing/config.json",
                     env: dict[str, str] | None = None) -> dict[str, Any]:
@@ -100,37 +131,32 @@ def push_dut_config(target: str, document: dict[str, Any], *,
     if not document:
         return {"pushed": False, "ok": False, "sha256": None, "settings": summary,
                 "note": "no settings saved on the hub: the box's own config.json was left as it was"}
-    read = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=25",
-                           "-o", "StrictHostKeyChecking=accept-new", target,
-                           "cat gui-testing/config.json 2>/dev/null || true"],
-                          capture_output=True, text=True, timeout=120, env=env)
+    started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    read = ssh_push(target, "gui-testing/config.json", "", read_only=True)
     try:
-        box_document = json.loads(read.stdout) if read.stdout.strip() else {}
+        box_document = json.loads(read["stdout"]) if read["stdout"].strip() else {}
     except ValueError:
         # A box whose config.json will not parse is a box whose next run will fail in the vision client with a
         # message about JSON.  Replacing it is the fix, and the run record says that is what happened.
         box_document = {}
-        read.stdout = "existing config.json on the box did not parse; replaced"
-    merged = hubconfig.merge_config(document, box_document if isinstance(box_document, dict) else {})
-    kept = hubconfig.box_only_sections(document, box_document if isinstance(box_document, dict) else {})
-    argv = hubconfig.push_argv(target, remote_path)
-    started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    try:
-        done = subprocess.run(argv, input=json.dumps(merged, indent=2, sort_keys=True), capture_output=True,
-                              text=True, timeout=120, env=env)
-        rc, error = done.returncode, ((done.stderr or "") + (done.stdout or "")).strip()
-    except subprocess.TimeoutExpired:
-        rc, error = 124, "timed out after 120s"
-    record = {"pushed": rc == 0, "ok": rc == 0, "sha256": hubconfig.document_sha256(merged),
-              "hub_sha256": hubconfig.document_sha256(document), "settings": summary, "rc": rc,
-              "box_sections_kept": kept, "started": started,
+    if not isinstance(box_document, dict):
+        box_document = {}
+    merged = hubconfig.merge_config(document, box_document)
+    kept = hubconfig.box_only_sections(document, box_document)
+    done = ssh_push(target, remote_path, json.dumps(merged, indent=2, sort_keys=True))
+    record = {"pushed": done["rc"] == 0, "ok": done["rc"] == 0,
+              "sha256": hubconfig.document_sha256(merged), "hub_sha256": hubconfig.document_sha256(document),
+              "settings": summary, "rc": done["rc"], "attempts": done.get("attempt"),
+              "read_rc": read["rc"], "box_sections_kept": kept, "started": started,
               "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-    if rc == 0:
-        record["note"] = (f"pushed to {target}:{remote_path} (0600 on the box)"
+    if done["rc"] == 0:
+        record["note"] = (f"pushed to {target}:{remote_path} (0600 on the box"
+                          + (f", after {done['attempt']} attempt(s)" if done.get("attempt", 1) > 1 else "")
+                          + ")"
                           + (f"; kept the box's own sections: {kept}" if kept else ""))
     else:
-        record["note"] = (f"push failed rc={rc}: this run ran under the BOX's own config.json, not the hub's; "
-                          f"{error[:300]}")
+        record["note"] = (f"push failed rc={done['rc']} after {done.get('attempt')} attempt(s): this run ran "
+                          f"under the BOX's own config.json, not the hub's; {done['error'][:300]}")
     return record
 
 

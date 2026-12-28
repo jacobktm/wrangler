@@ -172,6 +172,23 @@ class TestThePushIsNotJustItsEarlyReturns:
         assert "BOX's own config.json" in record["note"]
         assert record["sha256"], "the document it tried to deliver is identified in the record"
 
+    def test_a_transient_ssh_failure_is_retried_and_says_so(self):
+        """Three bounded attempts, counted in the record.
+
+        The hub hit `kex_exchange_identification: Connection reset by peer` to a box every other command reached
+        a second later (2026-12-28) - sshd shedding a connection under load.  A single hiccup must not decide
+        that a suite ran under settings nobody delivered, and the retry must not hide a failure that persists.
+        """
+        from hub.worker import ssh_push
+        result = ssh_push("nobody@127.0.0.1", "gui-testing/config.json", "{}")
+        assert result["rc"] != 0 and result["attempt"] == 3, "the retry is bounded, and the count is the record"
+
+    def test_the_failure_note_names_the_attempts(self):
+        from hub.worker import push_dut_config
+        record = push_dut_config("nobody@127.0.0.1", {"llm": {"provider": "ollama", "ollama": {
+            "REMOTE_OLLAMA_IP": "10.17.89.90", "REMOTE_OLLAMA_PORT": "11434"}}})
+        assert "after 3 attempt(s)" in record["note"], record["note"]
+
     def test_a_run_page_shows_the_box_sections_the_hub_left_alone(self, tmp_path):
         store = Store(tmp_path)
         store.save_run("h", "r2", {"host": "h", "suite": "s", "run_status": "passed", "versions": {},
