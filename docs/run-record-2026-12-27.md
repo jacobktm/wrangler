@@ -616,3 +616,11 @@ the collection exceeds, so a healthy still-running suite got an honest-but-needl
 is now two hours, pinned.  The watcher rejoined the live run and returned the verdicts - "watch at any
 point" working as designed.
 
+**(7) A finished run counts zero.**  final7's first launch ran the collection to completion while the launch
+loop sat between attempts; the next attempt saw `0 pytest processes`, read that as "nothing landed", and
+launched a second pytest.sh - which resumed the *finished* bundle and ran 69 more minutes.  Three defenses
+worked in sequence: the box's busy gate refused my next command ("the box reports 1 pytest process(es)"),
+the stray was killed with `b50259`'s report untouched, and the loop now adopts on either signal - a live
+process **or a pointer that moved from the pre-launch baseline**, because the pointer is the run's identity
+and it does not care whether the run is still working.  Pinned.
+
