@@ -21,6 +21,10 @@ from hub.store import Store, parse_apt_policy, version_evidence_text
 
 RUN_ID_RE = re.compile(r"artifacts/(\d{8}T\d{6}Z-[0-9a-f]{6,12})")
 
+#: A run id on its own: `<8 digits>T<6 digits>Z-<hex>`, which is what `harness/artifacts` names a bundle.
+#: Used to check the box's pointer before its contents are allowed to name a directory in the store.
+RUN_ID_SHAPE = re.compile(r"(\d{8}T\d{6}Z-[0-9a-f]{6,12})")
+
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=25", "-o", "StrictHostKeyChecking=accept-new"]
 
 
@@ -105,6 +109,25 @@ def ssh_push(target: str, remote_path: str, payload: str, *, env: dict[str, str]
     return last
 
 
+def remote_value(command: str, target: str, *, timeout: int = 60,
+                 env: dict[str, str] | None = None) -> dict[str, Any]:
+    """Read **one value** from a box, keeping stdout and stderr apart.
+
+    `run_command` deliberately merges the two, because there its output is evidence to be kept verbatim.  For a
+    value that is going to be *parsed*, merging is wrong: measured 2026-12-28, a failed ssh printed
+    `Permission denied (publickey,password).` and that string was taken for the pointer's contents - a recovery
+    that then "collected" a bundle named `Permission denied (publickey,password).` and called the job recovered.
+    A value read must fail on a failed read, which needs the two streams separated.
+    """
+    argv = ["ssh", *SSH_OPTIONS, target, command]
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        return {"value": "", "rc": 124, "error": f"timed out after {timeout}s"}
+    return {"value": (done.stdout or "").strip(), "rc": done.returncode,
+            "error": ((done.stderr or "").strip() or (done.stdout or "").strip())}
+
+
 def push_dut_config(target: str, document: dict[str, Any], *,
                     remote_path: str = "gui-testing/config.json",
                     env: dict[str, str] | None = None) -> dict[str, Any]:
@@ -173,6 +196,14 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
         env["GUI_TESTING_SSH_PASSWORD"] = str(job["password"])
     target = f"{user}@{host}"
 
+    # Recorded before the launch, because it is the only way an interrupted hub can tell the run this job
+    # started from whatever ran there before.  `~/.local/share/gui-testing/last-run` is the box's own record of
+    # the last bundle it launched - the same pointer lab-run.sh's watcher trusts - and the run name is the log
+    # file this launch will write.
+    pointer_before = remote_value("cat ~/.local/share/gui-testing/last-run 2>/dev/null", target,
+                                  env=env)["value"]
+    store.update_job(job["id"], run_name=run_name, pointer_before=pointer_before or None)
+
     meta: dict[str, Any] = {
         "run_id": None, "host": host, "suite": suite, "selection": tests or None,
         "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "finished": None,
@@ -218,6 +249,61 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
 
     store.save_run(host, run_id or f"job-{job['id']}", meta)
     return meta
+
+
+def recover_run(store: Store, job: dict[str, Any]) -> dict[str, Any]:
+    """Collect the run a dead worker left on the box, and attach it to the job.
+
+    The hub can be restarted (I restarted mine, deploying a fix, 2026-12-28) while a job is mid-flight.  The
+    startup reconcile then marks that job `abandoned` - correctly, because the hub stopped knowing about it - but
+    the **suite it launched is still running on the box**, detached, and will write its bundle there.  Losing the
+    evidence because the collector restarted is a hub failure, not a lab one, so the hub is given a way back:
+    the box's own pointer names the bundle, and the job's `pointer_before` proves whether that bundle is the one
+    this job launched or one that was there already.
+
+    It refuses rather than guesses.  An empty pointer, or a pointer still naming the pre-launch run, means this
+    job produced nothing to collect - and that is written down instead of a bundle from another run being filed
+    under this job's name.
+    """
+    target = f"{job.get('user') or 'system76'}@{job['host']}"
+    read = remote_value("cat ~/.local/share/gui-testing/last-run 2>/dev/null", target)
+    if read["rc"] != 0:
+        return {"ok": False, "note": f"cannot read the box's pointer (rc={read['rc']}): {read['error'][:200]}"}
+    pointer = read["value"]
+    if not pointer:
+        return {"ok": False, "note": "the box's pointer is empty: no bundle has been launched since it was read"}
+    named = RUN_ID_SHAPE.search(pointer)
+    if not named:
+        # The pointer is a file on the box.  Whatever is in it has to look like a run id before it is used to
+        # name a directory in the store - otherwise a stray word, or a value written by a different harness
+        # version, becomes a "run" that no bundle supports.
+        return {"ok": False, "note": f"the pointer does not name a run: {pointer[:80]!r}"}
+    if pointer == job.get("pointer_before"):
+        return {"ok": False, "note": f"the pointer still names the run that was there before this job "
+                                     f"({pointer}); this job launched no bundle, so there is nothing to recover"}
+    run_id = named.group(1)
+    dest = store.run_dir(job["host"], run_id) / "bundle"
+    dest.mkdir(parents=True, exist_ok=True)
+    pull = run_command(["rsync", "-a", "-c", "--info=stats1",
+                        f"{target}:gui-testing/artifacts/{run_id}/", str(dest) + "/"], timeout=1800)
+    log_name = job.get("run_name") or run_id
+    log_pull = run_command(["rsync", "-a", "-c", f"{target}:logs/{log_name}.log", str(dest) + "/run.log"],
+                           timeout=300)
+    manifest = store.read_manifest(job["host"], run_id)
+    raw, parsed = version_evidence(job["host"], job.get("user") or "system76")
+    meta = {"run_id": run_id, "host": job["host"], "suite": job.get("suite"), "started": None,
+            "finished": None, "submitted_by_job": job["id"], "recovered": True,
+            "steps": [{"step": "recover", "rc": pull["rc"], "tail": pull["output"][-500:]},
+                      {"step": "log", "rc": log_pull["rc"], "tail": log_pull["output"][-200:]}],
+            "versions": parsed, "versions_raw": raw, "versions_command": version_evidence_text(),
+            "run_status": (manifest or {}).get("status", "unknown"),
+            "summary": (manifest or {}).get("summary") or {}}
+    store.save_run(job["host"], run_id, meta)
+    store.update_job(job["id"], state="recovered", run_id=run_id,
+                     note=f"collected after the worker died: bundle {run_id} from the box's pointer")
+    return {"ok": True, "run_id": run_id,
+            "note": f"collected {run_id} ({meta['run_status']}) from {target}; the pointer is the box's own "
+                    f"record of the last bundle it launched"}
 
 
 def start_manual_evidence(store: Store, repo: Path, entry: dict[str, Any]) -> dict[str, Any]:

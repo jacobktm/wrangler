@@ -212,10 +212,19 @@ def jobs(store: Store) -> str:
             "<table><tr><th>job</th><th>state</th><th>host</th><th>suite</th><th>selection</th>"
             "<th>created</th><th>run</th><th>note</th></tr>"]
     for job in store.jobs():
+        # A job that was claimed but never finished may still have a real run sitting on the box: the hub's
+        # worker can die or be restarted mid-suite, and the suite it launched was detached and keeps going.
+        # The button asks the box, rather than assuming.
+        action = ""
+        if job.get("run_name") and job.get("state") in ("abandoned", "failed", "recover failed", "recovered"):
+            verb = "collect the run this job launched" if job["state"] != "recovered" else "collect again"
+            action = (f"<form method=post action=\"/jobs/{esc(job.get('id'))}/recover\">"
+                      f"<button type=submit>{verb}</button></form>")
         body.append(f"<tr><td>{esc(job.get('id'))}</td><td>{esc(job.get('state'))}</td>"
                     f"<td>{esc(job.get('host'))}</td><td>{esc(job.get('suite'))}</td>"
                     f"<td><code>{esc(job.get('tests'))}</code></td><td>{esc(job.get('created'))}</td>"
-                    f"<td>{esc(job.get('run_id'))}</td><td>{esc(job.get('error') or job.get('note'))}</td></tr>")
+                    f"<td>{esc(job.get('run_id'))}{action}</td>"
+                    f"<td>{esc(job.get('error') or job.get('note'))}</td></tr>")
     body.append("</table>")
     return page("jobs", "".join(body))
 

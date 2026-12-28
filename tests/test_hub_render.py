@@ -128,3 +128,20 @@ class TestTheRestOfTheHub:
         html = run(store, "h", "r1")
         assert "<script>steal()</script>" not in html, ("an item id is data; a hub that renders it as markup "
                                                         "lets a box-side file inject into the reviewer's page")
+
+
+class TestAnInterruptedJobHasAWayBack:
+    def test_a_job_that_reached_the_launch_offers_to_collect(self, store):
+        # The hub worker can be restarted mid-suite (mine was, 2026-12-28).  The job is then `abandoned`, and the
+        # suite it launched is still running on the box, detached.  The page must offer the way back rather than
+        # leaving the evidence stranded behind a word.
+        store.create_job({"id": "job-a", "state": "abandoned", "host": "10.17.90.120", "created": "1",
+                          "run_name": "hub-1-10-17-90-120"})
+        html = jobs(store)
+        assert "/jobs/job-a/recover" in html and "collect the run this job launched" in html
+
+    def test_a_job_that_never_launched_offers_nothing(self, store):
+        store.create_job({"id": "job-b", "state": "failed", "host": "10.17.90.120", "created": "1"})
+        html = jobs(store)
+        assert "/recover" not in html, ("no launch, nothing of this job's on the box - offering to collect would "
+                                        "invite filing somebody else's run under this job")

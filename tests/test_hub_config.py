@@ -223,6 +223,18 @@ class TestTheBoxKeepsWhatTheHubDoesNotOwn:
         assert merged["llm"]["provider"] == "strata"
 
 
+    def test_recovery_refuses_rather_than_filing_someone_elses_run(self, tmp_path):
+        """An unreachable or empty pointer yields a refusal, not a bundle from elsewhere."""
+        from hub.worker import recover_run
+        store = Store(tmp_path)
+        job = {"id": "job-x", "host": "127.0.0.1", "user": "nobody", "run_name": "hub-1-x",
+               "pointer_before": None, "state": "abandoned"}
+        outcome = recover_run(store, job)
+        assert outcome["ok"] is False and "pointer" in outcome["note"]
+        assert not (store.root / "runs").exists() or not list((store.root / "runs").rglob("manifest.json")), \
+            "a refusal must not leave a half-collected run in the store"
+
+
 class TestTheFileItself:
     def test_save_is_private_and_round_trips(self, tmp_path):
         path = tmp_path / "config.json"

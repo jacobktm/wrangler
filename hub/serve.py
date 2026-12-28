@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from hub import config as hubconfig
 from hub import render
 from hub.store import Store, host_allowed
-from hub.worker import process_job, push_dut_config, start_manual_evidence
+from hub.worker import process_job, push_dut_config, recover_run, start_manual_evidence
 
 
 class Hub:
@@ -140,10 +140,42 @@ class Handler(BaseHTTPRequestHandler):
             self._manual_register(fields)
         elif len(parts) == 3 and parts[0] == "manual" and parts[2] in ("record", "close"):
             self._manual_update(parts[1], parts[2], fields)
+        elif len(parts) == 3 and parts[0] == "jobs" and parts[2] == "recover":
+            self._job_recover(parts[1])
         elif parts == ["config"]:
             self._config(fields)
         else:
             self._send(404, b"no such action")
+
+    def _job_recover(self, job_id: str) -> None:
+        """Ask the box what this job launched, and bring it back.
+
+        Run in a thread: collecting a bundle is an rsync over a LAN, and a page that blocks for minutes looks
+        like a dead hub.  The job says `recovering` while it happens, so the state is visible rather than
+        implied.
+        """
+        job = self.hub.store.job(job_id)
+        if job.get("_unreadable"):
+            self._send(404, b"no such job")
+            return
+        if not job.get("run_name"):
+            self._send(409, render.page(
+                "nothing to recover", "<div class='banner'>This job never reached the launch step, so the box has "
+                                      "nothing of this job's to collect.  Anything there belongs to another "
+                                      "run.</div>").encode())
+            return
+        self.hub.store.update_job(job_id, state="recovering")
+        threading.Thread(target=self._recover_and_record, args=(job_id,), daemon=True).start()
+        self._redirect("/jobs")
+
+    def _recover_and_record(self, job_id: str) -> None:
+        job = self.hub.store.job(job_id)
+        try:
+            outcome = recover_run(self.hub.store, job)
+            if not outcome.get("ok"):
+                self.hub.store.update_job(job_id, state="recover failed", note=outcome.get("note"))
+        except Exception as error:  # a failed recovery says so on the page; it never vanishes into a thread
+            self.hub.store.update_job(job_id, state="recover failed", note=f"{type(error).__name__}: {error}")
 
     def _config(self, fields: dict[str, str]) -> None:
         """Save the settings page.  All-or-nothing, and never over a file it could not read.
