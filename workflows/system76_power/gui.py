@@ -357,13 +357,15 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
         setter is worse than a refused one, because every downstream "GUI changed the profile" claim became false
         while reading green.
 
-        Now both the panel and the row are measured: the verified-open search finds a panel that **says** power,
-        `read_marked_row` enumerates the labeled rows by ink, and the click aims at the target row's measured
-        band - with the pointer's y-offset **calibrated by the daemon itself** (a click on a labeled row tells
-        which row the pointer really hit, measured in `probes/set_row_click.py`: COSMIC lands the pointer about
-        one row below the aimed fraction).  The verdict is the daemon's: success only when the CLI reads the
-        target.  If no row reads as the target, this fails with `tooling: True` - a locator gap never claims a
-        product success, and never poses as a product refusal either.
+        Now the setter **searches with the daemon's help**: the verified-open search finds a panel that **says**
+        power, `read_marked_row` seeds aim points from the labeled rows (with offsets - the pointer-to-frame
+        mapping on COSMIC is neither the identity nor a constant: aimed y 204 landed at row 253, aimed 131
+        landed at 206, measured on 26.04), each aim is clicked against a freshly verified-open menu, and after
+        every click the daemon says whether it hit.  Success is the daemon reporting the target; exhaustion is
+        `tooling: True` - a locator gap never claims a product success, and never poses as a product refusal.
+        (The earlier designs this replaced: a stored fraction [bundle e81a9b: silent misses, false successes];
+        a measured-band click [bundles bb13a5/9dcd08/201312: five of six missed]; a calibrated offset
+        [bundle 66a598: a bad-OCR session read the header's `nerformance` as the performance row].)
         """
         import sys
         import tempfile
@@ -393,105 +395,86 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
             def current_profile():
                 return handler.get_perf_profile()
 
-            def click_row(fr, frame):
-                fh, fw = frame.shape[:2]
-                bx, by, bw, _bh = menu_box
-                y0, y1 = fr["band"]
-                click = (min(max((bx + bw * 0.5) / fw, 0.0), 0.999),
-                         min(max((by + (y0 + y1) / 2) / fh, 0.0), 0.999))
-                print(f"[set_power_profile_gui] {profile}: menu_box={menu_box} band={fr['band']} "
-                      f"click=({click[0]:.4f},{click[1]:.4f})", file=sys.stderr, flush=True)
-                self.driver.click_at(click)
-                return click
-
-            def measure(opened, menu_box):
+            def measure(opened, box):
                 measured = read_marked_row(
-                    opened, menu_box,
+                    opened, box,
                     label_reader=lambda f, rb: self._read_entry_label(f, rb, flavor),
                     known_labels=known,
                 )
-                outcome["menu_box"] = list(menu_box)
+                outcome["menu_box"] = list(box)
                 outcome["entries"] = [{"band": e["band"], "label": e["label"], "has_mark": e["has_mark"]}
                                       for e in measured["entries"]]
                 return next((e for e in measured["entries"]
                              if flavor.normalize_profile(str(e.get("label") or "").lower()) == target), None)
 
-            # Clicking on a frame is honest only while that frame is the screen, and only while the pointer
-            # mapping matches the frame.  Both were measured false, and both were caught by daemon feedback:
-            # (1) `probes/set_row_click.py` (26.04) clicked the measured battery-row band and the daemon
-            # answered `balanced`, clicked the measured balanced-row band and got `performance` - the three
-            # answers fit one constant: the pointer lands ~one row below the aimed fraction (dotool `mouseto`
-            # passes normalized 0-1 to the compositor, and COSMIC's y-mapping is not the raw frame height).
-            # (2) In full runs the menu can close between capture and click (the flow's own dismissal clicks
-            # land on panels they opened - `probes/tray_locator.py` measured the notification panel sitting at
-            # the dismissal point in those sessions), and the click then hits the desktop.
-            # The daemon is the anchor: a click that lands on a labeled row tells us exactly which row the
-            # pointer hit, so calibrate the y-offset by clicking the TOP labeled row and comparing the daemon's
-            # answer to that row's label, then click the target with the offset, then verify by the daemon -
-            # re-opening and re-measuring when the frame has gone stale.
+            def aim_click(box, frame, aim_y_px):
+                fh, fw = frame.shape[:2]
+                bx, by, bw, _bh = box
+                click = (min(max((bx + bw * 0.5) / fw, 0.0), 0.999),
+                         min(max(aim_y_px / fh, 0.0), 0.999))
+                self.driver.click_at(click)
+                return click
+
+            # The pointer-to-frame mapping is not a line I can model.  Measured on 26.04, same session type:
+            # aiming at frame y 204 landed the pointer on the row at 253 (+49), aiming at 131 landed it on the
+            # row at 206 (+75) - not constant, not proportional.  Label classification alone can also be
+            # defeated by a bad OCR session: bundle `66a598` read the header's `nerformance` as a real
+            # performance row and the calibrated aim kept missing.  What has answered reliably all day is the
+            # daemon: every click on a profile row tells me, unambiguously, which row the pointer hit.  So the
+            # setter SEARCHES: it opens the menu verified, seeds aim points from the labeled rows (plus
+            # offsets around them), clicks one aim per fresh open, and asks the daemon after each click.
+            # Success is the daemon reporting the target; exhaustion is `tooling: True` - never product
+            # success, never product refusal.
             target = flavor.normalize_profile(str(profile).lower())
             known = sorted(flavor.get_profile_expected())
-            row = None
-            for fresh_try in range(3):
-                if fresh_try:
+            outcome["search"] = []
+            found = False
+            open_error = None
+            seeds: list[float] = []
+
+            opened, shot, menu_box = self._open_verified_menu(flavor, scratch, outcome)
+            if menu_box is None:
+                open_error = outcome["note"] or "the applet menu could not be verified open"
+            else:
+                row = measure(opened, menu_box)
+                by = menu_box[1]
+                bh = menu_box[3]
+                seeds: list[float] = []
+                for e in outcome["entries"]:
+                    c = by + (e["band"][0] + e["band"][1]) / 2
+                    for delta in (0, -35, 35, 70, -70):
+                        y = c + delta
+                        if by + 8 <= y <= by + bh - 8 and all(abs(y - s) > 6 for s in seeds):
+                            seeds.append(y)
+                if not seeds:  # nothing labeled: a plain ladder down the menu
+                    seeds = [by + bh * f for f in (0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75)]
+
+            for _ in range(12):
+                if found or open_error:
+                    break
+                if not seeds:
+                    break
+                if menu_box is None:
                     opened, shot, menu_box = self._open_verified_menu(flavor, scratch, outcome)
                     if menu_box is None:
+                        open_error = outcome["note"] or "the applet menu could not be verified open"
                         break
-                row = measure(opened, menu_box)
-                if row is None:
-                    break
-
-                labeled = [e for e in outcome["entries"]
-                           if flavor.normalize_profile(str(e.get("label") or "").lower())]
                 before = current_profile()
-                offset_px = 0.0
-                if len(labeled) >= 2:
-                    # Anchor on any labeled row that is not the target: if the target is the top row, calibrate
-                    # on the bottom one - every anchor gives the same constant the click needs.
-                    extremes = [min(labeled, key=lambda e: e["band"][0]),
-                                max(labeled, key=lambda e: e["band"][1])]
-                    top = next((e for e in extremes if e["band"] != row["band"]), None)
-                    landed = None
-                    if top is not None:
-                        click_row(top, opened)
-                        time.sleep(1.2)
-                        landed = flavor.normalize_profile(str(current_profile() or ""))
-                    if landed and landed != target and flavor.normalize_profile(str(top["label"]).lower()) != landed:
-                        hit = next((e for e in labeled
-                                    if flavor.normalize_profile(str(e["label"]).lower()) == landed), None)
-                        if hit is not None:
-                            fh0 = opened.shape[0]
-                            offset_px = (hit["band"][0] + hit["band"][1] - top["band"][0] - top["band"][1]) / 2
-                            outcome["calibration"] = {
-                                "aimed_band": list(top["band"]), "daemon_said": landed,
-                                "offset_px": round(offset_px, 1), "offset_frac_of_frame": round(offset_px / fh0, 4)}
-                            print(f"[set_power_profile_gui] {profile}: calibrated y-offset {offset_px:+.0f}px "
-                                  f"(aimed band {top['band']}, daemon said {landed!r})",
-                                  file=sys.stderr, flush=True)
-                            self.dismiss_menus()
-                            opened, shot, menu_box = self._open_verified_menu(flavor, scratch, outcome)
-                            if menu_box is None:
-                                break
-                            row = measure(opened, menu_box)
-                            if row is None:
-                                break
-                        outcome["click"] = None
-
-                fh, fw = opened.shape[:2]
-                bx, by, bw, _bh = menu_box
-                y0, y1 = row["band"]
-                aim_y = min(max(by + (y0 + y1) / 2 + offset_px, 0.0), fh - 1)
-                click = (min(max((bx + bw * 0.5) / fw, 0.0), 0.999), min(max(aim_y / fh, 0.0), 0.999))
-                outcome["click"] = [round(click[0], 4), round(click[1], 4)]
-                outcome["row_band"] = list(row["band"])
-                outcome["aim_y_px"] = round(aim_y, 1)
-                self.driver.click_at(click)
-                time.sleep(1.5)
-                if current_profile() == target:
+                aim = seeds.pop(0)
+                click = aim_click(menu_box, opened, aim)
+                time.sleep(1.2)
+                landed = flavor.normalize_profile(str(current_profile() or ""))
+                outcome["search"].append({"aim_y_px": round(aim, 1), "click": [round(click[0], 4), round(click[1], 4)],
+                                          "before": before, "after": landed})
+                print(f"[set_power_profile_gui] {profile}: aim_y={aim:.0f} landed={landed!r}",
+                      file=sys.stderr, flush=True)
+                if landed == target:
+                    found = True
+                    outcome["click"] = [round(click[0], 4), round(click[1], 4)]
+                    outcome["aim_y_px"] = round(aim, 1)
                     break
-                print(f"[set_power_profile_gui] {profile}: click did not register "
-                      f"(cli={current_profile()!r}), re-opening", file=sys.stderr, flush=True)
                 self.dismiss_menus()
+                menu_box = None
 
             def archive():
                 if self.artifacts is None or shot is None:
@@ -504,29 +487,20 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
                 except Exception:
                     pass  # evidence must not change the verdict
 
-            # The last word is the daemon's: success only when the CLI itself reports the target.  A click at
-            # correct geometry against a menu that closed between capture and click changes nothing - the
-            # register-loop above already tried to re-open and re-click; what is left is honestly a tooling
-            # failure, never a claim of product success and never a product refusal either.
-            from handlers.system76_power import System76Power
-
-            actual = System76Power(artifacts=None).get_perf_profile()
-            if actual == target:
+            # The last word is the daemon's: the search above stopped the moment it reported the target.
+            if found:
                 archive()
                 return WorkflowResult(success=True, item_id=item_id,
                                       summary=f"profile {profile}", data=outcome)
             outcome["tooling"] = True
-            if row is None:
-                seen = [e["label"] for e in outcome.get("entries", [])]
-                outcome["note"] = (
-                    f"no menu row read as {profile!r} this session (rows read: {seen}); the locator could not "
-                    f"find the row - this is not a product refusal")
+            if open_error:
+                outcome["note"] = open_error
             else:
                 outcome["note"] = (
-                    f"the measured click on the {profile!r} row did not register (cli={actual!r} after "
-                    f"re-open/re-click attempts); the menu was not on screen when clicked - a tooling failure, "
-                    f"not a product refusal")
-            archive()  # the failed attempt is the read that most needs its frame kept
+                    f"the applet click search tried {len(outcome['search'])} aims and the daemon never "
+                    f"reported {profile!r} (ended at {current_profile()!r}); the locator could not reach the "
+                    f"row - this is not a product refusal")
+            archive()  # the failed search is the read that most needs its frame kept
             return WorkflowResult(success=False, item_id=item_id, summary=outcome["note"], data=outcome)
         except Exception as exc:
             outcome["tooling"] = True

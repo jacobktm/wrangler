@@ -291,12 +291,12 @@ class TestAModelWordAloneCannotCarryAVerdict:
             "a stored fraction may not click the menu: the tray drifts between sessions")
         assert 'outcome["tooling"] = True' in body, (
             "a locator gap must be marked tooling - never product success, never product refusal")
-        assert "opened.shape" in code and "get_display_resolution" not in code, (
+        assert "frame.shape" in code and "get_display_resolution" not in code, (
             "frame pixels divide by frame dimensions: get_display_resolution differs from the frame on"
             " scaled outputs and pushed the click past 1.0 to a clamped screen edge (bundle bb13a5)")
-        assert "calibration" in body and "aim_y" in body and "current_profile() == target" in body, (
-            "the y-offset is measured by daemon answer against a labeled row - never assumed - and the"
-            " verdict is the daemon's own")
+        assert "outcome[\"search\"]" in body and "aim_y_px" in body and "landed == target" in body, (
+            "the setter searches aims with the daemon as the oracle - the pointer mapping is neither the"
+            " identity nor a constant, and no geometric model of it survived contact with the boxes")
         assert "row_band" in body and "archive(" in body, "the measured click's geometry must be archived"
 
         transition = source.split("def transition_perf_profile")[1].split("def _record_verdict")[0]
