@@ -389,9 +389,21 @@ class CosmicSettingsWorkflow(Workflow):
         self.baseline = baseline
         self.frame = (shot.width, shot.height)
 
+        # A dialog that is not our window blocks the whole plan: it covers the sidebar and eats the clicks.
+        # Look for one (in words, not guesses) and clear it before anything is measured against the baseline.
+        dialogs = self.dismiss_blocking_dialogs(item_id=item_id)
+        if dialogs["dismissed"]:
+            baseline, shot = self._shoot(item_id, "setup", "00d-after-dialog")
+            if baseline is not None:
+                self.baseline = baseline
+                self.frame = (shot.width, shot.height)
+
         if settings_running():
             self.close_window()
             baseline, shot = self._shoot(item_id, "setup", "01-clean")
+            if baseline is None:
+                self.dismiss_blocking_dialogs(item_id=item_id)
+                baseline, shot = self._shoot(item_id, "setup", "01d-clean")
             if baseline is None:
                 return WorkflowResult(False, item_id, "no baseline after closing a leftover window")
             self.baseline = baseline
@@ -543,6 +555,51 @@ class CosmicSettingsWorkflow(Workflow):
                               f"settings closed={gone}, {residual} px still different from baseline",
                               {"back_to_baseline": residual < 20000, "changed_pixels": residual,
                                "process_alive": not gone})
+
+    #: An autologin session can raise an "Unlock Login Keyring" dialog: the greeter logs
+    #: `gkr-pam: couldn't unlock the login keyring` because autologin supplies no password to unlock it.
+    #: Measured in run `552ff8` (24.04, 2026-12-28): the dialog sat at x 80..540, y 60..500 - over the
+    #: settings sidebar.  The sidebar then OCRs to punctuation only (`= - = = = —`), navigation clicks land
+    #: on the dialog (38 px changed, active page unmoved), and the leftover-window pass cannot close it:
+    #: close_window is gated on settings_running() and this window is not settings.  One item failed and
+    #: fourteen skipped with messages that each blamed the wrong thing.  It is an environment artifact of
+    #: autologin, not a product fault, and the harness drives a desktop that shows it - so the harness
+    #: clears it, by reading (the words are the witness) and pressing the dialog's own cancel key.
+    DIALOG_MARKERS = ("keyring", "unlock", "authentication", "passphrase", "password required")
+
+    def dismiss_blocking_dialogs(self, *, item_id: str) -> dict[str, Any]:
+        """Close a desktop-blocking auth dialog, if the frame says one is up.
+
+        Two distinct marker words must appear before a key is pressed: on a clean baseline only the panel
+        and wallpaper carry text, and no legitimate baseline text pairs these words - while the observed
+        dialog reads `Unlock Login Keyring ... Authentication required`.  Escape is the dialog's own
+        Cancel: it leaves the keyring locked (no test here stores secrets) and never submits a password.
+        If OCR is unavailable this says so and presses nothing - no blind keys.
+        """
+        report: dict[str, Any] = {"dismissed": [], "keys": []}
+        for attempt in range(3):
+            frame_img, _shot = self._shoot(item_id, "setup", f"0-dialog-{attempt}")
+            if frame_img is None:
+                report["note"] = "no frame to look for a blocking dialog in"
+                return report
+            try:
+                words = read_words(frame_img)
+            except OcrUnavailable:
+                report["note"] = "ocr unavailable: looked for no dialog and pressed no keys"
+                return report
+            hits = sorted({w.word.lower() for w in words
+                           if any(m in w.word.lower() for m in self.DIALOG_MARKERS)})
+            if len(hits) < 2:
+                return report
+            keys = ["key esc"] if attempt < 2 else ["keydown leftalt", "key f4", "keyup leftalt"]
+            send_keys(keys)
+            time.sleep(SETTLE["close"])
+            report["keys"].append(" ".join(keys))
+            report["dismissed"].append({"attempt": attempt, "saw": hits[:8]})
+            print(f"  [cosmic] blocking dialog on the desktop (words read: {hits[:6]}); "
+                  f"sent its cancel key ({' '.join(keys)})", flush=True)
+        report["note"] = "the dialog survived three cancels; the desktop may stay blocked"
+        return report
 
     def scroll(self, notches: int, *, at: Sequence[int] | None = None,
                item_id: str | None = None) -> dict[str, Any]:
