@@ -672,3 +672,24 @@ stack, not a guess: `ReportWriter.archive` was xz-compressing a 227 MB bundle un
 working. The same tool would have saved the final7 archaeology minutes - a stack is a witness, a
 top-snapshot is a rumor.
 
+**(11) The balance defect, scoped by witnesses all the way down: the row draws and sends on HDMI, and
+draws without sending on the analog output.**  Three reds (`b50259`/`82da46`/`33f78f`) pinned the analog
+sink; setting the server's default to HDMI, the *same item* passed (`fe8e35`): channels 40/40 → 40/34 →
+34/40 → 40/40, settled in one attempt, disc and server agreeing.  The afternoon pass (`12ec49`) is
+explained by the same fact in retrospect - its witness read `{40, 40}`, which is that box's **HDMI**
+volume.  And the thermometer closed the last escape: with the card healthy on a fresh boot,
+`pactl set-sink-volume … 60% 20%` on the **analog** sink answers `front-left: 60%, front-right: 20%` -
+the device and server can carry a per-channel difference and the witness sees it.  Device healthy,
+server healthy, witness healthy; the row still moves nothing on that device in three independent
+sessions, live-sink and suspended-sink alike.  That is a product defect: **on this box's analog output,
+the Balance row changes the disc it draws and sends the sound server nothing.**  It is the second
+named product red, alongside 26.04's `*_to_integrated → compute` family.
+
+The dock family closed the other way - as lab repair, not product: re-registering the panel
+(`entries` back to `["Dock", "Panel"]`) repainted the dock, and `5210a1` passed all three dock items,
+the two auto-hide ones on a dock the presence gate had *seen*, with real strip movement measured.  The
+preservation item (a volume drag must not reset the balance) also passed for the first time - it cannot
+be tested at all until the balance can be established off-centre, which is exactly what the HDMI sink
+makes possible.  `cosmic-2404-close` runs the whole 33-item collection at the final digest to bind it
+to one bundle.
+
