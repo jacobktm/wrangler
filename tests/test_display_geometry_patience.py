@@ -7,7 +7,9 @@ found wayland-1 in /run/user/1000)".  The note is `ensure_wayland_display`'s own
 found and the session environment was set; what failed was the geometry resolver's **5-second**
 `cosmic-randr` timeout against a compositor moments past boot, inside a bare `except Exception`.
 A boot-cold first answer is expected lab state; "no display server" must stay a claim about a real
-absence, not about impatience.
+absence, not about impatience.  (Needle discipline, learned twice on 2026-12-28: anchor text-checks
+on code markers, never on bare words - comments *name* the very tools they describe, and two pins
+went red today matching prose instead of code.)
 
     /home/system76/testing/.venv/bin/python3 -m pytest tests/test_display_geometry_patience.py -q
 """
@@ -34,8 +36,11 @@ class TestTheGeometryResolverIsPatientAtBoot:
         text = COORDS.read_text()
         body = text.split("def get_display_resolution")[1]
         first = body.index("ensure_wayland_display()")
-        for later in ("cosmic-randr", "xrandr", "get_monitors"):
-            assert first < body.index(later), (
+        # Anchored on the resolver section markers, not bare tool names: a comment inside the
+        # function *names* cosmic-randr and xrandr before the ensure call, and a needle that
+        # matched prose went red on code that was right (measured, same day, on this very pin).
+        for marker in ("# Try cosmic-randr.", "# Try xrandr.", "# Try GTK/GDK monitors."):
+            assert first < body.index(marker), (
                 "GDK, cosmic-randr and xrandr all read the session from the environment; an ssh "
                 "launch has none, so locating it has to come first")
 
