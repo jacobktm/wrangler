@@ -49,3 +49,77 @@ class TestTheGeometryResolverIsPatientAtBoot:
         assert "DisplayGeometryError" in text, (
             "the refusal stands: the old `return (1920, 1080)` fallback scaled clicks for a panel "
             "it never measured - patience fixes the race, it does not soften the claim")
+
+
+class TestThePrimaryIsTheOneEnabledOutputNotAPosition:
+    """The layout that killed `cosmic-2604-close2`: no enabled output sits at (0,0).
+
+    Measured 2026-12-28 on 26.04: `cosmic-randr disable` on HDMI-A-1 - the head that held (0,0) -
+    leaves it **holding that position without a current mode**, and the compositor shifts eDP-1 to
+    x=2560.  The (0,0)-anchored primary search then finds only the disabled head, all three
+    resolvers "fail", and preflight refuses a perfectly visible desktop.  One enabled output with a
+    mode IS the primary, wherever it sits.
+    """
+
+    SHIFTED_2604 = (
+        "eDP-1\x1b[0m \x1b[1;32m(enabled)\x1b[0m\n"
+        "  Position: \x1b[0m2560,0\n"
+        "    \x1b[0m2560x1600 @ 300.000 Hz (current) (preferred)\n"
+        "\n"
+        "HDMI-A-1\x1b[0m \x1b[1;31m(disabled)\x1b[0m\n"
+        "  Position: \x1b[0m0,0\n"
+    )
+
+    TWO_ENABLED = (
+        "eDP-1\x1b[0m \x1b[1;32m(enabled)\x1b[0m\n"
+        "  Position: \x1b[0m2560,0\n"
+        "    \x1b[0m2560x1600 @ 300.000 Hz (current)\n"
+        "\n"
+        "HDMI-A-1\x1b[0m \x1b[1;32m(enabled)\x1b[0m\n"
+        "  Position: \x1b[0m100,0\n"
+        "    \x1b[0m1920x1080 @ 60.000 Hz (current)\n"
+    )
+
+    def _quiet_monitors(self, monkeypatch):
+        """No GDK answers: on a lab box the real compositor would answer these tests otherwise."""
+        monkeypatch.setattr("harness.display.get_monitors", lambda: [])
+
+    def test_single_enabled_output_away_from_the_origin_is_the_primary(self, monkeypatch):
+        import subprocess
+
+        from harness.gui import coords
+
+        class Done:
+            returncode = 0
+            stdout = TestThePrimaryIsTheOneEnabledOutputNotAPosition.SHIFTED_2604
+
+        monkeypatch.setattr(subprocess, "run", lambda *a, **k: Done())
+        monkeypatch.setattr(coords, "_DISPLAY_GEOMETRY", None)
+        monkeypatch.setattr(coords, "cache_display_geometry", lambda **k: None)
+        self._quiet_monitors(monkeypatch)
+        assert coords.get_display_resolution() == (2560, 1600)
+        assert "single enabled output" in coords.LAST_GEOMETRY_SOURCE, (
+            "the fallback names itself - a geometry from a shifted panel must be recognizable "
+            "in whatever log reads it")
+
+    def test_two_enabled_outputs_still_need_a_primary_at_the_origin(self, monkeypatch):
+        """The fallback is for the one-output case only - with several, old honesty applies."""
+        import subprocess
+
+        from harness.gui import coords
+
+        class Done:
+            returncode = 0
+            stdout = TestThePrimaryIsTheOneEnabledOutputNotAPosition.TWO_ENABLED
+
+        monkeypatch.setattr(subprocess, "run", lambda *a, **k: Done())
+        monkeypatch.setattr(coords, "_DISPLAY_GEOMETRY", None)
+        monkeypatch.setattr(coords, "cache_display_geometry", lambda **k: None)
+        self._quiet_monitors(monkeypatch)
+        try:
+            got = coords.get_display_resolution()
+        except coords.DisplayGeometryError:
+            got = "refused"
+        assert got == "refused" or got == (1920, 1080), (
+            "no single-output claim when two heads are live: the resolver either picks a real "
+            "primary or says so, it does not guess")

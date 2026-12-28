@@ -198,13 +198,18 @@ def get_display_resolution() -> tuple[int, int]:
         current_mode = None
         primary_mode = None
         primary_found = False
+        enabled_modes: list[tuple[int, int]] = []
+        current_enabled = False
         for line in lines:
             if not line.startswith(" ") and not line.startswith("\t") and line.strip() and "(" in line:
                 if current_display_pos == (0, 0) and current_mode:
                     primary_mode = current_mode
                     primary_found = True
+                if current_enabled and current_mode:
+                    enabled_modes.append(current_mode)
                 current_display_pos = None
                 current_mode = None
+                current_enabled = "(enabled)" in line
                 continue
             stripped = line.strip()
             if stripped.startswith("Position:"):
@@ -226,6 +231,19 @@ def get_display_resolution() -> tuple[int, int]:
         if not primary_found and current_display_pos == (0, 0) and current_mode:
             primary_mode = current_mode
             primary_found = True
+        if current_enabled and current_mode and current_mode not in enabled_modes:
+            enabled_modes.append(current_mode)  # the last block never reaches the header branch
+        if primary_mode is None and enabled_modes:
+            # Measured 2026-12-28 (26.04): `cosmic-randr disable` on the output that sat at (0,0)
+            # leaves the disabled head HOLDING that position (no current mode) and shifts the
+            # enabled panel to x=2560 - the whole desktop then lives at nonzero coordinates, and a
+            # (0,0)-anchored primary search finds only the disabled head.  Every resolver then
+            # "fails", and preflight blames the desktop for the compositor's arrangement.  When
+            # exactly one enabled output carries a current mode, that output IS the primary,
+            # wherever it sits; with several, the honest answer is to let the other resolvers speak.
+            if len(enabled_modes) == 1:
+                primary_mode = enabled_modes[0]
+                LAST_GEOMETRY_SOURCE = "cosmic-randr(single enabled output)"
         if primary_mode is not None:
             LAST_GEOMETRY_SOURCE = "cosmic-randr"
             return primary_mode
