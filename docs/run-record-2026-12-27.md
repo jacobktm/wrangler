@@ -599,3 +599,20 @@ pinned across both driver scripts: no code line may carry `\\$` in a double-quot
 generalizes the launch-line finding from earlier the same day: **a remote substitution is judged by what
 the box prints, and shipping its quoting starts with echo-testing the exact string on the box.**
 
+**(6) final7 is the run the night was for: 33 outcomes, three grammars, every one backed by a witness.**
+Bundle `20261228T105940Z-b50259` on a gate-passed session: **14 passed** (both panel auto-hide items, both
+panel sliders, opacity, power page + daemon witness, amplification ×2, appearance mode ×2, dock-switch
+writes-its-key, sound rows); **3 skipped as tooling gaps** named as such (display-tile aims unproven - "a
+tooling gap, not a statement about the control"; balance-preservation precondition unavailable); and **3
+failed as real claims**: dock auto-hide *wrote its key* (that item passed in the same run) with the tiled
+precondition established, yet the dock strip moved **0 px** in 1.5 s; and the balance disc *visibly moved*
+(x 1270→1235, ratio 0.5→0.289) while the daemon's channels stayed `{front-left: 12, front-right: 10}` -
+"the control draws and nothing is sent, which is the failure this split exists to catch".  Those three are
+new against `12ec49` (33/33 the same afternoon) on a box that spent the night in GPU turmoil, so they are
+**not declared product findings until they reproduce on a fresh gate-passed session** - a targeted six-item
+re-probe (`test_dock_autohide`/`test_display_rearrange`/`test_sound_balance`) carries that question.
+One more quiet lesson from the same night: the watcher's budget was exactly the hour its own comment said
+the collection exceeds, so a healthy still-running suite got an honest-but-needless `UNKNOWN`; the default
+is now two hours, pinned.  The watcher rejoined the live run and returned the verdicts - "watch at any
+point" working as designed.
+

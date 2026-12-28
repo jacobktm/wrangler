@@ -110,6 +110,10 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
         assert "live_pytest_count" in loop, (
             "after a doubtful rc the loop counts the box's live pytest processes before retrying")
         assert "LANDED" in loop, "adopting a launch that actually landed must be announced"
+        assert 'last-run' in loop and 'ptr" != "$BEFORE' in loop, (
+            "a run that landed AND FINISHED between attempts counts zero - the pointer, not just the"
+            " process count, carries the launch's identity (measured on final7: a second attempt"
+            " launched into the finished bundle's resume ledger)")
 
     def test_a_session_whose_compositor_cannot_paint_windows_is_not_driven(self):
         """A blind compositor turns every visual check into a lie about the product.

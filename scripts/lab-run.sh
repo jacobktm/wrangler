@@ -207,6 +207,17 @@ for try in 1 2 3 4 5 6 7 8; do
       launched=1
       break
     fi
+    # And the subtler shape, measured on final7 the same night: the first attempt landed AND FINISHED while
+    # the loop was between tries - a completed run counts zero, looked like an attempt that never landed,
+    # and a second attempt launched a fresh pytest.sh whose conftest resumed the finished bundle. The
+    # pointer is the run's identity: if it moved from the pre-launch baseline, a suite of this launch got
+    # there, whether it is still running or already filed its report.
+    ptr="$(timeout 60 "${QUIET[@]}" "$HOST" 'cat ~/.local/share/gui-testing/last-run 2>/dev/null' 2>/dev/null)"
+    if [[ -n "$ptr" && "$ptr" != "$BEFORE" ]]; then
+      echo "launch attempt $try: ssh rc=$lrc but the pointer already names $ptr (baseline: ${BEFORE:-none}) - this launch LANDED and may already be finished; not launching again"
+      launched=1
+      break
+    fi
     echo "launch attempt $try: ssh rc=$lrc (255 = the box was not reachable mid-boot); no suite on the box, so nothing landed - waiting to retry"
   else
     echo "launch attempt $try: ssh not answering yet; waiting for the box to finish booting"
