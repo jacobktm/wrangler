@@ -444,6 +444,15 @@ different profile first, so the daemon answering the target can only mean a clic
 `before`/`after` pair per aim is now in every search entry - the archive caught this, and the archive is what
 the fixes serve.
 
+The 26.04 **full suite** at the search digest (bundle `20261228T035515Z-274ddf`): `outcomes: 53, not_run: 0`,
+the reboot guard firing again under the 25-boot chain, **all six GUI perf transitions passed** (the archived
+staircase for `battery_to_performance`: aims 131.5/96.5/166.5 answered `battery`, 201.5/61.5 `balanced`, 239
+hit `performance`), the applet reflection test passed - and the only failures in the whole suite are the
+**product finding**: all three `*_to_integrated` edges end `current='compute'` (seventh corroboration; the
+other seven graphics edges pass). One incidental fact for the record: the `~/logs/*.log` is truncated by the
+resume chain's later boots - the bundle, not the log, is the authoritative witness, and every verdict in
+`lab-run.sh` comes from the bundle.
+
 ## The tray itself drifts, so the menu read finds the panel by reading it - and 24.04 goes 7/7 with pixel witnesses
 
 `probes/tray_locator.py` mapped the 24.04 panel in one session: **power menu at x 0.94** (`[3480,44,360,557]`, OCR read
