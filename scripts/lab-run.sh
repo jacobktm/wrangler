@@ -42,7 +42,13 @@ QUIET=(ssh -o ConnectTimeout=25 -o ConnectionAttempts=3)
 # other's settings window, and the older run's cleanup reboot killed the younger mid-collection).
 # The launch gates ask for the process count itself, and refuse.
 live_pytest_count() {
-  timeout 60 "${QUIET[@]}" "$HOST" "c=\\$(pgrep -fc '[b]in/pytest' 2>/dev/null); [ -n \"\\$c\" ] || c=0; echo \"\\$c\"" 2>/dev/null
+  # Escaped ONCE (measured the other way the hard way, final6): `"c=\\$(...)"` makes the driver itself run
+  # the substitution - `\\` emits a literal backslash and frees `$(` - which both ran pgrep HERE (rule one:
+  # nothing of a run executes on this workstation) and, under `set -u`, died on `\$c` expanding locally:
+  # `line 45: c: unbound variable`.  The box then received a mangled command, the "did this attempt land?"
+  # count read garbage, and two launch attempts (5 and 6) each started a suite.  The single-backslash form
+  # below is the one echo-tested on the box on 2026-12-27: `$(...)` and `$c` must reach the box verbatim.
+  timeout 60 "${QUIET[@]}" "$HOST" "c=\$(pgrep -fc '[b]in/pytest' 2>/dev/null); [ -n \"\$c\" ] || c=0; echo \"\$c\"" 2>/dev/null
 }
 refuse_if_busy() {
   local n

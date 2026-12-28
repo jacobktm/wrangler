@@ -131,6 +131,23 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
         assert gate.count("render_failures") >= 2, (
             "the check re-asks after the reboot - one sighting triggers the lever, two end the attempt")
 
+    def test_a_remote_substitution_carries_exactly_one_backslash(self):
+        """`\\\\$` inside a double-quoted ssh string expands at the DRIVER, not on the box.
+
+        Measured on final6 (2026-12-28): the busy-count helper was written `\"c=\\\\$(pgrep ...)\"`; the
+        driver ran pgrep **on the workstation** (rule one: nothing of a run executes here), died under
+        `set -u` with `line 45: c: unbound variable` when `\\\\$c` expanded locally too, and shipped a
+        mangled command to the box.  The "did this attempt land?" check then read garbage and attempts 5
+        and 6 each launched a suite.  The escape form that reaches the box verbatim - echo-tested on the
+        box on 2026-12-27 - carries one backslash.
+        """
+        for script in (DRIVER, WATCHER):
+            text = script.read_text()
+            bad = [line for line in text.splitlines() if "\\\\$" in line and not line.strip().startswith("#")]
+            assert not bad, (
+                f"{script.name}: `\\\\$` in a double-quoted string frees the substitution at the driver - "
+                f"remote expansions carry one backslash: {bad}")
+
     def test_the_driver_hands_the_watcher_a_baseline_captured_before_the_launch(self):
         """'Has the pointer moved?' only means something if 'moved from what' predates the run.
 
