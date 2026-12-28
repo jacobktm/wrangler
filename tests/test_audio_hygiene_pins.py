@@ -66,10 +66,14 @@ class TestAudioProbeHygiene:
     def test_the_two_streams_are_different_by_design(self):
         # "we need 2 different ones so you can test the 2 different audio streams
         # simultaneously with enough data to separate the streams": distinct assets AND distinct
-        # PipeWire app names - two identical `pw-play` rows prove count, not two streams.
+        # PipeWire names - two identical `pw-play` rows prove count, not two streams.
         audio = self.text()
         assert 'probe-noise-a.mp3' in audio and 'probe-noise-b.mp3' in audio
-        assert 'PW_APP_NAME=app_name' in audio or "PW_APP_NAME" in audio
+        assert 'application.name={app_name} media.name={app_name}' in audio, (
+            "naming rides on the -P flag: measured 2026-12-28, PW_APP_NAME in the environment "
+            "changes nothing on this lab's PipeWire - the pin keeps the mechanism honest")
+        assert 'props = "--properties" in help_text' in audio, (
+            "the flag is probed from the tool's own help, not assumed per release")
         a = (Path(__file__).resolve().parents[1] / "assets" / "probe-noise-a.mp3").read_bytes()
         b = (Path(__file__).resolve().parents[1] / "assets" / "probe-noise-b.mp3").read_bytes()
         assert a and b and a != b, "the two probe streams must be different files"

@@ -234,7 +234,9 @@ def settled_state(which: str, want_percent: int | None, *, tolerance: int = 2,
 #: can test the 2 different audio streams simultaneously with enough data to separate the streams
 #: and validate they work as expected").  Stream A is LOW-band noise (150-1000 Hz), stream B is
 #: HIGH-band noise (5-11 kHz): same steady, quiet character, disjoint spectra.  Separation is
-#: witnessed three ways: each stream plays under its own PipeWire app name (`PW_APP_NAME`, so the
+#: witnessed three ways: each stream plays under its own PipeWire name (`-P application.name=...
+#: media.name=...` on the launch line - the mechanism measured to work here; the `PW_APP_NAME`
+#: environment does NOT name a stream on this lab's PipeWire), so the
 #: Applications sub-page rows read `probe-stream-a` and `probe-stream-b` - not two identical
 #: `pw-play` rows), `stream_peaks()` reads each node's own meter, and `stream_bands()` records the
 #: sink's monitor and measures low-band vs high-band power - both streams flowing, apart.
@@ -437,7 +439,8 @@ def probe_streams() -> dict:
         }
     if len(streams) < len(blocks):
         # Two blocks answering the SAME name would silently overwrite each other in the dict.  The
-        # name-collision is a fact about the box (PW_APP_NAME not honored on this release?), and a
+        # name-collision is a fact about the box (measured 2026-12-28 on 1.6.8: `pw-play` ignores
+        # PW_APP_NAME entirely - only its `-P application.name=` flag names an input), and a
         # caller deciding "are the streams distinguishable?" has to see it, not infer a smaller world.
         streams["_inputs"] = len(blocks)
         streams["_note"] = f"{len(blocks)} sink inputs answered {len(streams) - 2} distinct names"
@@ -526,8 +529,9 @@ def _sink_percent() -> int | None:
 def start_streams(count: int = 2) -> dict:
     """Put `count` concurrent DIFFERENT streams on the default sink, like the manual method's tabs.
 
-    Each stream plays its own band-limited noise under its own PipeWire app name
-    (`PW_APP_NAME`), so the Applications sub-page shows `probe-stream-a` / `probe-stream-b`
+    Each stream plays its own band-limited noise under its own PipeWire name (`-P
+    application.name=... media.name=...`, measured to be the mechanism that works on this
+    lab's PipeWire), so the Applications sub-page shows `probe-stream-a` / `probe-stream-b`
     rather than two indistinguishable `pw-play` rows.  Returns `{"pids": [...], "note": ...,
     "volume_cap": {...}, "apps": [...]}`; never raises - a box without `pw-play` simply answers
     with no pids, and the caller keeps its existing skip grammar rather than failing on playback
@@ -545,18 +549,29 @@ def start_streams(count: int = 2) -> dict:
             set_volume("sink", STREAM_VOLUME_CAP_PCT)
             cap["dropped_from"] = pct
         help_out = run_witness("pw-play --help 2>&1 | tr -d '\\n'")
-        loops = "--loop" in (help_out.get("stdout") or "")
+        help_text = help_out.get("stdout") or ""
+        loops = "--loop" in help_text
+        # Measured 2026-12-28 on this box (PipeWire 1.6.8): `PW_APP_NAME` in the environment
+        # changes NOTHING - every input answered "pw-play" - while `-P application.name=<x>
+        # media.name=<x>` shows up in `pactl list sink-inputs` for that input only.  That flag
+        # is how a stream gets a name here; the env var still rides along for older releases
+        # that honored it.
+        props = "--properties" in help_text
         for app_name, asset in STREAM_APPS[:count]:
             path = probe_audio_path(asset)
+            base = ["pw-play"] + (["--loop"] if loops else [])
+            if props:
+                base += ["-P", f"application.name={app_name} media.name={app_name}"]
             env = dict(os.environ, PW_APP_NAME=app_name)
             try:
                 if loops:
-                    procs.append(subprocess.Popen(["pw-play", "--loop", path], env=env,
+                    procs.append(subprocess.Popen(base + [path], env=env,
                                                   start_new_session=True,
                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-                else:                       # no --loop flag: a shell loop keeps the stream present
+                else:                   # no --loop flag: a shell loop keeps the stream present
+                    flags = " ".join(f"'{a}'" for a in base[1:])
                     procs.append(subprocess.Popen(
-                        ["sh", "-c", f"while :; do PW_APP_NAME={app_name} pw-play {path!r}; "
+                        ["sh", "-c", f"while :; do PW_APP_NAME={app_name} pw-play {flags} '{path}'; "
                                      f"sleep 0.1; done"],
                         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
                 apps.append(app_name)
