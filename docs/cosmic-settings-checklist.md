@@ -172,7 +172,7 @@ Two locator facts this page settled, because both would have produced a confiden
 
 | checkbox | action | witness | verdict |
 | --- | --- | --- | --- |
-| all click behaviour settings work as expected | input devices page -> Trackpad -> each click-behaviour control | the config key each control writes (not yet located; found by act-then-diff of `~/.config/cosmic`) | **partial**: applying and reading back the setting is automatable; the "as expected" half needs finger events. The device is present (`i2c_designware.3-event-mouse`), but a uinput multi-touch device would have to be built first. |
+| all click behaviour settings work as expected | input devices page -> Trackpad -> each click-behaviour control | the config key each control writes (not yet located; found by act-then-diff of `~/.config/cosmic`) | **partial**: applying and reading back the setting is automatable; the "as expected" half needs finger events. The device is present (`i2c_designware.3-event-mouse`). **Decided 2026-12-28: this half stays manual** - a uinput multi-touch device was rejected (a virtual device exercises libinput, not the sensor; dotool's virtual mouse is not touch input at all). |
 | all scrolling settings work as expected | same, scrolling controls | same | **partial**, same reason |
 
 ### Applications (2)

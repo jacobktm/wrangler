@@ -184,6 +184,19 @@ COSMIC_SETTINGS_REQUIREMENTS: tuple[Requirement, ...] = (
             "that a stand-in must never read as the named example app",
     ),
     Requirement(
+        name="obs-studio",
+        packages=("obs-studio",),
+        commands=("obs",),
+        suites=("cosmic-settings",),
+        required=False,
+        why="the application-shaped form of item 30 (global shortcuts in X11 apps): start/stop "
+            "recording chords, the method the box's owner uses by hand, with a recording file "
+            "as the state witness.  Measured fact to carry into the launch: OBS defaults to a "
+            "Wayland window on this desktop, and the owner forces XWayland with an environment "
+            "variable (Qt: QT_QPA_PLATFORM=xcb) - the X11 claim cannot be tested on the Wayland "
+            "window, and which platform OBS ran on is itself a witness the item must record",
+    ),
+    Requirement(
         name="audio witnesses",
         packages=("wireplumber", "pulseaudio-utils", "pipewire-bin", "pipewire-tools"),
         commands=("wpctl", "pactl", "pw-play"),
