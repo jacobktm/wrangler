@@ -297,6 +297,9 @@ class TestAModelWordAloneCannotCarryAVerdict:
         assert "outcome[\"search\"]" in body and "aim_y_px" in body and "landed == target" in body, (
             "the setter searches aims with the daemon as the oracle - the pointer mapping is neither the"
             " identity nor a constant, and no geometric model of it survived contact with the boxes")
+        assert "switch_perf_profile(other)" in body, (
+            "the search primes a different profile first: a target already in place is not a click that worked"
+            " (150b43 scored two no-op searches as passes)")
         assert "row_band" in body and "archive(" in body, "the measured click's geometry must be archived"
 
         transition = source.split("def transition_perf_profile")[1].split("def _record_verdict")[0]
