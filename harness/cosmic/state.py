@@ -131,11 +131,20 @@ def read_config_value(root: Path | str, key: str) -> str | None:
 
 
 def diff_config(before: dict[str, Sequence[Any]], after: dict[str, Sequence[Any]]) -> dict:
-    """What a control wrote.  `appeared` is the common case, because defaults are not stored."""
+    """What a control wrote.  `appeared` is the common case, because defaults are not stored.
+
+    `values` is additive (measured 2026-12-28, close4: the appearance no-op failed on
+    `auto_switch` changing, and the bundle could say WHICH key but not old->new, leaving the
+    finding half-readable).  Key lists keep their exact shape for existing consumers; `values`
+    records before/after for every changed key so a verdict like "clicking the selected mode
+    rewrites a neighbouring setting" can be seen, not just counted.
+    """
+    changed = sorted(key for key in after if key in before and after[key] != before[key])
     return {
         "appeared": sorted(key for key in after if key not in before),
-        "changed": sorted(key for key in after if key in before and after[key] != before[key]),
+        "changed": changed,
         "gone": sorted(key for key in before if key not in after),
+        "values": {key: {"before": before[key], "after": after[key]} for key in changed},
     }
 
 

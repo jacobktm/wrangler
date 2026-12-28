@@ -124,7 +124,11 @@ def test_a_missing_ocr_pack_names_the_package_that_fixes_it(complete_box, monkey
     assert entry["install"], "no package named means no actionable report"
     assert any(name in entry["install"] for name in ("tesseract-ocr", "tesseract-ocr-eng"))
     assert "OCR" in entry["why"] or "text" in entry["why"]
-    assert [item["name"] for item in report["cannot_run"]] == ["tesseract"]
+    assert [item["name"] for item in report["cannot_run"]] == ["tesseract", "gnome-terminal",
+                                                               "obs-studio"], (
+        "the stand-in apps became optional suite requirements on 2026-12-28 (the owner's chosen "
+        "substitutes ride with setup), so an unprovisioned box lists them beside the required "
+        "OCR trio - the refusal set grows honestly, it never hides a requirement")
 
 
 def test_the_pw_play_candidate_follows_the_release(complete_box, monkeypatch):
@@ -187,7 +191,9 @@ def test_a_suite_witness_gap_is_listed_as_a_suite_gap(complete_box, monkeypatch)
     report = sr.verify(suites=("cosmic-settings",), root=complete_box)
     optional = [item["name"] for item in report["missing_optional"]]
     required = [item["name"] for item in report["missing"]]
-    assert optional == ["bluetooth witnesses"], "no package supplies a paired device in range"
+    assert optional == ["gnome-terminal", "obs-studio", "bluetooth witnesses"], (
+        "the stand-in apps are optional suite requirements (2026-12-28) and join the gap list in "
+        "declaration order; no package supplies a paired device in range")
     assert required == ["audio witnesses"]
     assert report["ok"] is False
 

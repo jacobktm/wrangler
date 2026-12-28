@@ -32,11 +32,20 @@ class TestAutoNullIsNoDevice:
 
 
 class TestTheStreamsReproduceTheManualMethod:
-    def test_two_tones_are_written_stereo_and_playable(self, tmp_path):
-        path = audio.tone_wav(str(tmp_path / "t.wav"), seconds=1, hz=330, rate=8000)
+    def test_the_probe_noise_is_stereo_low_level_and_steady(self, tmp_path):
+        path = audio.noise_wav_fallback(str(tmp_path / "n.wav"), rate=8000)
         with wave.open(path) as src:
             assert src.getnchannels() == 2 and src.getframerate() == 8000
-            assert src.getnframes() == 8000
+            assert src.getnframes() == int(8000 * audio.NOISE_SECONDS)
+            import array
+
+            samples = array.array("h")
+            samples.frombytes(src.readframes(src.getnframes()))
+            loud = [s for s in samples[::2] if s != 0]
+            assert loud, ("noise means signal throughout - no silent gaps (the old silence tail "
+                          "was the chime era's answer; steady is what the meters read)")
+            assert max(abs(s) for s in samples) <= audio.NOISE_PEAK + 1, (
+                "nothing plays louder than the -32 dBFS rule")
 
     def test_sink_states_come_from_the_short_listing(self, monkeypatch):
         canned = ("60\talsa_output.hdmi\tPipeWire\ts32le 2ch 48000Hz\tSUSPENDED\n"
@@ -46,13 +55,16 @@ class TestTheStreamsReproduceTheManualMethod:
         assert audio.sink_states() == {"alsa_output.hdmi": "SUSPENDED", "alsa_output.analog": "RUNNING"}
 
     def test_the_sound_page_fixture_holds_the_sink_live_and_cleans_up(self):
-        body = CONFTEST.read_text().split("def sound_page")[1]
+        body = CONFTEST.read_text().split("def probe_streams_running")[1].split("def sound_page")[0]
         assert "start_streams(2)" in body, ("two concurrent streams - the manual method's structure, "
                                             "without the browser or the network")
-        assert "finally" in body and "stop_streams" in body, "tones never outlive the item"
+        assert "finally" in body and "stop_streams" in body, "streams never outlive the item"
         assert "sink_states()" in body, ("the state the reading was taken in is printed with every run: "
                                          "a SUSPENDED-sink witness and a RUNNING-sink witness are not "
                                          "the same measurement")
+        page = CONFTEST.read_text().split("def sound_page")[1]
+        assert "probe_streams_running" in page, ("every Sound item reaches the page with the streams "
+                                                 "up - the live-sink regime is the default")
 
 
 class TestStopStreamsCannotMatchItself:

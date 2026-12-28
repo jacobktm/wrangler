@@ -65,8 +65,12 @@ def sane_layout(settings):
     report = layout_report_boxes()
     if report["class"] != "CONTIGUOUS" and not set_positions(_pack_side_by_side(report["outputs"]))["restored"]:
         pytest.skip(f"could not normalize the starting arrangement: {report}")
-    settings.artifacts.record_item(ITEM, status="info",
-                                   summary=f"starting arrangement: {report['class']} {report['outputs']}")
+    # The starting arrangement is an OBSERVATION, not a verdict: the artifact store admits only
+    # real statuses (passed/failed/skipped/unknown), and inventing one for an intermediate
+    # witness is how a test crashes instead of reporting (measured 2026-12-28, close4:
+    # `status="info"` raised ArtifactError and turned both items into ERRORs).  It rides the log
+    # here and lands in each item's final record.
+    print(f"[displays] starting arrangement: {report['class']} {report['outputs']}", flush=True)
     yield report
     back = set_positions(_pack_side_by_side(layout_report_boxes()["outputs"]))
     if not back["restored"]:
@@ -145,13 +149,16 @@ def test_the_incident_overlap_is_reproducible_and_witnessed(settings, sane_layou
         back_on = set_enabled(b, True)
         assert back_on["done"], f"could not re-enable {b}: {back_on['calls']}"
         witness = layout_report_boxes()
-        settings.artifacts.record_item(
-            ITEM, status="info",
-            summary=f"reproduction: disabled {b} (held (0,0)), moved {a} to (0,0), enabled {b} -> "
-                    f"compositor now holds {witness['class']}: {witness['outputs']}")
         assert witness["class"] == "OVERLAP", (
             f"the incident did NOT reproduce - the compositor answered {witness['class']} where "
-            f"2026-12-28 measured OVERLAP: {witness}")
+            f"2026-12-28 measured OVERLAP: {witness} - that is the finding of a fix landing "
+            f"somewhere in the stack, and this item's own claim (reproducible) fails honestly")
+        settings.artifacts.record_item(
+            ITEM, status="passed",
+            summary=f"reproduction witnessed: disabled {b} (held (0,0)), moved {a} to (0,0), "
+                    f"enabled {b} -> compositor accepted {witness['class']}: {witness['outputs']}. "
+                    f"The product finding is this recorded witness; the verdict is that the "
+                    f"incident is reproducible and the box was restored")
     finally:
         fixed = set_positions(_pack_side_by_side(layout_report_boxes()["outputs"]))
         if not fixed["restored"]:

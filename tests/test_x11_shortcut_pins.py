@@ -54,9 +54,17 @@ class TestGlobalShortcutItem:
     def test_granted_grab_plus_injected_chord_plus_silence_is_a_failure_not_a_skip(self):
         text = self.text()
         assert 'assert "GOT" in arrived' in text
-        skip_after_grab = text.index("GRABBED not in grabbed")
-        assert text.index("precondition not establishable") == skip_after_grab, (
-            "only the precondition states skip; the measured claim itself must fail or pass")
+        # Only the precondition skips; the measured claim itself fails or passes.  The pin is an
+        # ORDER: the grab guard reads the witness, its skip (the only precondition-skip) sits in
+        # that guard's branch, and the claim about the chord is an assert that comes after.
+        grab_guard = text.index('"GRABBED" not in grabbed')
+        skip_note = text.index("precondition not establishable")
+        claim = text.index('assert "GOT" in arrived')
+        assert grab_guard < skip_note < claim, (
+            "the skip belongs to the un-granted precondition only; after a granted grab plus an "
+            "injected chord, silence must read as a failure of the claim, never as a skip")
+        assert text.count("precondition not establishable") == 1, (
+            "exactly one precondition-skip in this item - more means a skip is hiding a verdict")
 
     def test_the_substitute_is_named_in_the_record(self):
         assert "substitute for Discord, recorded here" in self.text(), (
