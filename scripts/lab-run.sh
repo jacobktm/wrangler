@@ -95,6 +95,26 @@ echo "### $HOST: offline self-tests (no desktop needed), rc from pytest, failure
 timeout 900 "${SSH[@]}" "$HOST" 'cd ~/gui-testing && .venv/bin/python -m pytest tests/ -q -rf \
   --ignore=tests/system76-power --ignore=tests/cosmic-settings > /tmp/selftests.log 2>&1; echo "pytest rc=$?"; tail -12 /tmp/selftests.log'
 
+# Collect-only over the FULL tree, including the desktop suites the offline pass ignores.  This is
+# not a second helping of the same check: a collection error is an *import graph* property, and the
+# offline pass deliberately excludes tests/cosmic-settings - so a name collision that only exists
+# when the cosmic-settings conftest is imported (measured 2026-12-28: `from conftest import ...`
+# bound to tests/cosmic-settings/conftest.py, ImportError, and pytest's default policy aborted the
+# whole selection) passes the gate and then destroys a real run: 30 items selected, 0 executed, one
+# boot and one arm cycle spent to learn it.  Collection costs about a second; a wasted desktop run
+# costs a reboot.
+#
+# The offline pass above stays ADVISORY (a failing harness pin does not invalidate a product
+# measurement, and I have watched it name real bugs while a suite still measured fine).  This gate
+# is HARD: if collection is broken, the run would execute nothing, so the box is not armed and not
+# launched.
+echo "### $HOST: collection over the whole tree (imports must bind before a boot is spent)"
+timeout 300 "${SSH[@]}" "$HOST" 'cd ~/gui-testing && .venv/bin/python -m pytest --collect-only -q tests/ > /tmp/collect.log 2>&1; rc=$?; tail -4 /tmp/collect.log; if grep -q "^ERROR\|error during collection" /tmp/collect.log; then echo "COLLECTION ERROR - refusing to arm/launch: the run would execute nothing"; exit 1; fi; echo "collect rc=$rc"'
+if [[ $? -ne 0 ]]; then
+  echo "refusing to continue: collection is broken on the box"
+  exit 1
+fi
+
 echo "### $HOST: arm (passphrase on stdin; its reboot cuts the ssh, rc=255 is expected)"
 printf '%s\n' system76 | timeout 600 "${QUIET[@]}" "$HOST" \
   'cd ~/gui-testing && bash scripts/arm_gui_session.sh > ~/logs/arm.log 2>&1; echo "arm rc=$?"; tail -3 ~/logs/arm.log'

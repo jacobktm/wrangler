@@ -23,7 +23,27 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from conftest import pytest_collection_finish
+# `from conftest import ...` at module level is a name-collision gamble: whichever conftest.py
+# got imported as plain `conftest` first wins the sys.modules cache, and on 26.04 (pytest 9)
+# that turned out to be tests/cosmic-settings/conftest.py - no pytest_collection_finish there,
+# ImportError, and pytest's default policy aborted the WHOLE selection (measured 2026-12-28:
+# audio1 collected 30 and ran 0).  Load the root conftest by path, under a name that belongs to
+# no conftest.
+def _root_conftest():
+    import importlib.util
+
+    cached = sys.modules.get("_gui_testing_root_conftest")
+    if cached is not None:
+        return cached
+    path = Path(__file__).resolve().parent.parent / "conftest.py"
+    spec = importlib.util.spec_from_file_location("_gui_testing_root_conftest", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["_gui_testing_root_conftest"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+pytest_collection_finish = _root_conftest().pytest_collection_finish
 from harness.artifacts.store import RunArtifacts
 from harness.report.writer import ReportWriter
 
@@ -124,7 +144,7 @@ class TestEvidenceIsAttributedToTheTestThatWroteIt:
         return entry
 
     def test_an_unattributed_entry_stays_unresolved_rather_than_inheriting_the_running_test(self):
-        from conftest import _resolve_item_statuses
+        _resolve_item_statuses = _root_conftest()._resolve_item_statuses
 
         run = SimpleNamespace(manifest=SimpleNamespace(tests=[
             self._entry("time.twenty_four_hour_everywhere", tests=None),
