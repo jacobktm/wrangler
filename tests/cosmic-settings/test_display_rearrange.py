@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import pytest
 
-from harness.cosmic.displays import drag_target, positions, set_positions, tile_slots
+from harness.cosmic.displays import drag_target, detected_states, positions, set_positions, tile_slots
 from harness.cosmic.rows import content_box
 from harness.gui.locate import locate
 from harness.gui.ocr import OcrUnavailable, words_in_region
@@ -65,7 +65,13 @@ def arrangement(settings):
     """
     before = positions()
     if len(before) < 2:
-        pytest.skip(f"item 17 needs a second display plugged in; this box reports {before}")
+        states = detected_states()
+        disabled = [name for name, on in states.items() if not on]
+        why = (f"enabled: {before}; detected: {states}"
+               + (f" - {disabled} detected but DISABLED (the Displays page toggles outputs; a disabled "
+                  f"one is not necessarily unplugged - measured on 26.04, 2026-12-28)" if disabled else
+                  " - only one output is detected at all"))
+        pytest.skip(f"item 17 needs two enabled displays; this box reports {why}")
     frame, shot = settings._shoot(ITEM, "verify", "displays-page")
     if frame is None:
         pytest.skip("no frame to read the Displays page from")

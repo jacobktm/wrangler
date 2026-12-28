@@ -303,13 +303,48 @@ does not send.  **On this box's analog output the Balance row draws its disc and
 nothing**; on HDMI it works.  The audio items now hold the sink live with two concurrent streams - the manual
 method's structure - and record `sink_states()` with every verdict.  (The afternoon's 33/33 passes above were
 HDMI-default runs; their balance witnesses read `{40, 40}` - the HDMI volume - which is what makes the whole
-history consistent.)
+history consistent.)  **Close-out at the same digest** (bundle `20261228T151356Z-6946a9`, after the panel
+repair and the HDMI-sink scoping): **33 outcomes, 33 passed, `not_run: 0`, `Run status: passed`** - every item
+green on one bundle: both display-rearrange halves, all three dock items on a dock the presence gate had seen,
+both panel auto-halves, both sliders, opacity, the power page and its daemon witness, amplification ×2,
+appearance ×2, the whole time family including the panel-seconds item, and the whole balance family (which is
+why its analog red is a scoped defect and not a collection failure).
+
+**(12) The person using the box caught what no verdict could: runs leave residue.**  "the tests don't reset
+the probed values back" - and the box agreed: `show_seconds = true` long after its item passed, and
+`6946a9`'s own log carried `[sound] WARNING: the sink was left at ...51%..., it was at 40% before this
+test (restore reached=False ... after 10 read(s))` plus channels left skewed `{51, 43}` against `{51, 51}`.
+A green collection and a dirty desktop are not contradictions: the *verdicts* witness the moment, the
+*restores* are aim-based, and an interrupted run never reaches its `finally` at all.  Two fixes, pinned:
+
+* **a restore is hygiene, so it uses the mechanism with no aim error** - `set_volume()` writes the value
+  back with the server's own `pactl` command and verifies by re-reading it; the volume item and the
+  independence item now call `_restore_backstop` in their `finally`, and both outcomes print;
+* **the session reports its own residue** - an autouse session fixture baselines the probed config keys
+  and both devices' channel state before the first test and prints `[residue] this run LEFT ...` or
+  `[residue] none` at the end.  A single test's WARNING cannot see what another test, or a reboot, left
+  behind; the session can.
+
+The box itself was reset by hand (`show_seconds=false`, sink back to `40/40`), and the same night's
+26.04 display probes add the state map for the Displays page: one display detected = rows only, no
+tiles; second display **connected but disabled** = the full arrangement UI *plus* tabs, an
+`Enable display` toggle and a `Mirroring` row - so "no arrangement area" (single) and "arrangement area
+with a greyed tile" (disabled) are different page shapes, and the skip grammar added for
+`detected_states()` is what keeps them different claims.
 
 **26.04's whole collection at the current digest** (bundle `20261227T023558Z-b684db`, digest `367918661e5fcd09`):
 **31 passed, 2 skipped, 0 failed, `not_run: 0`, `Run status: passed`** - the best 26.04 result on record, and the
 first that leaves nothing of the checklist unverified except item 17.  The two skips are both
 `test_display_rearrange` halves, stated as `item 17 needs a second display plugged in; this box reports
-{'HDMI-A-1': (0, 0)}`: 26.04 runs deliberately one output, so that coverage stays on 24.04 by design.  The two
+{'HDMI-A-1': (0, 0)}`: 26.04 runs deliberately one output, so that coverage stays on 24.04 by design.  Corrected
+2026-12-28: "one output" was a **settings state, not a cable state** - the internal panel had been disabled on
+the Displays page, which re-enables it at any time, so the skip wording was changed to distinguish *detected but
+DISABLED* from *only one output detected at all* (`detected_states()`).  Measured both ways: with both enabled the
+box is a normal two-output layout, and with the external display physically disconnected the Displays page is a
+**rows-only page** - `Display options / Resolution 2560x1600 / Refresh rate 300 Hz / Variable refresh rate /
+Scale 150% / Additional scale options / Orientation` - with no tiles, no output names and no
+`Drag to rearrange them` area at all, which is why the rearrange items skip at the layout check before any
+locator is involved.  The two
 `Device name` items that had skipped there are now green (bundle `20261227T022839Z-27e37f`: 3 passed, 0 skipped, with
 the affordance aim recorded as `(1704, 367)` snapped onto measured ink x 1700-1708, y 362-373, and
 `hostnamectl --static` as the witness) - see the 2026-12-26/27 run-record entries for the affordance-band fix and for

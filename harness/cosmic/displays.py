@@ -48,6 +48,18 @@ def positions() -> dict[str, tuple[int, int]]:
     return {output.name: tuple(output.position) for output in enabled_outputs(cosmic_randr())}
 
 
+def detected_states() -> dict[str, bool]:
+    """Every output the compositor **detects**, and whether it is enabled.
+
+    Added 2026-12-28, because a skip here said "needs a second display plugged in" on a box whose
+    internal panel was merely **disabled in the Displays page** - a state settings itself controls
+    and re-enables at any time.  "Only one output is enabled" and "only one output exists" are
+    different claims, and a skip that blurs them sends the reader off to check cables for a
+    software toggle.
+    """
+    return {output.name: bool(output.enabled) for output in cosmic_randr()}
+
+
 def set_positions(wanted: dict[str, tuple[int, int]], *, timeout: float = 20.0,
                   settle: float = 1.0, attempts: int = 2) -> dict[str, Any]:
     """Set the arrangement with the compositor's own command and re-read it.

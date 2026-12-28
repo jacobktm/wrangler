@@ -20,6 +20,48 @@ from harness.cosmic.capability import cosmic_capability
 from workflows.cosmic_settings import CosmicSettingsWorkflow
 
 
+@pytest.fixture(scope="session", autouse=True)
+def residue_report():
+    """Name, at the end of every cosmic run, any probed value left away from where the run found it.
+
+    Reported 2026-12-28 by the person using the box: after runs, values the suite had probed were still
+    set (`show_seconds = true` long after its item passed, a sink left at 51% against a 40% start).  A
+    WARNING inside one test can miss that - the write may have come from an earlier test whose restore
+    printed nothing, or from an interrupted run whose test never reached its `finally`.  The session sees
+    the whole run: whatever it leaves, it says so.  This is a report, not a verdict - the items' verdicts
+    are already recorded; residue is the harness's own housekeeping.
+    """
+    from harness.cosmic.audio import default_device, device_state
+    from harness.cosmic.state import CONFIG_ROOT, read_config_value
+
+    keys = ("com.system76.CosmicPanel.Panel/v1/autohide",
+            "com.system76.CosmicPanel.Dock/v1/autohide",
+            "com.system76.CosmicPanel.Panel/v1/size",
+            "com.system76.CosmicPanel.Panel/v1/opacity",
+            "com.system76.CosmicAppletTime/v1/show_seconds",
+            "com.system76.CosmicAppletTime/v1/military_time")
+    config_baseline = {k: read_config_value(CONFIG_ROOT, k) for k in keys}
+    audio_baseline = {w: device_state(w) for w in ("sink", "source")}
+
+    yield
+
+    left: list[str] = []
+    for k, was in config_baseline.items():
+        now = read_config_value(CONFIG_ROOT, k)
+        if (now or "") != (was or ""):
+            left.append(f"{k}: {was!r} -> {now!r}")
+    for which, was in audio_baseline.items():
+        now = device_state(which)
+        if was and now and (now.get("channels") or {}) != (was.get("channels") or {}):
+            left.append(f"{which} {default_device(which)}: {was.get('channels')} -> {now.get('channels')}")
+    if left:
+        print("[residue] this run LEFT probed values away from where it found them:", flush=True)
+        for line in left:
+            print(f"  [residue] {line}", flush=True)
+    else:
+        print("[residue] none: every probed value is back where the run found it", flush=True)
+
+
 @pytest.fixture(scope="module")
 def cosmic(pytestconfig):
     """A COSMIC Settings window on a box that can run the suite, or a skip."""

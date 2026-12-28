@@ -282,6 +282,36 @@ def sink_states() -> dict[str, str]:
     return states
 
 
+def set_volume(which: str, target: "int | dict") -> dict:
+    """Write the device's volume with the server's own command and re-read it.
+
+    This is **hygiene, not a verdict**: every audio item's claim was delivered by a UI press witnessed
+    through the server, so the reset afterwards should use the mechanism with no aim error.  Measured
+    2026-12-28 (bundle `6946a9`): the aim-based restore left the sink at 51% against a 40% start
+    (`restore reached=False ... after 10 read(s)`) and the channels skewed `{front-left: 51,
+    front-right: 43}` against `{51, 51}` - residue that becomes the next run's wrong precondition.
+    `target` is an int percent (both channels) or a `{channel: percent}` dict, exactly the shapes the
+    witnesses produce.  Returns `{"ok": bool, "state": ..., "note": ...}`; never raises.
+    """
+    name = default_device(which)
+    if name is None or (which == "sink" and name == AUTO_NULL):
+        return {"ok": False, "state": None, "note": "no real default device to set"}
+    verb = "set-sink-volume" if which == "sink" else "set-source-volume"
+    if isinstance(target, dict):
+        values = " ".join(f"{int(p)}%" for _, p in sorted(target.items()))
+    else:
+        values = f"{int(target)}% {int(target)}%"
+    run_witness(f"pactl {verb} {name} {values} 2>/dev/null")
+    state = device_state(which)
+    got = state.get("channels") or {}
+    if isinstance(target, dict):
+        ok = all(abs(got.get(ch, -99) - p) <= 2 for ch, p in target.items())
+    else:
+        ok = state.get("percent") is not None and abs(state["percent"] - int(target)) <= 2
+    return {"ok": ok, "state": state,
+            "note": None if ok else f"{name} answered {got} after {verb} {values}"}
+
+
 def amplification(which: str) -> dict[str, Any]:
     """The amplification switch's stored state, which is the only witness it gives on these boxes.
 

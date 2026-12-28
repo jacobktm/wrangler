@@ -43,7 +43,35 @@ from __future__ import annotations
 
 import pytest
 
-from harness.cosmic.audio import device_state as _device_state, settled_state
+from harness.cosmic.audio import device_state as _device_state, set_volume, settled_state
+
+
+def _restore_backstop(which: str, before: dict, landed: dict, *, tag: str) -> dict:
+    """Put the device back with the server's own write when the aimed restore did not land.
+
+    A restore runs after the item's verdict is already in the books, so it is hygiene, and hygiene
+    should use the mechanism with no aim error.  Measured 2026-12-28 (bundle `6946a9`): aim restores
+    left the sink at 51% against a 40% start (`restore reached=False ... after 10 read(s)`) and the
+    channels skewed `{front-left: 51, front-right: 43}` - residue that silently becomes the next
+    run's precondition, which is what the user of the box is entitled to complain about.
+    """
+    want = before.get("channels") or before.get("percent")
+    if want is None:
+        return landed
+    if before.get("channels"):
+        same = landed.get("channels") == before.get("channels")
+    else:
+        same = landed.get("percent") is not None and abs(landed["percent"] - before["percent"]) <= 2
+    if same:
+        return landed
+    fixed = set_volume(which, want)
+    if fixed["ok"]:
+        print(f"[sound] {tag}: aimed restore missed, server-side restore put the {which} back: "
+              f"{(fixed['state'] or {}).get('channels')}", flush=True)
+    else:
+        print(f"[sound] {tag}: WARNING: server-side restore did not land either - {fixed['note']}",
+              flush=True)
+    return fixed["state"] or landed
 
 pytestmark = [pytest.mark.cosmic, pytest.mark.destructive]
 
@@ -211,6 +239,7 @@ def _assert_row_writes_device(settings, label: str, which: str, *, item_id: str)
                                          band=(after_row.get("band") or row["band"]), scale=SCALE,
                                          max_steps=3)
         settled = settled_state(which, before["percent"])
+        settled = _restore_backstop(which, before, settled, tag="volume item")
         if settled.get("percent") is None or abs(settled["percent"] - before["percent"]) > 3:
             print(f"[sound] WARNING: the {which} {before['name']} left at {settled.get('channels')}, it was "
                   f"at {before['percent']}% before this test (restore reached={back.get('reached')}, "
@@ -310,6 +339,8 @@ def test_the_two_volume_rows_are_independent(settings, sound_page):
             # restore had in fact reached (`reached=True value=51`, `value=70`), because the reading it quoted
             # was taken before the press.  A warning that misquotes the box is worse than no warning.
             landed = settled_state(which, start)
+            landed = _restore_backstop(which, sink_before if which == "sink" else source_before,
+                                       landed, tag=f"{label!r} independence restore")
             if landed.get("percent") is None or abs(landed["percent"] - start) > 3:
                 print(f"[sound] WARNING: {label!r} was left away from its starting value: the {which} reads "
                       f"{landed.get('channels')} and should be at {start}% (restore reached="

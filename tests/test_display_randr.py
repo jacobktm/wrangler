@@ -479,3 +479,34 @@ class TestAWindowClaimNeedsAWindowShapedRegion:
 
         assert not offenders, (
             f"these take a diff's largest region as the window without the floor: {offenders}")
+
+
+class TestADisabledDisplayIsNamedAsDisabled:
+    """A second output **disabled in the Displays page** is not an unplugged one.
+
+    Measured 2026-12-28: 26.04's `test_display_rearrange` skip said "needs a second display plugged
+    in" while the internal panel sat disabled in settings - a state the Displays page itself toggles.
+    The skip must name which claim is true: enabled set, detected set, and the disabled members.
+    """
+
+    def test_detected_states_lists_every_output_with_its_state(self, monkeypatch):
+        from harness.cosmic import displays
+        from harness.display.randr import parse_outputs
+
+        dump = RANDR_2604.replace("HDMI-A-1\x1b[0m \x1b[1;32m(enabled)",
+                                  "HDMI-A-1\x1b[0m \x1b[1;31m(disabled)")
+        outputs = parse_outputs(dump)
+        monkeypatch.setattr(displays, "cosmic_randr", lambda: outputs)
+        states = displays.detected_states()
+        assert set(states) == {o.name for o in outputs}, "detected means ALL outputs, not just enabled"
+        assert states.get("HDMI-A-1") is False, "the disabled one stays named, with its state"
+
+    def test_the_skip_blames_cables_only_when_only_one_output_exists(self):
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parent.parent
+        text = (repo / "tests" / "cosmic-settings" / "test_display_rearrange.py").read_text()
+        assert "detected but DISABLED" in text, ("a disabled output is named as a software toggle, "
+                                                 "not a cable problem")
+        assert "only one output is detected at all" in text, ("the unplugged claim is still available - "
+                                                              "when it is the truth")
