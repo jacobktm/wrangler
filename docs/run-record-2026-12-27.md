@@ -624,3 +624,26 @@ the stray was killed with `b50259`'s report untouched, and the loop now adopts o
 process **or a pointer that moved from the pre-launch baseline**, because the pointer is the run's identity
 and it does not care whether the run is still working.  Pinned.
 
+**(8) A session can decay component by component, and a red against a missing component is a lie twice
+over.**  Probing the 24.04 box after repro runs: `cosmic-panel` was alive and the *top* panel rendered,
+but the model read both outputs' bottoms as "a solid black bar without any icons" - **no dock was drawn**,
+while the Dock config folder, the settings row and the `autohide` key all still worked - and later the
+ALSA card itself vanished from PipeWire, leaving only `auto_null`, which answers volume queries like a
+real device.  Both dock auto-hide "failures" (`b50259`/`82da46`, 0 px) measured a strip that held no dock;
+the afternoon pass (`12ec49`) measured a real dock moving tens of thousands of px.  A red must claim
+something about the product, so the items now *see their subject*: `dock_present` (three-state classifier,
+model gates only whether to measure; not-drawn and cannot-tell both skip) and `device_state` treating
+`auto_null` as no device.  Recovery for a decayed session is the box, not the code - the reboot ladder
+already in lab-run is the lever.
+
+**(9) The audio checks have a manual method, and it disagrees with the automated state.**  Asked how the
+audio items get checked by hand: "opening more than one YouTube video in Firefox tabs" - several real
+streams holding the sink live while listening.  Every automated reading so far, including the balance
+presses that left the channels stuck at `{front-left: 12, front-right: 10}`, was taken with **both sinks
+SUSPENDED** on an idle desktop.  That is a different machine state, and a claim made only in it is not
+yet a claim.  So the `sound_page` fixture now reproduces the manual method's *structure* - two concurrent
+streams, deterministically as looping `pw-play` tones instead of browser and network - and prints
+`sink_states()` with every run, so every witness answer can be read in the state it was taken in.  The
+six-item re-probe (`cosmic-2404-repro2`) carries the question: dock verdicts against a dock that is
+actually drawn, balance against a live sink - or named skips saying why not.
+
