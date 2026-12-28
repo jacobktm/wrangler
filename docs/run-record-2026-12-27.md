@@ -426,6 +426,14 @@ The rule underneath: every check either consults something that can answer (daem
 about the machine.  The pointer mapping was the last guess in the profile path, and it went the way of the
 stored fraction, the measured-band click, and the calibrated offset.
 
+The search settled it on 26.04, bundle `20261228T010506Z-8da8e5`: **run status passed, 24 outcomes, `not_run:
+0`, all six GUI perf transitions passed** - and the log's staircase shows the search working and the mapping's
+true shape: for `performance`, aims 132/96/166 answered `battery`, 202 and even 62 answered `balanced`, and
+239 hit `performance`.  The pointer map is **non-monotonic** - aim 62 landing lower than aim 202 - which
+forbids every model built so far and suits a search exactly.  No `deciding on cli` or `contradicts` lines:
+all six transitions were then witnessed by their measured marks, and the extension reflection test passed in
+the same bundle.
+
 ## The tray itself drifts, so the menu read finds the panel by reading it - and 24.04 goes 7/7 with pixel witnesses
 
 `probes/tray_locator.py` mapped the 24.04 panel in one session: **power menu at x 0.94** (`[3480,44,360,557]`, OCR read
