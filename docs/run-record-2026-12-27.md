@@ -490,3 +490,37 @@ size/opacity items and the placement loop all passed, so the shared floor measur
 mid-run: eight `[band] nothing readable ... re-capturing once before asking the model` lines - illegible reads
 re-captured rather than guessed, and never reported as absent.
 
+## Close: both live boxes green at the search digest, and the day's ledger (these final runs crossed into 2026-12-28)
+
+Bundle `20261228T063832Z-a727bb` (24.04, whole `system76-power` suite, 53 items): **run status passed, outcomes 53,
+`not_run: 0`, no item without a verdict behind it** - nine CLI graphics edges green across real reboots, the reboot
+guard firing again under the 25-boot chain, brightness/CLI items green, and the six GUI perf transitions green under
+the daemon-primed search.  Its per-item view (`20261228T035630Z-d88c37`): three to nine aims per transition, **every
+hit a `before != after` click** (the priming makes "the daemon says target" mean "a click did it"), and the mark
+witness read back `selected: 'performance'` on the HDMI-edge menu box.  On 26.04: full suite `20261228T035515Z-274ddf`
+(53 outcomes, only reds the three `*_to_integrated` product edges - seventh corroboration - while the other seven
+graphics edges pass) and GUI file `20261228T045836Z-285598` (24/24 resolved, six transitions passed).  244 offline
+pins pass on 26.04 at the final digest; the last stale pin needle (`row_band`, a calibration-era leftover) was
+replaced by the opener-x rule the search actually guarantees.
+
+The ledger, one line each, for whoever reads this cold:
+
+* The applet's check mark is measured from ink; a model's word alone can neither pass nor fail a profile claim.
+* The menu is found by classifying what the opened panel *says* - the tray changes outputs and pitch between
+  sessions, so no stored fraction is safe.
+* The applet is *set* by a daemon-oracled search: aim x anchored on the click that opened the menu, a different
+  profile primed first, aims seeded from labeled rows plus offsets, the daemon adjudicating every click.  The
+  pointer-to-frame mapping is non-monotonic and no model of it survived measurement (e81a9b, bb13a5, 9dcd08,
+  201312, 66a598, 150b43); aims, before/after pairs and daemon answers are all archived, pass or fail.
+* No-witness states skip; tooling gaps skip; product findings fail.  Three grammars, never borrowed.
+* A run's identity is a moved pointer; "wrote no bundle" and "did not finish" are separate claims, and a booting
+  box is transient, not a failed launch (the launch now probes ssh and retries).
+* Silent traps found by testing directions, not existence: `pgrep` self-match, `pgrep -c`'s exit code,
+  `$(<file 2>/dev/null)`'s empty read, pins splitting on substrings (comments, `elif`, `${QUIET[@]}`), quoting a
+  remote substitution by echo-testing it on the box, and a guard spawning an interpreter inside the kill wave.
+* End state measured on the boxes: 244 offline pins pass on 26.04; full power suites 53/53 with verdicts on
+  24.04 (all green) and 26.04 (green except the three `*→integrated` product edges); COSMIC collection 33/33 on
+  24.04.  The standing exceptions, stated not hidden: the 26.04 `to integrated -> compute` defect (a product
+  finding, six corroborations before this day's two more), and the 22.04 box offline since the day began - its
+  coverage stays a lab gap whose last verdict is the 2026-12-11 run `20261211T213624Z-7c6a51`.
+

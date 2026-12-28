@@ -154,15 +154,28 @@ Two runs at the same digest, one per box, with the destructive/reboot half **ena
   six transitions with `witness: 'measured check mark'` after the verified-open search found the drifted tray (the
   panel's output and icon pitch change between sessions - `probes/tray_locator.py`), so the claim holds on both
   flavors with the mark measured from ink.
-* **Whole-suite re-runs at the day's final digest.** 24.04, bundle `20261227T222630Z-e81a9b`: `outcomes: 53,
-  not_run: 0` - all nine CLI graphics edges pass on 24.04, which pins the `*_to_integrated`-lands-on-`compute`
-  defect as **26.04-specific**; its four red items were my setter clicking a stored fraction `(0.955, 0.12)`
-  onto an unverified panel while returning `success=True` (fixed: measured panel via the verified-open search,
-  click at the measured row band's center, `tooling: True` and a test skip when the row is unmeasurable).
-  26.04, bundle `20261227T205649Z-58fe5e`: `outcomes: 53, not_run: 0`, the reboot guard firing under real boots;
-  its only product reds are the two `*_to_integrated` edges (sixth corroboration), the two other failures being
-  the last model-word witnesses - since replaced by measured marks, verified green on 26.04 in bundle
-  `20261227T215817Z-f55c0f` (all six perf transitions confirmed by ink, applet reflection test passed).
+  **The set leg, re-taught by the boxes.**  Four geometric designs for the applet click - stored fraction,
+  measured-band click, calibrated offset, and the search's own first run - each failed on measured grounds
+  (bundles e81a9b, bb13a5/9dcd08/201312, 66a598, 150b43): the COSMIC pointer-to-frame mapping is
+  **non-monotonic** (aim y 202 lands above aim y 62), scaled arrangements put frame-derived fractions on the
+  desktop, and a profile already at the target made no-op clicks score as successes.  The setter is now a
+  **search with the daemon as oracle**: aim x anchored on the click that opened this menu, a different profile
+  primed via the CLI, aims seeded from the labeled rows plus offsets, the daemon adjudicating every click, the
+  whole staircase (aims, before/after pairs, answers) archived pass or fail, exhaustion labeled `tooling` ->
+  skip.  Green on both flavors: 26.04 `20261228T045836Z-285598` and 24.04 `20261228T035630Z-d88c37`, six
+  transitions each, every hit a `before != after` click corroborated by the measured mark.
+* **Whole-suite runs at the final digests.** 24.04, bundle `20261228T063832Z-a727bb`: **`outcomes: 53, not_run:
+  0`, run status passed, no item without a verdict** - nine CLI graphics edges green across real reboots (which
+  pins the `*_to_integrated`-lands-on-`compute` defect as **26.04-specific**), the reboot guard firing under the
+  25-boot chain, all six GUI perf transitions green under the searching setter with measured-mark witnesses.
+  26.04, bundle `20261228T035515Z-274ddf`: `outcomes: 53, not_run: 0`, **all six GUI perf transitions passed**;
+  its only failures are the product finding - all three `*_to_integrated` edges end `current='compute'` (seventh
+  corroboration), while the other seven graphics edges pass.  244 offline pins pass on-box at that digest.
+  Provenance for earlier digests the same day: 24.04 `20261227T222630Z-e81a9b` (`outcomes: 53, not_run: 0` -
+  nine graphics edges green; its four reds were my setter clicking a stored fraction `(0.955, 0.12)` onto an
+  unverified panel while returning `success=True`) and 26.04 `20261227T205649Z-58fe5e` (reboot guard firing;
+  two product reds, two model-word witnesses since replaced by measured marks, verified in
+  `20261227T215817Z-f55c0f`).
 
 The 26.04 failure is the same fault as the 24.04 one, so the two runs corroborate
 each other rather than adding a second problem: `docs/cosmic-platform.md` carries the
