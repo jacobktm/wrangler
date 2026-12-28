@@ -53,7 +53,7 @@ def _enabled_two(settings):
 def _pack_side_by_side(boxes: dict[str, tuple[int, int, int, int]]) -> dict[str, tuple[int, int]]:
     """A layout that cannot overlap or gap: side by side, touching, in current left-to-right order."""
     wanted, x = {}, 0
-    for name in sorted(boxes, key=lambda n: (boxes[n][0], boxes[n][1])):
+    for name in sorted(boxes, key=lambda k: (boxes[k][0], boxes[k][1])):
         wanted[name] = (x, 0)
         x += boxes[n][2]
     return wanted
@@ -131,8 +131,8 @@ def test_the_incident_overlap_is_reproducible_and_witnessed(settings, sane_layou
     """
     boxes = layout_report_boxes()["outputs"]
     names = sorted(boxes)
-    at_origin = [n for n in names if boxes[n][:2] == (0, 0)]
-    other = [n for n in names if n not in at_origin]
+    at_origin = [name for name in names if boxes[name][:2] == (0, 0)]
+    other = [name for name in names if name not in at_origin]
     if not at_origin or not other:
         pytest.skip(f"the incident needs one head at (0,0) and another elsewhere: {boxes}")
     a, b = other[0], at_origin[0]
