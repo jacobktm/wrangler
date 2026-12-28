@@ -381,6 +381,30 @@ skipped by design.  That run also exposed an evidence flaw worth fixing: every a
 `menu-mark-measured.json` said `selected: None` even for the confirmed reads, because the archive was written
 before the decided value was computed - now the label is folded in before the write, pinned by source order.
 
+## The pointer lands where the compositor says, not where the frame says - and the daemon is the only witness that answers
+
+The setter rewrite exposed a third layer.  Bundles `bb13a5`/`9dcd08` (26.04) and `201312` (24.04): with measured
+panel and measured row, five of six clicks still missed - and the archived click was arithmetically right
+(`menu_box [2200,48,360,578] band [141,171] click [0.9297, 0.1417]` → pixel (2380, 204), inside the battery row).
+`probes/set_row_click.py` asked the screen directly and got three answers that fit one line:
+
+    aim at battery band    -> daemon answered balanced     (one row down)
+    aim at balanced band   -> daemon answered performance  (one row down)
+    aim at performance band-> no change                   (below the list)
+
+landed_y ≈ aimed_y + ~48 px.  `dotool mouseto f` hands the compositor a normalized value and COSMIC's y-mapping
+is not the raw frame height - the frame-to-pointer mapping, not the geometry, was wrong.  Same-shape lesson as
+the panel drift and the window placement: when a mapping between my coordinates and the screen is in question,
+ask something that **answers** - the daemon had known which row every click hit all along.
+
+The setter now calibrates with the daemon: click a labeled row that is not the target, read which profile the
+daemon reports, take the offset between that row's measured band and the aimed one (archived in
+`outcome["calibration"]`), aim the target click with the offset, and let the daemon deliver the verdict
+(`current_profile() == target`).  A frame that went stale self-heals - re-open, re-measure, click again, up to
+three fresh frames - and gaps still end as `tooling: True` → skip.  (It also verified two earlier hypotheses
+were wrong: OCR takes ~1 s, not tens of seconds, and the menu does not auto-close mid-read - the runs' misses
+were the same offset, not a stale menu.)
+
 ## The tray itself drifts, so the menu read finds the panel by reading it - and 24.04 goes 7/7 with pixel witnesses
 
 `probes/tray_locator.py` mapped the 24.04 panel in one session: **power menu at x 0.94** (`[3480,44,360,557]`, OCR read
