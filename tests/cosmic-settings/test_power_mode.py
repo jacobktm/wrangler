@@ -50,8 +50,12 @@ def test_power_mode_change_is_witnessed_by_the_daemon(settings):
 
     result = settings.act("High performance", item_id=ITEM, witnesses=[PROFILE],
                           group=["Balanced", "Battery life"], revert="Balanced")
-    moved = result.data["witness_changes"]["moved"]
+    # The verdict first: `witness_changes` exists only on the path that ran the act, so reading it before
+    # the success assert turns an honest tooling failure into a KeyError - measured in final5 (a17d03),
+    # where the blind compositor made `act` fail and the test died on its own bookkeeping instead of on
+    # the message that says why.
     assert result.success, result.summary
+    moved = result.data["witness_changes"]["moved"]
     assert moved, f"no witness moved after clicking High performance: {result.data}"
     assert moved[0]["before"] == original
     assert moved[0]["after"] != original, (

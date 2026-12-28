@@ -111,6 +111,26 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
             "after a doubtful rc the loop counts the box's live pytest processes before retrying")
         assert "LANDED" in loop, "adopting a launch that actually landed must be announced"
 
+    def test_a_session_whose_compositor_cannot_paint_windows_is_not_driven(self):
+        """A blind compositor turns every visual check into a lie about the product.
+
+        Measured 2026-12-28 (final5, `a17d03`, and the two runs before it): the journal of the boot the
+        run lived on carried 24 `Failed to render texture ... import for wrong devices` lines - on this
+        hybrid-GPU box the compositor failed to import the clients' nvidia-modified buffers, so windows
+        **existed but painted nothing**: launches changed only 18x6 px, sidebars OCRed to punctuation,
+        and a slider crop was read as "abstract lines and dots".  Red verdicts from that session would
+        have accused the product of the harness's GPU state.  The driver asks the journal, reboots once
+        (the known lever; earlier boots of the same day painted fine), re-asks, and refuses if still blind.
+        """
+        text = DRIVER.read_text()
+        assert "Failed to render texture" in text, (
+            "the render-health probe greps the journal for the exact compositor failure")
+        assert "REFUSING to launch: this session's compositor" in text, (
+            "a session still blind after one reboot ends the attempt with the reason named")
+        gate = text.split("render_failures()")[1].split("BEFORE=")[0]
+        assert gate.count("render_failures") >= 2, (
+            "the check re-asks after the reboot - one sighting triggers the lever, two end the attempt")
+
     def test_the_driver_hands_the_watcher_a_baseline_captured_before_the_launch(self):
         """'Has the pointer moved?' only means something if 'moved from what' predates the run.
 

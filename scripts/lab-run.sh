@@ -99,6 +99,38 @@ for i in $(seq 1 16); do
   sleep 30
 done
 timeout 400 "${SSH[@]}" "$HOST" 'cd ~/gui-testing && bash scripts/wait_for_session.sh 2>&1 | tail -1'
+
+# A session on this hybrid-GPU box can come up with a compositor that cannot import its clients' buffers:
+# the journal fills with `Failed to render texture ... import for wrong devices` (24 of them during
+# final5's window, boot of 02:38).  The windows then EXIST - the app is alive, clicks reach it - but paint
+# nothing, and every visual verdict silently degrades: sidebars OCR to punctuation, slider crops read as
+# "abstract lines and dots", launches change only 18x6 px.  That is lab state, not a product fault, and
+# the known lever is a reboot (earlier boots of the same day painted fine).  The suite must not be driven
+# into a blind session, so the boot is asked directly (the user can read the journal on these boxes,
+# measured), given one reboot, and re-asked; a session that is still blind ends the attempt with the
+# reason named - a red from a blind compositor would be a lie about the product.
+render_failures() {
+  timeout 60 "${QUIET[@]}" "$HOST" 'c=$(journalctl -b --no-pager 2>/dev/null | grep -c "Failed to render texture"); [ -n "$c" ] || c=unknown; echo "$c"' 2>/dev/null
+}
+rf="$(render_failures)"
+if [[ "${rf}" =~ ^[1-9] ]]; then
+  echo "compositor render check: $rf failed buffer imports this boot - the known lever is a reboot; rebooting once and re-asking"
+  printf '%s\n' system76 | timeout 60 "${QUIET[@]}" "$HOST" \
+    'sudo -n /usr/local/libexec/gui-testing-privileged reboot 2>/dev/null || (echo system76 | sudo -S reboot) ' >/dev/null 2>&1
+  for i in $(seq 1 16); do
+    if timeout 40 "${QUIET[@]}" "$HOST" 'true' 2>/dev/null; then echo "  back after $i probe(s)"; break; fi
+    sleep 30
+  done
+  timeout 400 "${SSH[@]}" "$HOST" 'cd ~/gui-testing && bash scripts/wait_for_session.sh 2>&1 | tail -1' >/dev/null 2>&1
+  rf="$(render_failures)"
+  if [[ "${rf}" =~ ^[1-9] ]]; then
+    echo "REFUSING to launch: this session's compositor still has $rf failed buffer imports after a reboot." >&2
+    echo "  Windows exist but paint nothing, so every visual verdict would be a lie about the product (measured: final5/a17d03).  Lab state, not a product fault: fix the GPU/session state and re-run." >&2
+    exit 4
+  fi
+fi
+echo "compositor render health: $rf failed imports this boot"
+
 BEFORE="$(timeout 120 "${QUIET[@]}" "$HOST" 'cat ~/.local/share/gui-testing/last-run 2>/dev/null')"
 echo "### pointer before this run: ${BEFORE:-none}"
 
