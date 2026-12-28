@@ -92,6 +92,85 @@ def set_positions(wanted: dict[str, tuple[int, int]], *, timeout: float = 20.0,
     return {"wanted": wanted, "got": got, "restored": got == wanted, "calls": calls}
 
 
+def layout_report_boxes() -> dict[str, Any]:
+    """Classify the current arrangement: CONTIGUOUS, GAP, OVERLAP, or MIRROR-LIKE.
+
+    Asked 2026-12-28, after the harness itself produced an overlap on 26.04: a disabled head KEEPS
+    its `Position`, the enabled panel was moved to (0,0) to repair a geometry read, and re-enabling
+    the first head landed two enabled outputs on the same origin - the compositor accepted it and
+    the physical displays overlapped.  A multi-display claim is only testable if the harness can
+    say what an arrangement **is**:
+
+    * two rectangles intersecting with neither position nor size equal  -> OVERLAP (an invalid
+      layout; equal position **and** size is a mirror configuration, which is legitimate);
+    * rectangles disjoint but not tiling their bounding box             -> GAP;
+    * otherwise (edges meet, box is exactly covered)                    -> CONTIGUOUS.
+
+    Rectangles are logical (position + `logical` size), the units the compositor itself places in.
+    """
+    boxes: dict[str, tuple[int, int, int, int]] = {}
+    for output in enabled_outputs(cosmic_randr()):
+        w, h = output.logical
+        x, y = output.position
+        boxes[output.name] = (x, y, w, h)
+
+    def inter(a, b) -> tuple[int, int, int, int]:
+        left, top = max(a[0], b[0]), max(a[1], b[1])
+        right, bottom = min(a[0] + a[2], b[0] + b[2]), min(a[1] + a[3], b[1] + b[3])
+        return (left, top, max(0, right - left), max(0, bottom - top))
+
+    names = sorted(boxes)
+    overlap_px = 0
+    overlap_pair: tuple[str, str] | None = None
+    identical = False
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            ra, rb = boxes[a], boxes[b]
+            ix, iy, iw, ih = inter(ra, rb)
+            if iw > 0 and ih > 0:
+                overlap_px += iw * ih
+                if ra == rb:
+                    identical = True
+                elif overlap_pair is None:
+                    overlap_pair = (a, b)
+    if overlap_px:
+        cls = "MIRROR-LIKE" if identical and overlap_pair is None else "OVERLAP"
+        pair = overlap_pair or (names[:2] if len(names) >= 2 else None)
+        return {"outputs": boxes, "class": cls, "overlap_px": overlap_px, "pair": pair}
+    # No overlaps: the question is whether the heads TOUCH.  Different-height panels side by side
+    # leave an L-shaped hole in the bounding box - that is a normal layout, not a gap - so "gap"
+    # means disconnected rectangles, tested transitively, not "the bounding box is not exactly
+    # covered".  Two rectangles touch when an edge-to-edge distance is 0 and their projections on
+    # the other axis overlap.
+    def gap_between(a, b) -> tuple[int, int]:
+        ra, rb = boxes[a], boxes[b]
+        dx = max(rb[0] - (ra[0] + ra[2]), ra[0] - (rb[0] + rb[2]), 0)
+        dy = max(rb[1] - (ra[1] + ra[3]), ra[1] - (rb[1] + rb[3]), 0)
+        return dx, dy
+
+    def touches(a, b) -> bool:
+        dx, dy = gap_between(a, b)
+        ay_ov = min(boxes[a][1] + boxes[a][3], boxes[b][1] + boxes[b][3]) - max(boxes[a][1], boxes[b][1])
+        ax_ov = min(boxes[a][0] + boxes[a][2], boxes[b][0] + boxes[b][2]) - max(boxes[a][0], boxes[b][0])
+        return (dx == 0 and ay_ov > 0) or (dy == 0 and ax_ov > 0)
+
+    reached = {names[0]} if names else set()
+    frontier = list(reached)
+    while frontier:
+        a = frontier.pop()
+        for b in names:
+            if b not in reached and touches(a, b):
+                reached.add(b)
+                frontier.append(b)
+    unconnected = [b for b in names if b not in reached]
+    sep = None
+    if unconnected:
+        a, b = names[0], unconnected[0]
+        sep = gap_between(a, b)
+    return {"outputs": boxes, "class": "GAP" if unconnected else "CONTIGUOUS",
+            "overlap_px": 0, "pair": [a, b] if unconnected else None, "gap_px": sep}
+
+
 def set_enabled(name: str, want: bool, *, timeout: float = 10.0, settle: float = 1.5,
                 attempts: int = 2) -> dict[str, Any]:
     """Enable or disable one output with the compositor's own verb, and re-read it.
