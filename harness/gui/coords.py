@@ -200,6 +200,7 @@ def get_display_resolution() -> tuple[int, int]:
         primary_found = False
         enabled_modes: list[tuple[int, int]] = []
         current_enabled = False
+        source = "cosmic-randr"
         for line in lines:
             if not line.startswith(" ") and not line.startswith("\t") and line.strip() and "(" in line:
                 if current_display_pos == (0, 0) and current_mode:
@@ -243,9 +244,9 @@ def get_display_resolution() -> tuple[int, int]:
             # wherever it sits; with several, the honest answer is to let the other resolvers speak.
             if len(enabled_modes) == 1:
                 primary_mode = enabled_modes[0]
-                LAST_GEOMETRY_SOURCE = "cosmic-randr(single enabled output)"
+                source = "cosmic-randr(single enabled output)"
         if primary_mode is not None:
-            LAST_GEOMETRY_SOURCE = "cosmic-randr"
+            LAST_GEOMETRY_SOURCE = source
             return primary_mode
     except Exception:
         pass
