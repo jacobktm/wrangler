@@ -1,0 +1,304 @@
+"""The hub's store: what a run leaves behind, and what the hub is allowed to claim about it.
+
+Design rule carried from the harness: **the bundle is the record**.  Every status the hub shows comes from a
+collected `manifest.json`, never from a guess, and a run whose bundle is missing or partial says so in words.
+A hub that prints "passed" for something it never saw would be worse than no hub at all, because it would be
+the first thing someone believed.
+
+Layout (all under one root, so the whole thing is one rsync/backup):
+
+    <root>/runs/<host>/<run_id>/bundle/     the collected bundle (items/, manifest.json, test_report.txt)
+    <root>/runs/<host>/<run_id>/meta.json   how the run was asked for, and the version evidence
+    <root>/runs/<host>/<run_id>/versions.txt  `apt-cache policy` output, verbatim
+    <root>/jobs/<job_id>.json               submitted work, queued through done
+    <root>/manual/<entry_id>.json           manually-driven checklist items, with their evidence
+    <root>/resources/                       files boxes pull (probe noises and friends)
+
+Version evidence is not decoration.  On this OS the package version carries the source commit
+(`1.12.0~1795559883~24.04~33991c1`), so "which build produced this verdict" is answerable from the store alone.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+#: Packages whose version identifies the thing under test.  The hub records these for every run and every
+#: manual registration; a reviewer can always ask "which cosmic-settings commit produced this row".
+VERSION_PACKAGES = (
+    "cosmic-settings",
+    "cosmic-panel",
+    "cosmic-comp",
+    "cosmic-launcher",
+    "cosmic-applets",
+    "cosmic-bg",
+)
+
+#: The lab's own address space.  Submitting is the one hub action that touches a machine, so it is bounded:
+#: a hub on a shared network must not become a way to ssh somewhere arbitrary.
+ALLOWED_HOST_PATTERNS = (
+    re.compile(r"^10\.17\.\d+\.\d+$"),
+    re.compile(r"^(lab|system76|pi)[-\w]*\.(local|lan)$"),
+)
+
+STATUS_ORDER = ("passed", "failed", "skipped", "unknown", "not_run", "deselected")
+
+
+def hub_root(default: str | None = None) -> Path:
+    """Where the store lives: `GUI_TESTING_HUB_ROOT`, else `~/hub/store`."""
+    return Path(os.environ.get("GUI_TESTING_HUB_ROOT") or default or (Path.home() / "hub" / "store")).expanduser()
+
+
+class Store:
+    def __init__(self, root: Path | str | None = None):
+        self.root = Path(root) if root else hub_root()
+        (self.root / "runs").mkdir(parents=True, exist_ok=True)
+        (self.root / "jobs").mkdir(parents=True, exist_ok=True)
+        (self.root / "manual").mkdir(parents=True, exist_ok=True)
+        (self.root / "resources").mkdir(parents=True, exist_ok=True)
+
+    # ---------- runs ----------
+
+    def run_dir(self, host: str, run_id: str) -> Path:
+        return self.root / "runs" / _slug(host) / _slug(run_id)
+
+    def save_run(self, host: str, run_id: str, meta: dict[str, Any]) -> Path:
+        directory = self.run_dir(host, run_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        _write_json(directory / "meta.json", meta)
+        return directory
+
+    def read_meta(self, host: str, run_id: str) -> dict[str, Any]:
+        return _read_json(self.run_dir(host, run_id) / "meta.json")
+
+    def read_manifest(self, host: str, run_id: str) -> dict[str, Any] | None:
+        """The bundle's own manifest, if the bundle made it into the store.
+
+        `None` is a state, not a crash: a run whose collection failed has no manifest, and the pages say
+        "no bundle" rather than treating that as an empty run.
+        """
+        for candidate in (self.run_dir(host, run_id) / "bundle" / "manifest.json",
+                          self.run_dir(host, run_id) / "manifest.json"):
+            if candidate.is_file():
+                return _read_json(candidate)
+        return None
+
+    def runs(self, host: str | None = None) -> list[dict[str, Any]]:
+        """Every stored run, newest first, each with its meta and (if present) manifest summary merged in."""
+        out: list[dict[str, Any]] = []
+        hosts = [self.root / "runs" / _slug(host)] if host else sorted((self.root / "runs").iterdir())
+        for host_dir in hosts:
+            if not host_dir.is_dir():
+                continue
+            for run_dir in sorted(host_dir.iterdir(), reverse=True):
+                meta_path = run_dir / "meta.json"
+                if not run_dir.is_dir() or not meta_path.is_file():
+                    continue
+                meta = _read_json(meta_path)
+                manifest = self.read_manifest(meta.get("host", host_dir.name), run_dir.name)
+                if manifest:
+                    meta["run_status"] = manifest.get("status")
+                    meta["summary"] = manifest.get("summary") or {}
+                    meta["items"] = len(manifest.get("tests") or [])
+                    meta["has_bundle"] = True
+                else:
+                    meta["run_status"] = meta.get("run_status") or "unknown"
+                    meta["has_bundle"] = False
+                meta.setdefault("run_id", run_dir.name)
+                out.append(meta)
+        out.sort(key=lambda m: str(m.get("started") or ""), reverse=True)
+        return out
+
+    def boxes(self) -> list[dict[str, Any]]:
+        """One row per box, counted from the runs on disk - no separate box registry to drift."""
+        by_host: dict[str, dict[str, Any]] = {}
+        for meta in self.runs():
+            host = str(meta.get("host") or "unknown")
+            row = by_host.setdefault(host, {"host": host, "runs": 0, "last": None,
+                                           "last_status": None, "passed": 0, "failed": 0,
+                                           "skipped": 0, "unknown": 0})
+            row["runs"] += 1
+            if row["last"] is None or str(meta.get("started") or "") > str(row["last"]):
+                row["last"] = meta.get("started")
+                row["last_status"] = meta.get("run_status")
+            summary = meta.get("summary") or {}
+            for key in ("passed", "failed", "skipped", "unknown"):
+                row[key] += int(summary.get(key) or 0)
+        return sorted(by_host.values(), key=lambda row: row["host"])
+
+    # ---------- jobs ----------
+
+    def create_job(self, job: dict[str, Any]) -> Path:
+        job_id = job["id"]
+        path = self.root / "jobs" / f"{_slug(job_id)}.json"
+        _write_json(path, job)
+        os.chmod(path, 0o600)  # a submitted password lives in here until the job finishes
+        return path
+
+    def job(self, job_id: str) -> dict[str, Any]:
+        return _read_json(self.root / "jobs" / f"{_slug(job_id)}.json")
+
+    def update_job(self, job_id: str, **changes: Any) -> dict[str, Any]:
+        current = self.job(job_id)
+        current.update(changes)
+        path = self.root / "jobs" / f"{_slug(job_id)}.json"
+        _write_json(path, current)
+        os.chmod(path, 0o600)
+        return current
+
+    def jobs(self, state: str | None = None) -> list[dict[str, Any]]:
+        out = []
+        for path in sorted((self.root / "jobs").glob("*.json"), reverse=True):
+            job = _read_json(path)
+            if state is None or job.get("state") == state:
+                job.pop("password", None)  # the list pages never show a secret
+                out.append(job)
+        return out
+
+    def claim_next_job(self) -> dict[str, Any] | None:
+        """Take the oldest queued job.  One worker, one job at a time: a lab box runs one suite at a time,
+        and two hub workers launching into the same desktop is the interleaving failure the harness already
+        refuses locally."""
+        queued = [job for job in sorted(self.jobs(), key=lambda job: str(job.get("created") or ""))
+                  if job.get("state") == "queued"]
+        if not queued:
+            return None
+        job_id = queued[0]["id"]
+        path = self.root / "jobs" / f"{_slug(job_id)}.json"
+        lock = path.with_suffix(".lock")
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            return None
+        os.close(fd)
+        try:
+            return self.update_job(job_id, state="running", claimed=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+        finally:
+            lock.unlink(missing_ok=True)
+
+    def drop_job_secret(self, job_id: str) -> None:
+        """Forget the submitted password the moment the work is done with it."""
+        current = self.job(job_id)
+        current.pop("password", None)
+        _write_json(self.root / "jobs" / f"{_slug(job_id)}.json", current)
+
+    # ---------- manual registry ----------
+
+    def create_manual(self, entry: dict[str, Any]) -> Path:
+        path = self.root / "manual" / f"{_slug(entry['id'])}.json"
+        _write_json(path, entry)
+        return path
+
+    def manual(self, entry_id: str) -> dict[str, Any]:
+        return _read_json(self.root / "manual" / f"{_slug(entry_id)}.json")
+
+    def update_manual(self, entry_id: str, **changes: Any) -> dict[str, Any]:
+        current = self.manual(entry_id)
+        current.update(changes)
+        _write_json(self.root / "manual" / f"{_slug(entry_id)}.json", current)
+        return current
+
+    def manuals(self) -> list[dict[str, Any]]:
+        return sorted((_read_json(path) for path in (self.root / "manual").glob("*.json")),
+                      key=lambda entry: str(entry.get("started") or ""), reverse=True)
+
+    # ---------- resources ----------
+
+    def resource_dir(self) -> Path:
+        return self.root / "resources"
+
+    def resources(self) -> list[dict[str, Any]]:
+        out = []
+        for path in sorted(self.resource_dir().iterdir()) if self.resource_dir().is_dir() else []:
+            if path.is_file():
+                out.append({"name": path.name, "bytes": path.stat().st_size,
+                            "sha256": _sha256(path)})
+        return out
+
+
+# ---------------------------------------------------------------- version evidence
+
+
+def parse_version_commit(version: str) -> str | None:
+    """The source commit out of a Pop/COSMIC package version.
+
+    `1.12.0~1795559883~24.04~33991c1` -> `33991c1`.  The suffix is the last `~`-separated field and it is a
+    hex string; anything else (a plain `1.2.3`, or `1.12.0-1`) has no commit and answers None rather than
+    inventing one.
+    """
+    if "~" not in version:
+        return None
+    tail = version.rsplit("~", 1)[-1].strip()
+    return tail if re.fullmatch(r"[0-9a-f]{7,40}", tail) else None
+
+
+def parse_apt_policy(text: str) -> dict[str, dict[str, Any]]:
+    """Read the `apt-cache policy <pkg>...` output into {package: {installed, candidate, commit}}.
+
+    Verbatim output is what gets archived (store/…/versions.txt); this parser only makes it indexable.  A
+    package line that is absent from the output stays absent here - "we did not record it" and "it is not
+    installed" are different facts and the archive keeps both readable.
+    """
+    found: dict[str, dict[str, Any]] = {}
+    current: str | None = None
+    for line in text.splitlines():
+        if not line.startswith(" ") and line.rstrip().endswith(":"):
+            current = line.rstrip()[:-1].strip()
+            found[current] = {"installed": None, "candidate": None, "commit": None}
+        elif current and line.strip().startswith(("Installed:", "Candidate:")):
+            key, _, value = line.strip().partition(":")
+            value = value.strip()
+            if value in ("", "none", "(none)"):
+                continue
+            found[current][key.lower()] = value
+            commit = parse_version_commit(value)
+            if commit and not found[current]["commit"]:
+                found[current]["commit"] = commit
+    return found
+
+
+def version_evidence_text(packages: tuple[str, ...] = VERSION_PACKAGES) -> str:
+    """The command a person would type, recorded here so the store and the shell agree."""
+    return f"apt-cache policy {' '.join(packages)}"
+
+
+# ---------------------------------------------------------------- helpers
+
+
+def _slug(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value).strip())
+    return cleaned or "unnamed"
+
+
+def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
+    os.replace(tmp, path)  # a reader never sees half a file
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError as error:
+        return {"_unreadable": str(error), "_path": str(path)}
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(65536), b""):
+            digest.update(block)
+    return digest.hexdigest()[:16]
+
+
+def host_allowed(host: str) -> bool:
+    """The submit gate.  Exact lab shapes only: a hub that will ssh to anything is a liability."""
+    return any(pattern.fullmatch(host.strip()) for pattern in ALLOWED_HOST_PATTERNS)

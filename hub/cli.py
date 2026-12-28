@@ -1,0 +1,95 @@
+"""Command-line pieces of the hub that are not the server.
+
+    python3 -m hub collect   <user@host> <run_id>     pull one bundle a hand-run already produced
+    python3 -m hub seed-resources                    copy the repo's assets into the store for /resources
+
+Both matter for the same reason: a run that lives only on a lab box is evidence nobody reviews.  `collect`
+works for runs started by `scripts/lab-run.sh` directly (the way I usually work) as well as runs the hub
+started itself.
+"""
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from hub.store import Store, parse_apt_policy, version_evidence_text
+from hub.worker import SSH_OPTIONS, version_evidence
+
+ASSET_SOURCES = ("assets",)
+
+
+def collect(store: Store, target: str, run_id: str, *, log_name: str | None = None) -> dict:
+    host = target.split("@")[-1]
+    user = target.split("@")[0] if "@" in target else "system76"
+    dest = store.run_dir(host, run_id) / "bundle"
+    dest.mkdir(parents=True, exist_ok=True)
+    pulled = subprocess.run(["rsync", "-a", "-c", "--info=stats1",
+                             f"{target}:gui-testing/artifacts/{run_id}/", str(dest) + "/"],
+                            capture_output=True, text=True)
+    if log_name:
+        subprocess.run(["rsync", "-a", "-c", f"{target}:logs/{log_name}.log", str(dest) / "run.log"],
+                       capture_output=True, text=True)
+    manifest = store.read_manifest(host, run_id) or {}
+    raw, parsed = version_evidence(host, user)
+    (store.run_dir(host, run_id) / "versions.txt").write_text(raw, encoding="utf-8")
+    meta = {"run_id": run_id, "host": host, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "collected": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "run_status": manifest.get("status"),
+            "summary": manifest.get("summary") or {}, "selection": (manifest.get("metadata") or {}).get("args"),
+            "suite": (manifest.get("metadata") or {}).get("suite"),
+            "versions": parsed, "versions_raw": raw, "versions_command": version_evidence_text(),
+            "rsync_rc": pulled.returncode, "rsync_tail": pulled.stdout[-400:]}
+    store.save_run(host, run_id, meta)
+    return meta
+
+
+def seed_resources(store: Store, repo: Path) -> list[str]:
+    """Copy the repo's assets into the store.  The repo copy is the seed (design: cache -> hub -> repo ->
+    synthesized), so the hub's copy and the tree's copy start from the same bytes and then diverge openly."""
+    copied: list[str] = []
+    for name in ASSET_SOURCES:
+        source = repo / name
+        if not source.is_dir():
+            continue
+        for path in sorted(source.iterdir()):
+            if path.is_file():
+                shutil.copy2(path, store.resource_dir() / path.name)
+                copied.append(path.name)
+    return copied
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python3 -m hub")
+    parser.add_argument("--root", default=None)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    collect_parser = sub.add_parser("collect", help="pull one run's bundle into the store")
+    collect_parser.add_argument("target", help="user@host")
+    collect_parser.add_argument("run_id")
+    collect_parser.add_argument("--log", default=None, help="box-side log name to collect with the bundle")
+
+    sub.add_parser("seed-resources", help="copy repo assets into the store's resources")
+
+    args = parser.parse_args(argv)
+    store = Store(args.root)
+    repo = Path(__file__).resolve().parent.parent
+
+    if args.command == "collect":
+        meta = collect(store, args.target, args.run_id, log_name=args.log)
+        print(f"collected {args.run_id} from {args.target}: status {meta['run_status']}, "
+              f"summary {meta['summary']}, rsync rc={meta['rsync_rc']}")
+        print(f"store: {store.run_dir(meta['host'], args.run_id)}")
+        if not meta["versions"]:
+            print("no version evidence parsed - the box answered something unexpected to "
+                  f"{version_evidence_text()}", file=sys.stderr)
+        return 0 if meta["rsync_rc"] == 0 else 1
+    copied = seed_resources(store, repo)
+    print(f"seeded {len(copied)} resource(s) into {store.resource_dir()}: {', '.join(copied) or '(none)'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

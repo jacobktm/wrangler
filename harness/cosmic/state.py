@@ -107,6 +107,82 @@ def snapshot_config(root: Path | str = CONFIG_ROOT) -> dict[str, list[Any]]:
     return state
 
 
+def snapshot_config_contents(root: Path | str = CONFIG_ROOT) -> dict[str, bytes]:
+    """The same tree with the bytes kept, which is what a restore needs.
+
+    A hash proves something changed; only the bytes can put it back.  This tree is a handful of small
+    text files (`'Never'`, `false`, `1.0`), so keeping the contents costs nothing a hash saved.
+    """
+    base = Path(root).expanduser()
+    contents: dict[str, bytes] = {}
+    if not base.is_dir():
+        return contents
+    for path in sorted(base.rglob("*")):
+        if not path.is_file():
+            continue
+        try:
+            contents[str(path.relative_to(base))] = path.read_bytes()
+        except OSError:
+            continue
+    return contents
+
+
+def restore_config_contents(root: Path | str = CONFIG_ROOT,
+                            contents: dict[str, bytes] | None = None) -> dict[str, Any]:
+    """Put the config tree back to a recorded snapshot: rewrite changed files, remove created ones.
+
+    This is the difference between **reporting** residue and **leaving none**.  Measured 2026-12-28 on the
+    pristine 24.04 overlay (bundle `20261228T192022Z-1d5d0b`): the session's residue check listed six keys
+    that were absent before the run and stored after it (`Panel/v1/autohide None -> 'Never'`, `size None ->
+    'XS'`, `show_seconds None -> 'false'` and friends), and a second look at the box found **eleven** such
+    files - the check only watched the six names it was written with.  A report with a fixed key list cannot
+    prove a clean box; restoring the whole tree and re-measuring can.
+
+    Removing a file is the correct way back for a COSMIC setting: these files store the *override*, and a
+    key that was absent means the default.  Deleting an override is not deleting a user's data - it is the
+    absence the box was found in.
+
+    The safety valve is the empty snapshot.  A snapshot that came back empty (unreadable root, wrong path,
+    a session that started before the tree existed) would make this delete every setting on the box, so an
+    empty snapshot restores nothing and says why.
+    """
+    base = Path(root).expanduser()
+    report: dict[str, Any] = {"rewrote": [], "removed": [], "failed": [], "note": None}
+    if not contents:
+        report["note"] = "empty snapshot: refusing to delete a config tree on the strength of nothing"
+        return report
+
+    current = set(snapshot_config_contents(base))
+    wanted = set(contents)
+    for rel in sorted(wanted - current):
+        path = base / rel
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(contents[rel])
+            report["rewrote"].append(rel)
+        except OSError as error:
+            report["failed"].append(f"{rel}: recreated: {error}")
+    for rel in sorted(current & wanted):
+        path = base / rel
+        try:
+            if path.read_bytes() != contents[rel]:
+                path.write_bytes(contents[rel])
+                report["rewrote"].append(rel)
+        except OSError as error:
+            report["failed"].append(f"{rel}: rewrite: {error}")
+    for rel in sorted(current - wanted):
+        path = base / rel
+        try:
+            path.unlink()
+            report["removed"].append(rel)
+        except OSError as error:
+            report["failed"].append(f"{rel}: remove: {error}")
+    after = snapshot_config(base)
+    before = {rel: [len(data), hashlib.sha1(data).hexdigest()[:12]] for rel, data in contents.items()}
+    report["matches_snapshot"] = after == before
+    return report
+
+
 def config_key_exists(root: Path | str, key: str) -> bool:
     """Whether one named config key exists, for tests that assert on a key by name."""
     return (Path(root).expanduser() / key).is_file()

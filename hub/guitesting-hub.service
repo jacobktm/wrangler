@@ -1,0 +1,32 @@
+[Unit]
+Description=COSMIC testing hub (pages, submissions, collector)
+Documentation=file:///srv/hub-app/harness/docs/hub-design.md
+After=network-online.target zfs-import.target zfs-mount.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=system76
+Group=system76
+WorkingDirectory=/srv/hub-app/harness
+# The store lives on the ZFS pool; the code lives on the application disk.  Keeping those separate is the
+# whole point of the split: a storage fault cannot take down the code that reads the storage.
+Environment=GUI_TESTING_HUB_ROOT=/srv/hub-store
+Environment=PYTHONDONTWRITEBYTECODE=1
+# The ssh password the worker feeds to the arm step is in a 0600 file, not in this unit: unit files are
+# world-readable, and a hub that leaks its own lab password is a self-inflicted incident.
+EnvironmentFile=/etc/guitesting-hub/env
+ExecStart=/usr/bin/python3 -m hub.serve --repo /srv/hub-app/harness --port 8080
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ReadWritePaths=/srv/hub-store
+MemoryMax=2G
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

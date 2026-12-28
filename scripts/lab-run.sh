@@ -116,7 +116,10 @@ if [[ $? -ne 0 ]]; then
 fi
 
 echo "### $HOST: arm (passphrase on stdin; its reboot cuts the ssh, rc=255 is expected)"
-printf '%s\n' system76 | timeout 600 "${QUIET[@]}" "$HOST" \
+# The password is a parameter now because the hub submits runs with a password a person typed into a form.
+# It defaults to the lab password so hand use is unchanged; nothing here ever prints it.
+SSH_PASSWORD="${GUI_TESTING_SSH_PASSWORD:-system76}"
+printf '%s\n' "$SSH_PASSWORD" | timeout 600 "${QUIET[@]}" "$HOST" \
   'cd ~/gui-testing && bash scripts/arm_gui_session.sh > ~/logs/arm.log 2>&1; echo "arm rc=$?"; tail -3 ~/logs/arm.log'
 echo "ssh rc=$?"
 
@@ -141,8 +144,10 @@ render_failures() {
 rf="$(render_failures)"
 if [[ "${rf}" =~ ^[1-9] ]]; then
   echo "compositor render check: $rf failed buffer imports this boot - the known lever is a reboot; rebooting once and re-asking"
-  printf '%s\n' system76 | timeout 60 "${QUIET[@]}" "$HOST" \
-    'sudo -n /usr/local/libexec/gui-testing-privileged reboot 2>/dev/null || (echo system76 | sudo -S reboot) ' >/dev/null 2>&1
+  # stdin, not the command line: `echo <pw> | sudo -S` in the remote command puts the password in the box's
+  # process list, where any local user (or a `ps` in an artifact) can read it.
+  printf '%s\n' "$SSH_PASSWORD" | timeout 60 "${QUIET[@]}" "$HOST" \
+    'read -r pw; sudo -n /usr/local/libexec/gui-testing-privileged reboot 2>/dev/null || printf "%s\n" "$pw" | sudo -S reboot' >/dev/null 2>&1
   for i in $(seq 1 16); do
     if timeout 40 "${QUIET[@]}" "$HOST" 'true' 2>/dev/null; then echo "  back after $i probe(s)"; break; fi
     sleep 30

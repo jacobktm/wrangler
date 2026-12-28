@@ -1,0 +1,238 @@
+"""The hub process: pages, submissions, resources, and the worker that turns a submission into a collected run.
+
+    python3 -m hub.serve --repo ~/gui-testing --port 8080        # serve (and work the queue)
+    python3 -m hub.collect <user@host> <run_id>                  # pull one run done by lab-run.sh by hand
+    python3 -m hub.seed-resources                                # copy repo assets/ into the store's resources
+
+The worker runs **one job at a time**.  That is not a throughput choice: a lab box has one desktop, and two
+suites in one desktop interleave windows and evidence (measured on 2026-12-27 with two launches I started
+myself - bundles 9eb06e/9dfefd - where each run closed the other's settings window and one cleanup reboot
+killed the other mid-collection).  The hub must not be able to do that to a box by itself.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
+
+from hub import render
+from hub.store import Store, host_allowed
+from hub.worker import process_job, start_manual_evidence
+
+
+class Hub:
+    def __init__(self, repo: Path, store: Store):
+        self.repo = repo
+        self.store = store
+        self.working = False
+
+
+def _form(handler: BaseHTTPRequestHandler) -> dict[str, str]:
+    length = int(handler.headers.get("Content-Length") or 0)
+    raw = handler.rfile.read(length).decode("utf-8", "replace") if length else ""
+    fields = {key: values[-1] for key, values in parse_qs(raw, keep_blank_values=True).items()}
+    if not fields and raw.lstrip().startswith("{"):
+        try:
+            fields = {key: str(value) for key, value in json.loads(raw).items()}
+        except json.JSONDecodeError:
+            pass
+    return fields
+
+
+class Handler(BaseHTTPRequestHandler):
+    hub: Hub
+
+    # ---------- plumbing ----------
+
+    def log_message(self, fmt, *args):  # quieter, and every line names the store it is serving
+        print(f"[hub] {self.address_string()} {fmt % args}", flush=True)
+
+    def _send(self, status: int, body: bytes, content_type: str = "text/html; charset=utf-8") -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _page(self, html: str) -> None:
+        self._send(200, html.encode("utf-8"))
+
+    def _redirect(self, location: str) -> None:
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.end_headers()
+
+    # ---------- GET ----------
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        parts = [unquote(part) for part in parsed.path.split("/") if part]
+        store = self.hub.store
+        if not parts:
+            self._page(render.index(store))
+        elif parts[0] == "box" and len(parts) == 2:
+            self._page(render.box(store, parts[1]))
+        elif parts[0] == "run" and len(parts) == 3:
+            self._page(render.run(store, parts[1], parts[2]))
+        elif parts[0] == "jobs":
+            self._page(render.jobs(store))
+        elif parts[0] == "manual" and len(parts) == 1:
+            self._page(render.manual_list(store))
+        elif parts[0] == "manual" and len(parts) == 2:
+            self._page(render.manual_entry(store, parts[1]))
+        elif parts[0] == "resources" and len(parts) == 1:
+            self._page(render.resources(store))
+        elif parts[0] == "resources" and len(parts) == 2:
+            self._serve_file(store.resource_dir() / parts[1], store.resource_dir())
+        elif parts[0] == "bundle" and len(parts) >= 3:
+            root = store.run_dir(parts[1], parts[2])
+            target = root.joinpath(*parts[3:]) if len(parts) > 3 else root
+            self._serve_bundle(root, target, parts)
+        else:
+            self._send(404, render.page("not found", "<p>no such page</p>").encode())
+
+    def _serve_file(self, path: Path, within: Path) -> None:
+        within = within.resolve()
+        resolved = path.resolve()
+        if not resolved.is_file() or not str(resolved).startswith(str(within) + "/"):
+            self._send(404, b"not found")
+            return
+        ctype = ("text/plain; charset=utf-8" if resolved.suffix in
+                 (".txt", ".json", ".log", ".csv", ".md") else "application/octet-stream")
+        self._send(200, resolved.read_bytes(), ctype)
+
+    def _serve_bundle(self, root: Path, target: Path, parts: list[str]) -> None:
+        """Files inside one collected bundle, with a listing for each directory - the chain from a verdict
+        to a frame is links all the way down, and nothing outside this run's directory is reachable."""
+        root, target = root.resolve(), target.resolve()
+        if not str(target).startswith(str(root)):
+            self._send(404, b"outside the bundle")
+            return
+        if target.is_dir():
+            names = sorted(p.name + ("/" if p.is_dir() else "") for p in target.iterdir())
+            base = "/".join(["", *parts[:3], *[p for p in parts[3:]]]).rstrip("/")
+            self._page(render.directory_listing(target.name, base, names))
+        elif target.is_file():
+            self._serve_file(target, root)
+        else:
+            self._send(404, b"no such file in this bundle")
+
+    # ---------- POST ----------
+
+    def do_POST(self) -> None:
+        parts = [unquote(part) for part in urlparse(self.path).path.split("/") if part]
+        store, fields = self.hub.store, _form(self)
+        if parts == ["submit"]:
+            self._submit(fields)
+        elif parts == ["manual", "register"]:
+            self._manual_register(fields)
+        elif len(parts) == 3 and parts[0] == "manual" and parts[2] in ("record", "close"):
+            self._manual_update(parts[1], parts[2], fields)
+        else:
+            self._send(404, b"no such action")
+
+    def _submit(self, fields: dict[str, str]) -> None:
+        host = (fields.get("host") or "").strip()
+        if not host_allowed(host):
+            self._send(400, render.page(
+                "refused", f"<div class='banner'>host {host!r} is not in the lab range.  The hub only submits "
+                           "to lab addresses - a machine that will ssh anywhere on request is a liability, not "
+                           "a convenience.</div>").encode())
+            return
+        if self.hub.working or any(job.get("state") in ("queued", "running") for job in self.hub.store.jobs()):
+            self._send(409, render.page("busy", "<div class='banner'>A job is already queued or running.  "
+                                                "One suite per box, and the hub does not know which box you "
+                                                "mean until it is free.</div>").encode())
+            return
+        job = {"id": f"job-{time.strftime('%Y%m%dT%H%M%SZ')}", "state": "queued",
+               "host": host, "user": (fields.get("user") or "system76").strip(),
+               "password": fields.get("password") or "", "suite": fields.get("suite") or "cosmic-settings",
+               "tests": fields.get("tests") or "", "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+               "created_epoch": int(time.time())}
+        self.hub.store.create_job(job)
+        self._redirect("/jobs")
+
+    def _manual_register(self, fields: dict[str, str]) -> None:
+        box_host = (fields.get("box") or "").strip()
+        if not host_allowed(box_host):
+            self._send(400, b"box not in lab range")
+            return
+        entry = {"id": f"man-{time.strftime('%Y%m%dT%H%M%SZ')}", "box": box_host,
+                 "user": (fields.get("user") or "system76").strip(),
+                 "operator": (fields.get("operator") or "unknown").strip(),
+                 "items": [item.strip() for item in (fields.get("items") or "").split(",") if item.strip()],
+                 "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "ended": None, "state": "open",
+                 "verdicts": {}, "notes": {}}
+        self.hub.store.create_manual(entry)
+        threading.Thread(target=start_manual_evidence, args=(self.hub.store, self.hub.repo, entry),
+                         daemon=True).start()
+        self._redirect(f"/manual/{entry['id']}")
+
+    def _manual_update(self, entry_id: str, action: str, fields: dict[str, str]) -> None:
+        entry = self.hub.store.manual(entry_id)
+        if not entry:
+            self._send(404, b"no such manual entry")
+            return
+        if action == "record":
+            item_id = (fields.get("item") or "").strip()
+            if item_id:
+                entry.setdefault("verdicts", {})[item_id] = (fields.get("verdict") or "cannot tell").strip()
+                entry.setdefault("notes", {})[item_id] = fields.get("note") or ""
+                self.hub.store.update_manual(entry_id, verdicts=entry["verdicts"], notes=entry["notes"])
+        else:
+            self.hub.store.update_manual(entry_id, state="closed",
+                                         ended=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+        self._redirect(f"/manual/{entry_id}")
+
+
+def worker_loop(hub: Hub, stop: threading.Event) -> None:
+    while not stop.is_set():
+        job = hub.store.claim_next_job()
+        if job:
+            hub.working = True
+            try:
+                meta = process_job(hub.store, hub.repo, job)
+                hub.store.update_job(job["id"], state="done", run_id=meta.get("run_id"),
+                                     finished=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                     note=meta.get("error") or f"status {meta.get('run_status')}")
+            except Exception as error:  # a failed job says so; it never disappears into a thread
+                hub.store.update_job(job["id"], state="failed", error=f"{type(error).__name__}: {error}")
+            finally:
+                hub.store.drop_job_secret(job["id"])
+                hub.working = False
+        else:
+            stop.wait(15)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="the COSMIC testing hub")
+    parser.add_argument("--repo", default=str(Path(__file__).resolve().parent.parent),
+                        help="harness checkout the hub deploys from")
+    parser.add_argument("--root", default=None, help="store root (default ~/hub/store)")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--no-worker", action="store_true", help="serve pages only")
+    args = parser.parse_args()
+
+    store = Store(args.root)
+    hub = Hub(Path(args.repo).expanduser(), store)
+    Handler.hub = hub
+    stop = threading.Event()
+    if not args.no_worker:
+        threading.Thread(target=worker_loop, args=(hub, stop), daemon=True).start()
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"[hub] serving {store.root} from {args.repo} on :{args.port} "
+          f"(worker {'on' if not args.no_worker else 'off'})", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        stop.set()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
