@@ -407,11 +407,9 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
                 return next((e for e in measured["entries"]
                              if flavor.normalize_profile(str(e.get("label") or "").lower()) == target), None)
 
-            def aim_click(box, frame, aim_y_px):
-                fh, fw = frame.shape[:2]
-                bx, by, bw, _bh = box
-                click = (min(max((bx + bw * 0.5) / fw, 0.0), 0.999),
-                         min(max(aim_y_px / fh, 0.0), 0.999))
+            def aim_click(frame, aim_y_px, aim_x):
+                fh, _fw = frame.shape[:2]
+                click = (min(max(aim_x, 0.0), 0.999), min(max(aim_y_px / fh, 0.0), 0.999))
                 self.driver.click_at(click)
                 return click
 
@@ -437,19 +435,36 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
                 open_error = outcome["note"] or "the applet menu could not be verified open"
             else:
                 row = measure(opened, menu_box)
+                # The x of every aim is the x of the click that actually opened this menu (recorded by the
+                # search): a click whose y is inside the popup, at the x of the tray the popup hangs from, is
+                # inside the menu horizontally by construction.  Frame-derived x (menu_center/frame_width) was
+                # measured wrong on 24.04 (bundle `150b43`): the click space is not the 3840-wide frame, the
+                # aim x landed on the desktop, and twelve aims across a third of the height all "ended at
+                # balanced" because every one of them was a no-op.
+                opener = (outcome.get("attempts") or [{}])[-1].get("click") or [0.5, 0.5]
+                aim_x = float(opener[0])
                 by = menu_box[1]
                 bh = menu_box[3]
-                seeds: list[float] = []
                 for e in outcome["entries"]:
                     c = by + (e["band"][0] + e["band"][1]) / 2
-                    for delta in (0, -35, 35, 70, -70):
+                    for delta in (0, -25, 25, 50, -50, 75):
                         y = c + delta
-                        if by + 8 <= y <= by + bh - 8 and all(abs(y - s) > 6 for s in seeds):
+                        if by + 8 <= y <= by + bh - 8 and all(abs(y - s) > 4 for s in seeds):
                             seeds.append(y)
                 if not seeds:  # nothing labeled: a plain ladder down the menu
-                    seeds = [by + bh * f for f in (0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75)]
+                    seeds = [by + 40 + i * 25 for i in range((bh - 80) // 25 + 1)]
 
-            for _ in range(12):
+            # Prime to a profile that is not the target: without this, "the daemon now says the target"
+            # cannot distinguish a click that worked from a click that did nothing (measured in `150b43`:
+            # the two items that "passed" started already at the target and their clicks were no-ops -
+            # a false success the search would not have seen without the before/after pair).
+            if open_error is None:
+                other = next((p for p in known if p != target), None)
+                if other:
+                    handler.switch_perf_profile(other)
+                    time.sleep(1.5)
+
+            for _ in range(24):
                 if found or open_error:
                     break
                 if not seeds:
@@ -459,14 +474,16 @@ class System76PowerGUIWorkflow(Workflow, GraphicsTransitionMixin):
                     if menu_box is None:
                         open_error = outcome["note"] or "the applet menu could not be verified open"
                         break
+                    opener2 = (outcome.get("attempts") or [{}])[-1].get("click") or [aim_x, 0.5]
+                    aim_x = float(opener2[0])
                 before = current_profile()
                 aim = seeds.pop(0)
-                click = aim_click(menu_box, opened, aim)
+                click = aim_click(opened, aim, aim_x)
                 time.sleep(1.2)
                 landed = flavor.normalize_profile(str(current_profile() or ""))
                 outcome["search"].append({"aim_y_px": round(aim, 1), "click": [round(click[0], 4), round(click[1], 4)],
                                           "before": before, "after": landed})
-                print(f"[set_power_profile_gui] {profile}: aim_y={aim:.0f} landed={landed!r}",
+                print(f"[set_power_profile_gui] {profile}: aim_y={aim:.0f} before={before!r} landed={landed!r}",
                       file=sys.stderr, flush=True)
                 if landed == target:
                     found = True
