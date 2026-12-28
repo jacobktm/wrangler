@@ -152,34 +152,47 @@ SOUND_PAGE = "sound"
 
 
 @pytest.fixture
-def sound_page(settings):
+def probe_streams_running():
+    """The two distinct probe streams, started for the item and stopped after it.
+
+    Its own fixture so an item that needs to END one of them (the "a closed stream leaves the
+    sub-page" checklist item) can reach the pids; `sound_page` depends on it for every other
+    audio item.  The streams are the manual method's "more than one video in tabs" reproduced
+    offline (stated 2026-12-28): two concurrent streams, low-level band-limited noise, each
+    under its own PipeWire app name, so separation is provable - loudness/duration rules and the
+    resolution chain (hub resource -> repo copy -> fallback) live in `harness/cosmic/audio.py`.
+    The state print makes every witness answer readable in the state it was taken in; playback
+    itself never decides a verdict.
+    """
+    from harness.cosmic.audio import probe_streams, sink_states, start_streams, stop_streams, \
+        stream_bands, stream_peaks
+
+    streams = start_streams(2)
+    print(f"[audio] live streams: pids={streams['pids']} apps={streams.get('apps')} "
+          f"note={streams['note']} states={sink_states()} peaks={stream_peaks()} "
+          f"bands={stream_bands()} inputs={probe_streams()}", flush=True)
+    try:
+        yield streams
+    finally:
+        stop_streams(streams)
+
+
+@pytest.fixture
+def sound_page(settings, probe_streams_running):
     """The Sound page, reached by its page key, before anything aims at it.
 
     Shared by the Sound tests so that "how this page is reached" is stated once, and so a failure to
     reach it is the same skip in every one of them.
 
-    The fixture also puts the two concurrent streams on the sink that the audio checks get made **by
-    hand** with ("more than one YouTube video in Firefox tabs", stated 2026-12-28) - reproduced as two
-    looping streams of a quiet chime file (the asset comes from the hub server's resources, then
-    the repo copy, then a synthesized quiet fallback - see `harness/cosmic/audio.py`) so it needs
-    no network and no browser.  Every automated reading so far was
+    Every automated reading so far was
     taken with both sinks `SUSPENDED` on an idle desktop; the balance presses that left the channels
     stuck (`b50259`/`82da46`) have only ever been seen in that state, and a suspended PipeWire sink and
-    a live one are not the same machine.  The stream state is printed with every run, so a witness
-    answer can always be read in the state it was taken in; playback itself never decides a verdict.
+    a live one are not the same machine - hence the streams the companion fixture puts up.
     """
-    from harness.cosmic.audio import sink_states, start_streams, stop_streams
-
-    streams = start_streams(2)
-    print(f"[audio] live streams: pids={streams['pids']} note={streams['note']} "
-          f"states={sink_states()}", flush=True)
-    try:
-        nav = settings.go_to_page(SOUND_PAGE, item_id="setup.sound_page")
-        if not nav.success:
-            pytest.skip(f"Sound page unreachable: {nav.summary}")
-        yield nav
-    finally:
-        stop_streams(streams)
+    nav = settings.go_to_page(SOUND_PAGE, item_id="setup.sound_page")
+    if not nav.success:
+        pytest.skip(f"Sound page unreachable: {nav.summary}")
+    yield nav
 
 
 # --------------------------------------------------------------------------- auto-hide starting state

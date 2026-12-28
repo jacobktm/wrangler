@@ -213,31 +213,44 @@ def settled_state(which: str, want_percent: int | None, *, tolerance: int = 2,
 #: witness that never moved under a balance press (final7/`82da46`, 2026-12-28, channels stuck at
 #: `{front-left: 12, front-right: 10}`) has only ever been seen in that suspended state.  So the harness
 #: reproduces the **structure** of the manual method - two concurrent streams into the default sink -
-#: deterministically and offline: two looping streams of a QUIET, SHORT-ANNOUNCED chime file, not
-#: Firefox and YouTube (network and a browser would add variance the witness does not need).  If the
-#: server behaves differently with a live sink, that difference belongs to the precondition, and the
-#: items state it.
+#: deterministically and offline: two streams of LOW-LEVEL WHITE NOISE, not Firefox and YouTube
+#: (network and a browser would add variance the witness does not need).  If the server behaves
+#: differently with a live sink, that difference belongs to the precondition, and the items state it.
 #:
 #: Loudness AND duration are rules, not preferences (stated 2026-12-28 by the person living next to
 #: the box: the first form - two 120-second sines at -13 dBFS through a sink sitting at 40-51% - was
-#: "a really annoying buzz that gets really loud"; then, of the quiet replacement: "that's even going
-#: to be the case with a less annoying sound, I don't want it making noise for too long").  The rule
-#: that follows: **the stream is the witness; the sound is a one-time courtesy.**
-#: `assets/probe-chime.mp3` announces itself with two soft plucks (~2 s at -31 dBFS) and then runs
-#: silent for its remaining ~3 minutes, so each stream start says "I am playing" and the rest of the
-#: item plays silently while the sink-inputs stay live.  The sink volume is capped for the streams'
-#: duration and restored afterwards: a probe never plays through a 100% sink, and the restore is the
-#: same hygiene rule every other write follows (leave the device where you found it).
+#: "a really annoying buzz that gets really loud"; then, of a quiet-but-long chime: "I don't want it
+#: making noise for too long"; then the settled form: "generate a white noise audio file at a lower
+#: volume so even if the output is at 150% it's not too obnoxious - but make sure you can see what
+#: you're looking for to verify the audio at a lower volume").  Noise answers both halves at once:
+#: it is STEADY (a meter-readable signal, no gaps), and at a peak of ~-32 dBFS (linear ~0.02) it is
+#: readable on PipeWire's own meters - which is what verification at low level means - while
+#: +3.5 dB of amplification headroom (150%) keeps it a faint hiss.  `stream_peaks()` makes "audio
+#: is flowing at low level" a witnessed fact rather than an assumption.  The sink volume is capped
+#: for the streams' duration and restored afterwards: a probe never plays through a 100% sink, and
+#: the restore is the same hygiene rule every other write follows (leave the device where you found
+#: it).
+#: The two streams are deliberately DIFFERENT (stated 2026-12-28: "we need 2 different ones so you
+#: can test the 2 different audio streams simultaneously with enough data to separate the streams
+#: and validate they work as expected").  Stream A is LOW-band noise (150-1000 Hz), stream B is
+#: HIGH-band noise (5-11 kHz): same steady, quiet character, disjoint spectra.  Separation is
+#: witnessed three ways: each stream plays under its own PipeWire app name (`PW_APP_NAME`, so the
+#: Applications sub-page rows read `probe-stream-a` and `probe-stream-b` - not two identical
+#: `pw-play` rows), `stream_peaks()` reads each node's own meter, and `stream_bands()` records the
+#: sink's monitor and measures low-band vs high-band power - both streams flowing, apart.
+STREAM_APPS = (("probe-stream-a", "probe-noise-a.mp3"), ("probe-stream-b", "probe-noise-b.mp3"))
 STREAM_VOLUME_CAP_PCT = 30
+NOISE_PEAK = 620          # ~-32 dBFS: wpctl's two-decimal peak display shows 0.02; 150% stays soft
+NOISE_SECONDS = 187.0
 
 
-def probe_audio_path(name: str = "probe-chime.mp3") -> str:
+def probe_audio_path(name: str) -> str:
     """Resolve a test resource: cache -> hub server -> repo copy -> synthesized quiet fallback.
 
     The server that hosts this testing (the results hub, `docs/hub-design.md`) is where shared
     resources live; boxes fetch and cache them.  A box that cannot reach the hub still runs: the
     repo copy rides along with deploy, and the fallback needs neither.  Which source answered is
-    worth a line in the log, because "the chime file the box used" is a fact about the run.
+    worth a line in the log, because "the audio file the box used" is a fact about the run.
     """
     from harness.config.config import section as config_section
 
@@ -258,42 +271,249 @@ def probe_audio_path(name: str = "probe-chime.mp3") -> str:
     if repo.exists():
         return str(repo)
 
-    print(f"[audio] WARNING: resource {name} found nowhere; using the synthesized quiet fallback",
-          flush=True)
-    return quiet_wav_fallback(str(Path("/tmp") / f"gui-testing-{name}.wav"))
+    print(f"[audio] WARNING: resource {name} found nowhere; using the synthesized low-level "
+          f"noise fallback", flush=True)
+    return noise_wav_fallback(str(Path("/tmp") / f"gui-testing-{name}.wav"))
 
 
-def quiet_wav_fallback(path: str, *, rate: int = 8000) -> str:
-    """The announced-then-silent shape written as WAV: one soft pluck, then ~3 minutes of silence.
+def noise_wav_fallback(path: str, *, seed: int = 1234, lo: float = 150.0, hi: float = 1000.0,
+                       rate: int = 8000) -> str:
+    """Band-limited low-level noise written as WAV: steady, peak ~-32 dBFS, deterministic.
 
     The old generator - one unbroken 120-second sine at 3000/32767 - is what earned the buzz
-    complaint; the rule now is that the stream, not the sound, is the witness.  Amplitude
-    900/32767 (-31 dBFS) for one 1.2-second pluck and silence for the rest keeps the stream live
-    and the room quiet.
+    complaint.  Noise at NOISE_PEAK/32767 is steady (the meters always read it), quiet (even at
+    150% amplification), band-limited (a fallback stream is still separable in the monitor), and
+    deterministic, so a fallback run is as readable as an asset run.
     """
-    import math
     import struct
     import wave
 
-    chord = (220.0, 277.18, 329.63, 440.0)
+    try:
+        import numpy as np
 
-    def pluck(start_s: float, dur_s: float = 1.2) -> list[int]:
-        out: list[int] = []
-        for n in range(int(start_s * rate), int((start_s + dur_s) * rate)):
-            t = (n - start_s * rate) / rate
-            env = min(1.0, t / 0.012) * math.exp(-3.2 * t)
-            v = sum(math.sin(2 * math.pi * f * t + i) for i, f in enumerate(chord)) / len(chord)
-            s = int(900 * env * v)
-            out += [s, s]
-        return out
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(-1.0, 1.0, int(rate * NOISE_SECONDS))
+        spec = np.fft.rfft(x)
+        freqs = np.fft.rfftfreq(len(x), 1 / rate)
+        spec[(freqs < lo) | (freqs > hi)] = 0.0
+        x = np.fft.irfft(spec, n=len(x))
+        x = (x / np.max(np.abs(x)) * NOISE_PEAK).astype(np.int16)
+        pairs = np.column_stack([x, x])
+        frames = pairs.tobytes()
+    except Exception:                       # numpy missing: plain (unfiltered) seeded noise still works
+        import random
 
-    samples = [0] * int(0.2 * rate) + pluck(0.2) + [0] * int(178.0 * rate)
+        rng = random.Random(seed)
+        frames = bytearray()
+        for _ in range(int(rate * NOISE_SECONDS)):
+            s = rng.randint(-NOISE_PEAK, NOISE_PEAK)
+            frames += struct.pack("<hh", s, s)
     with wave.open(path, "wb") as out:
         out.setnchannels(2)
         out.setsampwidth(2)
         out.setframerate(rate)
-        out.writeframes(b"".join(struct.pack("<hh", s, s) for s in samples))
+        out.writeframes(bytes(frames))
     return path
+
+
+def stream_peaks() -> dict:
+    """Per-node peak levels straight from PipeWire: audio flowing at low level is SEEN, not assumed.
+
+    The low-volume rule makes the streams inaudible-ish; that is only safe because the server's
+    own meters read them.  `pw-dump` carries spa volume strings (`volume: 0.0100 peak: 0.0100 ...`);
+    this returns `{app-or-node-name: peak_linear}` for whatever nodes report one.  Forgiving by
+    design: an unparsable dump answers `{}` and the caller's precondition stays on its existing
+    witnesses (sink not SUSPENDED, Applications rows present) - the peak reading is confirmation,
+    and its absence is recorded, never a silent assumption either way.
+    """
+    import json as _json
+    import re
+
+    dump = run_witness("pw-dump 2>/dev/null", timeout=15)
+    try:
+        data = _json.loads(dump["stdout"])
+    except ValueError:
+        return {}
+    peaks: dict[str, float] = {}
+    peak_re = re.compile(r"peak:\s*([0-9.]+)")
+    for obj in data if isinstance(data, list) else []:
+        info = obj.get("info") or {}
+        props = info.get("props") or {}
+        name = props.get("application.name") or props.get("node.name")
+        if not name:
+            continue
+        blob = _json.dumps(obj)
+        found = peak_re.findall(blob)
+        if found:
+            try:
+                peaks[name] = max(float(v) for v in found)
+            except ValueError:
+                continue
+    return peaks
+
+
+def stream_bands(seconds: float = 1.5) -> dict:
+    """Record the sink's monitor and report LOW-band vs HIGH-band power: both streams, apart.
+
+    The two probe streams are spectrally disjoint (A: 150-1000 Hz, B: 5-11 kHz), so one short
+    recording of the sink monitor answers "is each stream separately flowing?" at -32 dBFS -
+    narrowband power has processing gain a broadband peak meter does not need to worry about.
+    Forgiving like `stream_peaks`: any missing piece (no monitor source, no pw-record, no numpy)
+    answers with an `error` key and the precondition stands on its other witnesses.
+    """
+    import subprocess
+    import tempfile
+
+    mon = run_witness("pactl list sources short | awk '{print $2}' | grep -a monitor | head -1")
+    source = mon["stdout"].strip()
+    if not source:
+        return {"error": "no monitor source answered"}
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as handle:
+        path = handle.name
+    recorded = run_witness(f"timeout {int(seconds) + 1} pw-record {source} {path} >/dev/null 2>&1",
+                           timeout=seconds + 5)
+    if recorded["returncode"] != 0:
+        Path(path).unlink(missing_ok=True)
+        return {"error": f"pw-record rc={recorded['returncode']}"}
+    try:
+        import wave
+
+        import numpy as np
+
+        with wave.open(path) as reader:
+            rate = reader.getframerate()
+            data = np.frombuffer(reader.readframes(reader.getnframes()),
+                                 dtype=np.int16).astype(float)
+        data = data.reshape(-1, reader.getnchannels())[:, 0]
+        spec = np.abs(np.fft.rfft(data)) ** 2
+        freqs = np.fft.rfftfreq(len(data), 1.0 / rate)
+
+        def band_db(lo: float, hi: float) -> float:
+            band = spec[(freqs >= lo) & (freqs <= hi)].mean()
+            return round(float(10.0 * np.log10(band + 1e-12)), 1)
+
+        return {"low_db": band_db(150, 1000), "high_db": band_db(5000, 11000),
+                "floor_db": band_db(13000, 15500)}
+    except Exception as error:              # missing numpy, empty capture: record, never assume
+        return {"error": f"{type(error).__name__}: {error}"}
+    finally:
+        Path(path).unlink(missing_ok=True)
+
+
+def probe_streams() -> dict:
+    """Per-STREAM state from the server: `{app_name: {index, volume_pct, balance}}`.
+
+    This is what makes "vary each stream independently and verify the CORRECT stream was altered"
+    a witnessed claim (stated 2026-12-28): the Applications sub-page rows are keyed here by the
+    name each stream plays under, each with its own sink-input index and its own per-channel
+    volume.  A UI press on row A must move A's entry and leave B's untouched - read on the
+    server's own terms, not inferred from a picture of a slider.  `pactl list sink-inputs` is the
+    source; a box whose streams all died answers `{}`.
+    """
+    import re
+
+    out = run_witness("pactl list sink-inputs 2>/dev/null")["stdout"]
+    streams: dict[str, dict] = {}
+    name_re = re.compile(r'application\.name\s*=\s*"([^"]+)"')
+    media_re = re.compile(r'media\.name\s*=\s*"([^"]+)"')
+    index_re = re.compile(r"Sink Input #(\d+)")
+    vol_re = re.compile(r"(front-left|front-right|mono):\s*\d+\s*/\s*(\d+)%")
+    balance_re = re.compile(r"balance\s+(-?[0-9.]+)")
+    blocks = out.split("Sink Input #")[1:]
+    for block in blocks:
+        block = "Sink Input #" + block
+        found_name = name_re.search(block)
+        found_index = index_re.search(block)
+        if not found_name or not found_index:
+            continue
+        channels = {ch: int(pct) for ch, pct in vol_re.findall(block)}
+        balance = balance_re.search(block)
+        media = media_re.search(block)
+        streams[found_name.group(1)] = {
+            "index": int(found_index.group(1)),
+            "volume_pct": channels,
+            "balance": float(balance.group(1)) if balance else None,
+            "media_name": media.group(1) if media else None,
+        }
+    if len(streams) < len(blocks):
+        # Two blocks answering the SAME name would silently overwrite each other in the dict.  The
+        # name-collision is a fact about the box (PW_APP_NAME not honored on this release?), and a
+        # caller deciding "are the streams distinguishable?" has to see it, not infer a smaller world.
+        streams["_inputs"] = len(blocks)
+        streams["_note"] = f"{len(blocks)} sink inputs answered {len(streams) - 2} distinct names"
+    return streams
+
+
+def set_stream_volume(app_name: str, target: "int | dict") -> dict:
+    """Write ONE stream's volume with the server's own command and re-read it (hygiene, not verdict).
+
+    Same rule as `set_volume` for devices: the claim was delivered by a UI press, so the undo
+    uses the mechanism with no aim error - and it addresses the stream by the index
+    `probe_streams()` reported, so restoring A never touches B.  Returns
+    `{"ok": bool, "state": ..., "note": ...}`; never raises.
+    """
+    streams = probe_streams()
+    entry = streams.get(app_name)
+    if entry is None:
+        return {"ok": False, "state": None, "note": f"no sink input named {app_name}"}
+    index = entry["index"]
+    if isinstance(target, dict):
+        values = " ".join(f"{int(p)}%" for _, p in sorted(target.items()))
+        command = f'pactl set-sink-input-volume {index} "{values}"'
+    else:
+        command = f"pactl set-sink-input-volume {index} {int(target)}%"
+    written = run_witness(command)
+    after = (probe_streams().get(app_name) or {}).get("volume_pct") or {}
+    wanted = {f"front-{side}": int(target) for side in ("left", "right")} if isinstance(
+        target, int) else {k: int(v) for k, v in target.items()}
+    reached = all(abs(after.get(k, -999) - v) <= 1 for k, v in wanted.items())
+    return {"ok": written["returncode"] == 0 and reached, "state": after,
+            "note": None if reached else f"stream {app_name} answered {after}"}
+
+
+def settled_stream(app_name: str, want: int, *, timeout: float = 12.0) -> dict:
+    """Read the stream's per-input volume until it agrees with `want`, or time out.
+
+    Same reasoning as `settled_state` for devices: the page draws the new number before the
+    server reports it, and a single read after a press answered the *previous* value in a
+    measured run.  Returns `{"volume_pct": ..., "attempts": n, "settled": bool}`.
+    """
+    import time
+
+    deadline = time.monotonic() + timeout
+    attempts, state = 0, {}
+    while True:
+        attempts += 1
+        entry = probe_streams().get(app_name) or {}
+        state = entry.get("volume_pct") or {}
+        values = [v for v in state.values() if isinstance(v, (int, float))]
+        if values and all(abs(v - want) <= 1 for v in values):
+            return {"volume_pct": state, "attempts": attempts, "settled": True}
+        if time.monotonic() >= deadline:
+            return {"volume_pct": state, "attempts": attempts, "settled": False}
+        time.sleep(0.5)
+
+
+def stop_stream(result: dict, app_name: str) -> dict:
+    """End ONE named stream and leave the other running.
+
+    `kill` of the tracked pid does not reach an orphaned `pw-play` child of a shell loop, and
+    the asset name in the player's command line is the handle that does - bracketed so the
+    pattern never matches the pkill command itself (a footgun this harness already paid for
+    once with ssh).  Returns `{...: note}`; never raises.
+    """
+    import subprocess
+
+    assets = dict((app, asset) for app, asset in STREAM_APPS)
+    asset = assets.get(app_name, "")
+    stem = asset.split(".", 1)[0]          # probe-noise-a / probe-noise-b: the whole stem matters -
+    if not stem:                           # it is what separates A's player from B's
+        return {"gone": False, "pkill_rc": None, "note": f"{app_name} is not a probe stream"}
+    killed = subprocess.run(f'pkill -f "{stem}[.]"', shell=True,
+                            capture_output=True, text=True)
+    gone = app_name not in probe_streams()
+    return {"gone": gone, "pkill_rc": killed.returncode,
+            "note": None if gone else f"{app_name} still answered sink-inputs after pkill"}
 
 
 def _sink_percent() -> int | None:
@@ -304,36 +524,45 @@ def _sink_percent() -> int | None:
 
 
 def start_streams(count: int = 2) -> dict:
-    """Put `count` concurrent streams on the default sink, like the manual method's tabs.
+    """Put `count` concurrent DIFFERENT streams on the default sink, like the manual method's tabs.
 
-    Returns `{"pids": [...], "note": ..., "volume_cap": {...}}`; never raises - a box without
-    `pw-play` simply answers with no pids, and the caller keeps its existing skip grammar rather
-    than failing on playback plumbing.
+    Each stream plays its own band-limited noise under its own PipeWire app name
+    (`PW_APP_NAME`), so the Applications sub-page shows `probe-stream-a` / `probe-stream-b`
+    rather than two indistinguishable `pw-play` rows.  Returns `{"pids": [...], "note": ...,
+    "volume_cap": {...}, "apps": [...]}`; never raises - a box without `pw-play` simply answers
+    with no pids, and the caller keeps its existing skip grammar rather than failing on playback
+    plumbing.
     """
+    import os
     import subprocess
 
     procs: list = []
+    apps: list[str] = []
     cap: dict = {"dropped_from": None, "restored": None}
     if count > 0:
-        path = probe_audio_path()
         pct = _sink_percent()
         if pct is not None and pct > STREAM_VOLUME_CAP_PCT:
             set_volume("sink", STREAM_VOLUME_CAP_PCT)
             cap["dropped_from"] = pct
         help_out = run_witness("pw-play --help 2>&1 | tr -d '\\n'")
         loops = "--loop" in (help_out.get("stdout") or "")
-        for _ in range(count):
+        for app_name, asset in STREAM_APPS[:count]:
+            path = probe_audio_path(asset)
+            env = dict(os.environ, PW_APP_NAME=app_name)
             try:
                 if loops:
-                    procs.append(subprocess.Popen(["pw-play", "--loop", path], start_new_session=True,
+                    procs.append(subprocess.Popen(["pw-play", "--loop", path], env=env,
+                                                  start_new_session=True,
                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
                 else:                       # no --loop flag: a shell loop keeps the stream present
                     procs.append(subprocess.Popen(
-                        ["sh", "-c", f"while :; do pw-play {path!r}; sleep 0.1; done"],
+                        ["sh", "-c", f"while :; do PW_APP_NAME={app_name} pw-play {path!r}; "
+                                     f"sleep 0.1; done"],
                         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+                apps.append(app_name)
             except (OSError, FileNotFoundError):
                 break
-    return {"pids": [p.pid for p in procs], "procs": procs, "volume_cap": cap,
+    return {"pids": [p.pid for p in procs], "procs": procs, "apps": apps, "volume_cap": cap,
             "note": None if procs else "pw-play could not be started"}
 
 

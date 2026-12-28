@@ -7,8 +7,9 @@ automated audio reading so far was taken with both sinks `SUSPENDED`, while the 
 **by hand** with real streams - "more than one YouTube video in Firefox tabs".  The balance presses
 that left the channels stuck (`b50259`/`82da46`) have only ever been witnessed suspended.  So the
 harness treats `auto_null` as **no device** (skip) and reproduces the manual method's structure - two
-concurrent streams - as two looping `pw-play` tones, printing the sink state with every run so a
-witness answer can be read in the state it was taken in.
+concurrent streams - as two looping, band-limited, low-level noise streams with distinct PipeWire
+app names (see `test_audio_hygiene_pins` for the loudness/separation rules), printing the sink state
+with every run so a witness answer can be read in the state it was taken in.
 """
 from __future__ import annotations
 

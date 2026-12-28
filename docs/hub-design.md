@@ -31,8 +31,10 @@ after that, key auth.
 The hub serves the shared test resources (`/resources/`): audio files and any other fixture a
 suite plays or opens.  Boxes resolve a resource **cache -> hub -> repo copy -> synthesized
 fallback** (`harness/cosmic/audio.py:probe_audio_path`), with `resources.base_url` in the box's
-config.json naming the hub.  The first resource is `probe-chime.mp3`, the quiet two-pluck chime
-the sound preconditions play - its repo copy is the seed for the hub's copy.
+config.json naming the hub.  The first resources are `probe-noise-a.mp3` and `probe-noise-b.mp3`
+- the low-band and high-band probe noises the sound preconditions play (peak ~-32 dBFS, chosen so
+they are meter-readable at 150% amplification and inaudible across the room); their repo copies
+are the seed for the hub's copies.
 
 ## Manual test registry (*planned*)
 
