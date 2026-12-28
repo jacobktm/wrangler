@@ -42,6 +42,7 @@ from harness.cosmic.state import (
     witness_changes,
 )
 from harness.config import debug_artifacts
+from harness.cosmic.displays import detected_states, set_enabled
 from harness.display.randr import Output, cosmic_randr, frame_size, layout_report, output_at, to_norm
 from harness.dotool import (click, drag_and_drop, key, mouseto, send_keys, type_text,
                             wheel)
@@ -1235,6 +1236,43 @@ class CosmicSettingsWorkflow(Workflow):
             if left <= x < left + output.logical[0] and top <= y < top + output.logical[1]:
                 return output.name
         return None
+
+    def enable_display(self, name: str, *, item_id: str | None = None,
+                       restore: bool = True) -> WorkflowResult:
+        """Enable (or disable) one output with the compositor's own verb, witnessed by re-reading.
+
+        `cosmic-randr enable|disable` is the compositor half of the Displays page's `Enable display`
+        toggle - measured 2026-12-28 on 26.04, it moves a connected output between `(enabled)` and
+        `(disabled)`, and `detected_states()` says which it did.  That turns "a second display is
+        plugged in" from a state the harness inherits into a **precondition it can establish**: a box
+        whose external display sits disabled in settings is two commands from the rearrange items.
+
+        The toggle itself remains product surface: this workflow does not claim the *page's* toggle
+        works - the witnesses here say the **compositor** changed state.  `restore=True` registers a
+        cleanup putting the box back as found, because a capability that changes the desktop carries
+        the same residue duty as any test (measured the same day: a quick probe of mine left HDMI
+        disabled after reading "enabled" before it - the discipline applies to probes too).
+        """
+        result = set_enabled(name, True)
+        if not result["done"]:
+            return WorkflowResult(False, item_id,
+                                  f"cosmic-randr could not enable {name}: {result['calls'][-1]}", result)
+        if restore and result["was"] is False:
+            from harness.cleanup import register_cleanup
+
+            def restore_state() -> None:
+                back = set_enabled(name, False)
+                if not back["done"]:
+                    print(f"[cosmic] WARNING: {name} was enabled by this run and could not be "
+                          f"disabled again: {back['calls'][-1]}", flush=True)
+            register_cleanup(restore_state)
+        print(f"[cosmic] {name} enabled via cosmic-randr (was {result['was']}): {result['got']}",
+              flush=True)
+        return WorkflowResult(True, item_id, f"{name} enabled; states now {result['got']}", result)
+
+    def disabled_outputs(self) -> list[str]:
+        """Detected outputs sitting disabled - the candidates `enable_display` can bring up."""
+        return [name for name, on in detected_states().items() if not on]
 
     def window_output(self, *, item_id: str | None = None) -> str | None:
         """Which output the window currently sits on, in that output's own name.

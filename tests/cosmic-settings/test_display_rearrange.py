@@ -65,11 +65,21 @@ def arrangement(settings):
     """
     before = positions()
     if len(before) < 2:
+        # A disabled second output is a precondition the harness can **establish** with the
+        # compositor's own verb - the same state the Displays page's `Enable display` toggle drives -
+        # so "second display disabled in settings" no longer strands item 17.  The workflow
+        # registers a cleanup putting the box back as found.
+        candidates = settings.disabled_outputs()
+        if candidates:
+            en = settings.enable_display(candidates[0], item_id=f"{ITEM}.enable")
+            print(f"[displays] enabling {candidates[0]!r}: {en.summary}", flush=True)
+            before = positions()
+    if len(before) < 2:
         states = detected_states()
         disabled = [name for name, on in states.items() if not on]
         why = (f"enabled: {before}; detected: {states}"
-               + (f" - {disabled} detected but DISABLED (the Displays page toggles outputs; a disabled "
-                  f"one is not necessarily unplugged - measured on 26.04, 2026-12-28)" if disabled else
+               + (f" - {disabled} detected but DISABLED and enabling them did not take "
+                  f"(see the [displays] line)" if disabled else
                   " - only one output is detected at all"))
         pytest.skip(f"item 17 needs two enabled displays; this box reports {why}")
     frame, shot = settings._shoot(ITEM, "verify", "displays-page")

@@ -92,6 +92,52 @@ def set_positions(wanted: dict[str, tuple[int, int]], *, timeout: float = 20.0,
     return {"wanted": wanted, "got": got, "restored": got == wanted, "calls": calls}
 
 
+def set_enabled(name: str, want: bool, *, timeout: float = 10.0, settle: float = 1.5,
+                attempts: int = 2) -> dict[str, Any]:
+    """Enable or disable one output with the compositor's own verb, and re-read it.
+
+    Measured 2026-12-28 on 10.17.91.235: `cosmic-randr enable HDMI-A-1` / `disable HDMI-A-1` move a
+    connected output between `(enabled)` and `(disabled)` and `cosmic-randr list` says so - the same
+    state the Displays page's `Enable display` toggle drives, reached through the compositor rather
+    than through the screen.  This makes "a second display plugged in" a **precondition the harness
+    can establish**, not a state it must hope to inherit: a box whose external display sits
+    disabled-in-settings is two commands from running the rearrange items.
+
+    Shaped like `set_positions`: `{"wanted", "want", "was", "got", "done", "calls"}`, never raises -
+    the caller decides whether a failure is a skip or a warning, and `was` is what a cleanup needs to
+    leave the box as it found it (a probe that changes the box has the same residue duty as a test).
+    """
+    calls: list[dict[str, Any]] = []
+    try:
+        states = detected_states()
+    except Exception as exc:  # the read is part of the contract too: the caller gets a dict
+        return {"wanted": name, "want": want, "was": None, "got": None, "done": False,
+                "calls": [{"output": name, "error": f"could not read outputs: {exc}"}]}
+    was = states.get(name)
+    if was is None:
+        return {"wanted": name, "want": want, "was": None, "got": states, "done": False,
+                "calls": [{"output": name, "error": "no such output is detected"}]}
+    for attempt in range(max(1, attempts)):
+        verb = "enable" if want else "disable"
+        try:
+            run = subprocess.run(["cosmic-randr", verb, name], capture_output=True, text=True,
+                                 timeout=timeout)
+            calls.append({"attempt": attempt, "verb": verb, "output": name,
+                          "returncode": run.returncode, "stderr": run.stderr.strip()[:200]})
+        except Exception as exc:  # a missing binary or a timeout is a recorded failure, not a crash
+            calls.append({"attempt": attempt, "verb": verb, "output": name, "error": str(exc)})
+        time.sleep(settle)
+        try:
+            states = detected_states()
+        except Exception as exc:
+            calls.append({"attempt": attempt, "error": f"re-read failed: {exc}"})
+            continue
+        if states.get(name) == want:
+            break
+    return {"wanted": name, "want": want, "was": was, "got": states,
+            "done": states.get(name) == want, "calls": calls}
+
+
 def tile_slots(words: Sequence[Any]) -> tuple[list[int] | None, list[dict[str, Any]]]:
     """The arrangement area, and the columns its tiles occupy, measured off the page's words.
 
