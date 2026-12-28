@@ -524,3 +524,31 @@ The ledger, one line each, for whoever reads this cold:
   finding, six corroborations before this day's two more), and the 22.04 box offline since the day began - its
   coverage stays a lab gap whose last verdict is the 2026-12-11 run `20261211T213624Z-7c6a51`.
 
+## One more guest on the desktop: the ssh-vs-session launch gap, and the keyring dialog that ate 17 items (2026-12-28, after the close)
+
+Two lessons, each caught by the layer below it telling the truth.
+
+**(1) ssh answering is not a desktop existing.**  `cosmic-2404-final2` ended `VERDICT: UNKNOWN` - a late cleanup
+reboot from the previous run's resume chain raced the arm, its cleanup **restored (disarmed) autologin** while
+the arm assumed it stayed armed, and the box booted to a bare greeter (seat0: only `cosmic-greeter`; the only
+uid-1000 session was the ssh probe itself, seat `-`; no autologin line in `/etc/greetd/cosmic-greeter.toml`).
+ssh answered, the launch fired, the preflight refused with the right reason, the watcher refused to borrow the
+previous verdict.  The launch loop now gates on the preflight's own criterion - a wayland-N socket under
+`/run/user/1000`, judged from its printed value - announces the wait, and gets eight tries.  Pinned.
+
+**(2) A foreign window can fail a whole suite, and only the frames can name it.**  `cosmic-2404-final3` drove
+a live session and lost 17 items: three failed, fourteen skipped, with twelve different messages.  The bundle's
+flushed frames convicted one window: `Unlock Login Keyring ... Authentication required` at x 80..540, y 60..500
+- an autologin artifact (the greeter logs `gkr-pam: couldn't unlock the login keyring`), sitting **over the
+settings sidebar**.  Its fingerprints were everywhere once read: `words_in_sidebar: ["=", "-", "=", "=", "=",
+"—"]` (the sidebar OCRed through the dialog), `38 px changed, active_page='sound'` (clicks landing on the
+dialog), and the leftover-window pass unable to close it because `close_window` is gated on `settings_running()`
+and this window is not settings.  Post-run probes: no coredumps, clean desktop - the dialog was the whole fault.
+
+`dismiss_blocking_dialogs` (pinned in `tests/test_blocking_dialogs.py`): reads the frame, requires **two
+distinct marker words** before pressing anything, sends the dialog's own Cancel (Escape, twice, then the
+Alt+F4 chord), re-takes the baseline, and never clicks *Unlock* - no password to give, no test stores secrets,
+and a locked keyring is harmless here.  The general rule again: the harness drives a desktop it does not own,
+so it must be able to *see* what is on it and say which window is at fault - the archive found this one, as it
+found every fault this week.
+
