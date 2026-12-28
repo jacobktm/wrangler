@@ -550,5 +550,21 @@ distinct marker words** before pressing anything, sends the dialog's own Cancel 
 Alt+F4 chord), re-takes the baseline, and never clicks *Unlock* - no password to give, no test stores secrets,
 and a locked keyring is harmless here.  The general rule again: the harness drives a desktop it does not own,
 so it must be able to *see* what is on it and say which window is at fault - the archive found this one, as it
-found every fault this week.
+found every fault this week.  And in the field it worked: the `final4` log carries
+`[cosmic] blocking dialog on the desktop (words read: ['authentication', 'keyring', 'unlock', 'unlocked']);
+sent its cancel key` - the dialog that had eaten 17 items was seen and cancelled.
+
+**(3) My launch loop put two suites on one desktop, and the older one's honest cleanup killed the younger.**
+Bundles `9eb06e`/`9dfefd` share one interleaved log: final4's first launch landed at 01:58:55, but the ssh
+link died before ssh reported, the retry loop trusted the **rc** rather than the **box**, and at 02:10:27 it
+launched again.  Two suites closed each other's settings windows ("largest changed region is 18x6: that is
+not a window"), 26 items skipped, and when the older run finished normally - report written, 3 passed /
+4 failed / 26 skipped - its own cleanup reboot at 02:30:17 cut the younger mid-collection: no session-finish,
+no `test_report.txt`, an honest `UNKNOWN`.  Two of my mid-run blames were wrong and the record corrects them:
+pytest.sh's tail does **not** reboot (12ec49 ended with no reboot), and the box carries no armed trap -
+`gui-testing-recover` is disabled, no pending graphics record, current mode `hybrid`.  The only new fault in
+the chain was mine.  Fixed and pinned: a doubtful launch rc is resolved by **counting the box's live pytest
+processes and adopting the launch that landed** (`one driver per desktop`); `refuse_if_busy` gates before the
+self-test/arm stage and again at the launch, using the process count - deploy.sh's busy check asks a marker
+*file*, and files go stale when runs are cut by reboots; `--allow-busy` is the opt-in override.
 
