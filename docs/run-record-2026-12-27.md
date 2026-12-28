@@ -434,6 +434,16 @@ forbids every model built so far and suits a search exactly.  No `deciding on cl
 all six transitions were then witnessed by their measured marks, and the extension reflection test passed in
 the same bundle.
 
+The search's first run on 24.04 (bundle `150b43`) then found two holes in **the search itself**, both kept
+visible by its own archive: twelve aims across a third of the menu height all "ended at balanced" because the
+aim x, derived as a frame fraction, landed on the desktop - the click space is not the 3840-wide frame on that
+arrangement; and the two items that "passed" had **started at the target**, so `landed == target` scored a
+no-op as a success.  Fixes: the aim x is now the x of the click that demonstrably opened this menu (whatever
+space the click lives in, the popup hangs under the tray it hit), and the search primes via the CLI to a
+different profile first, so the daemon answering the target can only mean a click moved it.  Both pinned; the
+`before`/`after` pair per aim is now in every search entry - the archive caught this, and the archive is what
+the fixes serve.
+
 ## The tray itself drifts, so the menu read finds the panel by reading it - and 24.04 goes 7/7 with pixel witnesses
 
 `probes/tray_locator.py` mapped the 24.04 panel in one session: **power menu at x 0.94** (`[3480,44,360,557]`, OCR read
