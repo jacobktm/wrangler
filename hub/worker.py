@@ -9,6 +9,7 @@ run it was submitted for, then dropped from the job record.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess

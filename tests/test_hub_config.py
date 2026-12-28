@@ -156,6 +156,31 @@ class TestGettingItOntoABox:
         assert "not the hub's" in html
 
 
+class TestThePushIsNotJustItsEarlyReturns:
+    def test_the_push_path_actually_runs_end_to_end(self):
+        """Drives the whole push against a host that refuses, so every line of it executes.
+
+        Written 2026-12-28 after a submitted lab job died on `NameError: name 'json' is not defined`: the unit
+        pins for this function all returned early (no settings, unreadable settings) and never reached the code
+        that reads a box's file, merges, and pushes.  A function whose tests only exercise its early returns is
+        untested, whatever the coverage number says.
+        """
+        from hub.worker import push_dut_config
+        record = push_dut_config("nobody@127.0.0.1", {"llm": {"provider": "ollama", "ollama": {
+            "REMOTE_OLLAMA_IP": "10.17.89.90", "REMOTE_OLLAMA_PORT": "11434", "model": "m"}}})
+        assert record["pushed"] is False and record["rc"] != 0
+        assert "BOX's own config.json" in record["note"]
+        assert record["sha256"], "the document it tried to deliver is identified in the record"
+
+    def test_a_run_page_shows_the_box_sections_the_hub_left_alone(self, tmp_path):
+        store = Store(tmp_path)
+        store.save_run("h", "r2", {"host": "h", "suite": "s", "run_status": "passed", "versions": {},
+                                   "dut_config": {"pushed": True, "sha256": "abc",
+                                                  "box_sections_kept": ["bluetooth"], "settings": {}}})
+        html = run_page(store, "h", "r2")
+        assert "bluetooth" in html and "hub does not model" in html
+
+
 class TestTheBoxKeepsWhatTheHubDoesNotOwn:
     def test_a_push_does_not_delete_the_boxs_own_sections(self):
         hub_document = {"llm": {"provider": "strata", "strata": {"host": "10.0.0.9", "port": "8002"}}}

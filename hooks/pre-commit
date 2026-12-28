@@ -19,9 +19,12 @@
 #   fatal     every digest-covered `.py` compiles in memory - the gate conftest.py gained, run earlier
 #   fatal     every digest-covered `.sh` parses (`bash -n`, a parse and not an execution)
 #   fatal     `scripts/check_imports.py` - every local `from <repo module> import <name>` binds
-#   advisory  `scripts/check_names.py`, `scripts/check_attrs.py` - printed as WARNINGs and never fatal,
-#             exactly as in pytest.sh: a name installed at runtime is legal, and a check that can produce
-#             false positives must never be able to stop work on one.
+#   fatal     `scripts/check_names.py`, `scripts/check_attrs.py` - names read without being bound, and
+#             attributes read off classes that do not define them.  Advisory until 2026-12-28, when the same
+#             defect class cost a second run (a missing `import json` in `hub/worker.py`, in a directory the
+#             gate was not even scanning).  Both report zero findings over the shipped tree today, so a false
+#             positive is a rare and named finding - and one NameError on a lab box costs more than a commit
+#             delayed.  `pytest.sh` still prints them as advice.
 #
 # Coverage comes from `harness/artifacts/code_digest.py` - the one definition of "the code that produced
 # this verdict" - so the set this hook validates is the set a bundle's digest covers, and a file that can
@@ -131,22 +134,32 @@ else
     note_fatal "scripts/check_imports.py is missing - the import gate cannot be skipped silently."
 fi
 
-# --- Advisory: the two checkers that are printed, never fatal, exactly as in pytest.sh ---
+# --- Name and attribute checkers: **fatal** since 2026-12-28, and now covering `hub` as well ---
+#
+# These two were advisory for a year because a false finding should not stop a person committing work in
+# progress.  The same defect class has now cost a run twice: on 2026-12-24 a `run_witness` call in a test's
+# failure path (no import) surfaced after minutes of GUI work, and on 2026-12-28 `hub/worker.py` called
+# `json.loads` with no `import json` - which the gate could not even see, because `hub` was not in the list of
+# directories it scanned.  That one cost a submitted lab job.
+#
+# Both checkers report **zero findings over the whole shipped tree today** (170 files, 132 classes), so making
+# them fatal costs nothing now and catches the third occurrence before a box is armed for it.  `pytest.sh`
+# still prints them as advice - a person driving a lab box wants the report, not a blocked command.
 if [[ -f scripts/check_names.py ]]; then
     NAMES_LOG="${TMPDIR:-/tmp}/gui-testing-precommit-names.log"
-    python3 scripts/check_names.py harness workflows tests probes scripts conftest.py \
+    python3 scripts/check_names.py harness workflows tests probes scripts hub conftest.py \
         > "$NAMES_LOG" 2>&1 || true
     if grep -q "never bound" "$NAMES_LOG"; then
-        echo "pre-commit: WARNING: names read without being bound (a NameError waiting on an unexercised path):" >&2
+        note_fatal "names read without being bound (a NameError waiting on an unexercised path):"
         grep "never bound" "$NAMES_LOG" | sed 's/^/  /' >&2
     fi
 fi
 if [[ -f scripts/check_attrs.py ]]; then
     ATTRS_LOG="${TMPDIR:-/tmp}/gui-testing-precommit-attrs.log"
-    python3 scripts/check_attrs.py harness workflows tests probes conftest.py \
+    python3 scripts/check_attrs.py harness workflows tests probes scripts hub conftest.py \
         > "$ATTRS_LOG" 2>&1 || true
     if grep -q "defines no" "$ATTRS_LOG"; then
-        echo "pre-commit: WARNING: attributes read off classes that do not define them (an AttributeError waiting):" >&2
+        note_fatal "attributes read off classes that do not define them (an AttributeError waiting):"
         grep "defines no" "$ATTRS_LOG" | sed 's/^/  /' >&2
     fi
 fi
