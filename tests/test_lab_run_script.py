@@ -54,6 +54,31 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
         assert "for try in" in loop, "the launch retries inside a loop"
         assert "true 2>/dev/null" in loop, "ssh must be probed before the launch command is attempted"
 
+    def test_a_launch_never_joins_a_pytest_already_running_on_the_box(self):
+        """Two suites share one desktop and destroy each other.
+
+        Measured 2026-12-28 (bundles `9eb06e`/`9dfefd`): a resume-chain re-run started at 01:58:55 while
+        deploy's **marker-file** busy check said idle; the fresh launch joined it at 02:10:27.  The logs
+        interleaved, each suite closed the other's settings window ("largest changed region is 18x6: that
+        is not a window"), 26 items skipped, and when the older run finished, its normal cleanup reboot
+        killed the younger run mid-collection - no report, an honest-but-worthless UNKNOWN.  The gate at
+        the launch moment asks the box for its process count, not for a file a cut run leaves stale, and
+        it asks **before** the self-test and arm stages too, because arm reboots the box.
+        """
+        text = DRIVER.read_text()
+        assert "live_pytest_count()" in text and "refuse_if_busy" in text, (
+            "the busy check counts live pytest processes and refuses, rather than asking a marker file")
+        assert text.count("refuse_if_busy \"") >= 2, (
+            "the gate runs before the self-tests/arm stage and again at the launch - a resume re-run "
+            "can appear between them")
+        assert "pgrep -fc '[b]in/pytest'" in text, (
+            "bracketed pattern: the checking ssh must not count itself, and the printed value is what "
+            "is judged")
+        assert "--allow-busy" in text, "the override exists but is opt-in"
+        busy_gate = text.index("refuse_if_busy \"before self-tests")
+        assert busy_gate < text.index("offline self-tests"), (
+            "the first gate precedes every stage that touches the box: even arm reboots it")
+
     def test_the_launch_waits_for_the_desktop_not_only_for_ssh(self):
         """ssh answering is not the same as a desktop existing.
 
@@ -70,6 +95,21 @@ class TestTheCollectorNeverBundlesSomeoneElsesResult:
             "the loop must probe for the desktop session's wayland socket before launching")
         assert "no desktop session yet" in loop, "waiting for the session must be announced, not silent"
         assert "continue" in loop, "an unready session must skip the launch for this try, not attempt it"
+
+    def test_a_doubtful_launch_rc_is_resolved_by_the_box_not_by_reraising(self):
+        """A nonzero ssh rc is a rumor about the link; a running pytest on the box is the fact.
+
+        Measured 2026-12-28 (`9eb06e`/`9dfefd`): the first launch's remote `nohup setsid ./pytest.sh`
+        landed at 01:58:55, but the ssh link died before reporting and the retry loop launched again at
+        02:10:27.  Two suites closed each other's windows on one desktop, and the older run's normal
+        cleanup reboot killed the younger one mid-collection - no report, no verdict.  After a doubtful
+        rc the loop must ask the box whether the attempt already landed before it dares to launch twice.
+        """
+        text = DRIVER.read_text()
+        loop = text.split("echo \"### $HOST: starting")[-1].split("# A selection that matches nothing")[0]
+        assert "live_pytest_count" in loop, (
+            "after a doubtful rc the loop counts the box's live pytest processes before retrying")
+        assert "LANDED" in loop, "adopting a launch that actually landed must be announced"
 
     def test_the_driver_hands_the_watcher_a_baseline_captured_before_the_launch(self):
         """'Has the pointer moved?' only means something if 'moved from what' predates the run.

@@ -2,7 +2,7 @@
 # One box, one driver: deploy, prove the offline self-tests, arm, start the run, and read **that run's** verdict from
 # the pointer it wrote for itself (never from `ls -1dt`).
 #
-# usage: lab-run.sh <host> <log-name> "<pytest.sh args, one string>"
+# usage: lab-run.sh [--allow-busy] <host> <log-name> "<pytest.sh args, one string>"
 set -u
 
 # bash reads a script **lazily, by byte offset**.  On 2026-12-27 I committed a new `scripts/lab-run.sh` while an older
@@ -18,6 +18,14 @@ if [[ -z "${LAB_RUN_STABLE:-}" ]]; then
   exec bash "$STABLE" "$@"
 fi
 
+# Options come first and are few: --allow-busy mirrors deploy.sh's flag for the one deliberate case
+# (a known zombie run).  Everything else is the fixed positional triple.
+ALLOW_BUSY=0
+POS=()
+for a in "$@"; do
+  if [[ "$a" == "--allow-busy" ]]; then ALLOW_BUSY=1; else POS+=("$a"); fi
+done
+set -- "${POS[@]}"
 HOST="$1"; shift
 LOG="$1"; shift
 LOG="${LOG%.log}.log"            # always an explicit extension: guessing it is how a log gets "missing"
@@ -25,6 +33,30 @@ ARGS="$1"; shift
 if [[ $# -gt 0 ]]; then echo "extra arguments: put all pytest.sh args in one quoted string" >&2; exit 2; fi
 SSH=(ssh -o ConnectTimeout=25 -o ConnectionAttempts=10 -o ServerAliveInterval=30)
 QUIET=(ssh -o ConnectTimeout=25 -o ConnectionAttempts=3)
+
+# The box's own count of live suites, as a printed value judged here (never a remote exit code: `pgrep -c`
+# prints 0 AND exits 1; brackets so the checking ssh never counts itself - all three rules measured the
+# hard way on 2026-12-27).  deploy.sh's busy check asks a marker FILE; files go stale when runs are cut
+# by reboots, and a resume-chain re-run with a stale marker started on 24.04 while a fresh launch
+# followed it into the same desktop (bundles 9eb06e/9dfefd: interleaved logs, each suite closing the
+# other's settings window, and the older run's cleanup reboot killed the younger mid-collection).
+# The launch gates ask for the process count itself, and refuse.
+live_pytest_count() {
+  timeout 60 "${QUIET[@]}" "$HOST" "c=\\$(pgrep -fc '[b]in/pytest' 2>/dev/null); [ -n \"\\$c\" ] || c=0; echo \"\\$c\"" 2>/dev/null
+}
+refuse_if_busy() {
+  local n
+  n="$(live_pytest_count)"
+  if [[ "${n}" =~ ^[1-9] ]]; then
+    echo "REFUSING to proceed ($1): the box reports $n pytest process(es) already running." >&2
+    echo "  Two suites share one desktop and destroy each other's windows (measured: 9eb06e/9dfefd)." >&2
+    echo "  Wait for the run, or pass --allow-busy if you know it is a zombie." >&2
+    exit 1
+  fi
+}
+if [[ "${ALLOW_BUSY}" != "1" ]]; then
+  refuse_if_busy "before self-tests and arm: even the setup phase reboots the box"
+fi
 
 # Measured on 2026-12-27: I launched a profile run on 24.04 while the COSMIC run's **cleanup** was still in flight.
 # Its pytest had exited and `finish_reboot` had already cleared the markers, so every existing gate said "idle" -
@@ -86,6 +118,18 @@ if [[ "${RUN_DESTRUCTIVE_TESTS:-0}" == "1" ]]; then
   echo "### destructive/reboot tests: ON (this box will reboot during the run)"
 fi
 echo "### $HOST: starting ${ARGS} detached"
+# Two pytest processes on one desktop is not two runs, it is one wrecked run: measured 2026-12-28 with
+# bundles `9eb06e`/`9dfefd` - a resume-chain re-run (final3's armed unit, re-armed because its cleanup
+# could not remove it: "resume unit removed: False") started at 01:58:55, deploy's marker-based busy
+# check did not see it, and final4 launched at 02:10:27 into the same desktop.  The logs interleaved,
+# each suite closed the other's settings window ("largest changed region is 18x6: that is not a
+# window", 26 skips), and when the older run ended its normal cleanup reboot killed the younger one
+# mid-collection.  deploy.sh asks the marker; the marker is a file and files go stale.  The launch
+# gate asks the box for its live process count - printed value judged remotely, as everywhere - and
+# refuses rather than joining the wreck.  --allow-busy overrides for the one deliberate case.
+if [[ "${ALLOW_BUSY}" != "1" ]]; then
+  refuse_if_busy "at launch: a suite appeared after arm (a resume-chain re-run is exactly this shape)"
+fi
 # A box mid-boot is transient, not a launch failure.  Measured on 26.04 (`gui-2604-calib`, 2026-12-27): the arm
 # phase rebooted the box, and the launch ssh landed on a half-started sshd - `kex_exchange_identification: read:
 # Connection reset by peer`, rc=255 - so nothing launched and the run ended in an honest-but-useless UNKNOWN.
@@ -112,7 +156,20 @@ for try in 1 2 3 4 5 6 7 8; do
       > /dev/null 2>&1 < /dev/null & echo started; sleep 3; c=\$(pgrep -fc '[b]in/pytest' 2>/dev/null); [ -n \"\$c\" ] || c=0; echo \"\$c\""
     lrc=$?
     if [[ $lrc -eq 0 ]]; then launched=1; break; fi
-    echo "launch attempt $try: ssh rc=$lrc (255 = the box was not reachable mid-boot); waiting for it to come up"
+    # A nonzero ssh rc does NOT mean the launch failed.  Measured 2026-12-28 (`9eb06e`/`9dfefd`): the first
+    # attempt's remote `nohup setsid ./pytest.sh` landed at 01:58:55, but the link died before ssh reported,
+    # rc came back nonzero, and the loop launched AGAIN at 02:10:27.  Two suites shared one desktop: they
+    # closed each other's windows ("largest changed region is 18x6"), 26 items skipped, and when the older
+    # one finished, its normal cleanup reboot killed the younger mid-collection - no report, no verdict.
+    # So after any doubtful attempt, ask the box whether a suite is now running: that is the fact the retry
+    # needs, and the rc is only a rumor about the link.
+    n="$(live_pytest_count)"
+    if [[ "${n}" =~ ^[1-9] ]]; then
+      echo "launch attempt $try: ssh rc=$lrc but the box already runs $n pytest process(es) - this launch LANDED; not launching again (one driver per desktop)"
+      launched=1
+      break
+    fi
+    echo "launch attempt $try: ssh rc=$lrc (255 = the box was not reachable mid-boot); no suite on the box, so nothing landed - waiting to retry"
   else
     echo "launch attempt $try: ssh not answering yet; waiting for the box to finish booting"
   fi
