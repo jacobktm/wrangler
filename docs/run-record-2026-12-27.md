@@ -587,3 +587,15 @@ Two rungs in the same ladder, stated plainly: the *product* verdicts come from w
 everything about the *box* - sessions, dialogs, GPU state - is the driver's to see, name, and refuse on.
 Silence about the second kind is how the first kind gets polluted.
 
+**(5) `\\$` inside a double-quoted ssh string expands at the *driver* - the busy-count helper ran pgrep on
+the workstation and mangled the box's command (final6).**  The new `live_pytest_count` was written
+`"c=\\$(pgrep ...); [ -n \"\\$c\" ] ..."`; inside double quotes `\\` emits a literal backslash and **frees
+`$(`**, so the substitution ran here, not there - and `\\$c` expanded locally into `set -u`'s teeth:
+`line 45: c: unbound variable`.  The box got a mangled command, the "did this attempt land?" count read
+garbage, the adoption never fired, attempts 5 and 6 each printed `started`, and two suites plus their
+cleanups collided again (sudoers removed under a still-running wrapper, no report, an honest `UNKNOWN`).
+Fix: the single-backslash form, echo-tested on the box (a clean `0` there, re-verified before shipping);
+pinned across both driver scripts: no code line may carry `\\$` in a double-quoted context.  The lesson
+generalizes the launch-line finding from earlier the same day: **a remote substitution is judged by what
+the box prints, and shipping its quoting starts with echo-testing the exact string on the box.**
+
