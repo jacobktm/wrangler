@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Hold the hub's pages to the sentences this project means them to carry.
+
+A hub of verdicts fails quietly in one direction: a page stops saying something important and nobody notices,
+because the page still renders and the number still appears.  Three cases from 2026-12-29 make the risk concrete -
+the paragraph explaining what has to restart after an install, the branch rung list that ends with `apt-get
+update`, and the jobs table's claim-stamp column.  A reviewer who never reads those three sentences can misread a
+green run as a comparison of two builds.
+
+So the claims are written down, and checked two ways:
+
+* **offline**, by rendering the pages in-process from a fresh store and the repo's own checklists
+  (`tests/test_page_claims.py`, and `scripts/check_page_claims.py` with no arguments);
+* **live**, by fetching the deployed pages (`--base http://127.0.0.1:8080`, run on the hub over ssh).
+
+Three rules keep the check honest, and all three were earned the day it was written:
+
+1. **Every needle is text lifted out of a source file**, and `ungrounded_needles` proves that mechanically.  Needles
+   written from memory invented phrases the pages never had, and a check that fails on its own invention teaches
+   people to ignore checks.
+2. **An incomplete fetch is a fetch failure, never a missing claim.**  The front page's last block is the submit
+   form, so a curl that stops early deletes exactly the block under test; the live path refuses to judge a page
+   that did not arrive with a closing `</html>`.
+3. **State-dependent claims are marked live-only.**  Asserting the contents of a running lab's store in a pin would
+   fail the moment the lab moves, and a check that fails for an unrelated reason is a check nobody trusts.
+
+Usage: scripts/check_page_claims.py [--base URL] [--route NAME=PATH ...]
+"""
+from __future__ import annotations
+
+import re
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+#: What to fetch, in the live check.  Every route here is one whose claims are copy; the deployed store's own
+#: contents (a particular run's error text, a particular job's id) are deliberately not asserted, so a page like
+#: `/run/<host>/<id>` is fetched only when someone adds a route for it.
+ROUTES: dict[str, str] = {
+    "index": "/",
+    "coverage": "/coverage",
+    "history": "/history",
+    "items": "/items",
+    "jobs": "/jobs",
+    "settings": "/settings",
+    "boxsettings": "/settings?host=10.17.90.120",
+    "checklist": "/checklist",
+    "checklist-suite": "/checklist/cosmic-settings",
+    "item24": "/checklist/cosmic-settings/24",
+    "item23": "/checklist/system76-power/23",
+    "noitem": "/checklist/system76-power/999",
+    "box": "/box/10.17.90.120",
+}
+
+#: Copy this project owns: it must be on these pages whether the store is empty or full, so it is checkable
+#: offline as well as live.  `source` is the file the sentence is written in, and the pins require the needle (or
+#: its `stem`, for text assembled at render time) to appear there verbatim - a needle nobody can find in the
+#: source is an invented needle, and invented needles are how a check starts lying.
+STATIC_CLAIMS: list[dict[str, Any]] = [
+    {"needle": "The checklist", "routes": ("index",), "source": "hub/render.py"},
+    {"needle": "checklist items with a verdict", "routes": ("index",), "source": "hub/render.py"},
+    {"needle": "no verdict recorded", "routes": ("index", "checklist-suite"), "source": "hub/render.py"},
+    {"needle": "Start a run", "routes": ("index",), "source": "hub/render.py"},
+    # the restart prose: what has to restart, what proves it, and what class the unmeasured fall into
+    {"needle": "What has to restart", "routes": ("index",), "source": "hub/render.py"},
+    {"needle": "ships no systemd unit", "routes": ("index",), "source": "hub/render.py"},
+    {"needle": "stat -c %Y /proc", "routes": ("index",), "source": "hub/render.py"},
+    # the branch rungs, including the one the user had to correct for: update after the add
+    {"needle": "apt-manage add -y popdev:", "routes": ("index",), "source": "hub/render.py"},
+    {"needle": "versions to show", "routes": ("index",), "source": "hub/render.py"},
+    {"needle": "how it checks it", "routes": ("checklist-suite",), "source": "hub/render.py"},
+    {"needle": "What our test does", "routes": ("item24",), "source": "hub/render.py"},
+    {"needle": "Verdicts the harness recorded for it", "routes": ("item24",), "source": "hub/render.py"},
+    {"needle": "No item 999", "routes": ("noitem",), "source": "hub/render.py", "stem": "No item "},
+    {"needle": "when, what, which build", "routes": ("jobs", "history"), "source": "hub/render.py"},
+    {"needle": "started (claimed)", "routes": ("jobs", "history"), "source": "hub/render.py"},
+    {"needle": "does not name a build the Settings page never promised", "routes": ("jobs",),
+     "source": "hub/render.py"},
+    {"needle": "Builds under test (A/B)", "routes": ("settings",), "source": "hub/render.py"},
+    {"needle": "candidate cosmic-settings branch", "routes": ("settings", "boxsettings"),
+     "source": "hub/config.py"},
+    {"needle": "baseline cosmic-settings branch", "routes": ("settings", "boxsettings"),
+     "source": "hub/config.py"},
+    {"needle": "The builds this box is expected to run", "routes": ("boxsettings",), "source": "hub/render.py"},
+    {"needle": "Not asked yet.", "routes": ("box",), "source": "hub/render.py"},
+]
+
+#: Copy that must NOT appear on a page.  Item ids and harness vocabulary belong on item pages; a job id belongs on
+#: `/jobs` (the front page prints one only while a job is genuinely in flight, which is why that absence is checked
+#: against a store with nothing in flight).  A **run** id is deliberately on the front page: it is the citation for
+#: the proof.
+STATIC_ABSENT: list[dict[str, str]] = [
+    {"needle": "sound.balance", "route": "index", "why": "an item id, which belongs on the item's page"},
+    {"needle": "added.sound_apps_streams_visible", "route": "index", "why": "the harness's join key"},
+    {"needle": "cosmic_apps_audio_tab", "route": "index", "why": "a driver's internal name"},
+    {"needle": "added.sound_amplification_switch", "route": "index", "why": "the harness's join key"},
+    {"needle": "job-2026", "route": "index", "why": "a job id, which belongs on /jobs"},
+    {"needle": "Start a run", "route": "history", "why": "/history is the record, not the switch"},
+]
+
+#: What the deployed store happens to make true today.  Checked live only, and never offline, because a pin that
+#: asserts the contents of a running lab's store would fail the moment the lab moves.
+LIVE_ONLY_CLAIMS: list[dict[str, Any]] = [
+    {"needle": "no-version-declared", "routes": ("jobs",), "source": "hub/builds.py",
+     "note": "a side nobody has declared a version for"},
+    {"needle": "Pointing the machine at NVIDIA graphics from Integrated", "routes": ("item23",),
+     "source": "checklists/decisions.json", "note": "the manifest's own words for item 23"},
+]
+LIVE_ONLY_ABSENT: list[dict[str, str]] = []
+
+
+def check_pages(pages: dict[str, str], *, claims: list[dict[str, Any]],
+                absent: list[dict[str, str]]) -> list[str]:
+    """The table, applied to whatever pages were supplied.
+
+    A route in the table that was not supplied is reported rather than skipped: a claim quietly dropped because a
+    page was never rendered is the same silence this check exists to end.
+    """
+    problems: list[str] = []
+    for claim in claims:
+        for route in claim["routes"]:
+            if route not in pages:
+                problems.append(f"{route}: not rendered, so the claim {claim['needle']!r} was never checked")
+                continue
+            if claim["needle"] not in pages[route]:
+                problems.append(f"{route}: does not say {claim['needle']!r}")
+    for entry in absent:
+        if entry["route"] in pages and entry["needle"] in pages[entry["route"]]:
+            problems.append(f"{entry['route']}: says {entry['needle']!r}, which belongs elsewhere "
+                            f"({entry['why']})")
+    return problems
+
+
+def ungrounded_needles(claims: list[dict[str, Any]]) -> list[str]:
+    """Needles that cannot be found in the file they claim to come from.
+
+    The failure this prevents is the one this project refuses everywhere else: a check written against an
+    imagined output.  Every needle here was copied off a page, and a copied sentence that no source file contains
+    has usually been retyped from memory - which is how a check starts failing for no reason, and how checks get
+    ignored.
+    """
+    missing: list[str] = []
+    for claim in claims:
+        path = ROOT / claim["source"]
+        if not path.is_file():
+            missing.append(f"{claim['needle']!r} claims to come from {claim['source']}, which is not a file")
+            continue
+        probe = claim.get("stem") or claim["needle"]
+        if probe not in path.read_text(encoding="utf-8"):
+            missing.append(f"{claim['needle']!r} claims to come from {claim['source']}, which does not contain "
+                           f"{probe!r}")
+    return missing
+
+
+def offline_pages() -> dict[str, str]:
+    """Render the checkable pages from a fresh store and the repo's own checklists.
+
+    The store is otherwise empty: the sentences this table asserts are copy, not state, and a store full of
+    fixture runs would make a claim pass for a reason unrelated to the sentence being checked.  Two things are
+    seeded on purpose:
+
+    * two job records, because the jobs table's header - "job: when, what, which build", "started (claimed)" -
+      exists only when there is a table, so a claim about a column header needs a row.  One carries a version in
+      its id and the other carries `no-version-declared`, the label the hub writes instead of inventing a build;
+    * nothing in flight, because the front page's job-id absence is asserted against a store with no live job.
+    """
+    from hub import render
+    from hub.store import Store
+
+    store = Store(Path(tempfile.mkdtemp(prefix="hub-claims-")) / "store")
+    store.create_job({"id": "job-20261229T175422Z-cosmic-settings-candidate-1.12.0-93fdf5e",
+                      "host": "10.17.90.120", "suite": "cosmic-settings", "tests": '-k "sound"',
+                      "state": "done", "created": "2026-12-29T17:54:22+0000",
+                      "claimed": "2026-12-29T17:55:01+0000", "build": "candidate"})
+    store.create_job({"id": "job-20261229T180000Z-system76-power-baseline-no-version-declared",
+                      "host": "10.17.91.235", "suite": "system76-power", "tests": '-k "power"',
+                      "state": "done", "created": "2026-12-29T18:00:00+0000",
+                      "claimed": "2026-12-29T18:00:04+0000", "build": "baseline"})
+    checklists = ROOT / "checklists"
+    document = store.load_config()
+    return {
+        "index": render.index(store, checklists=checklists),
+        "history": render.history(store),
+        "jobs": render.jobs(store),
+        "settings": render.config_page(store, document),
+        "boxsettings": render.config_page(store, document, editing="10.17.90.120"),
+        "checklist": render.checklist_page(store, checklists=checklists),
+        "checklist-suite": render.checklist_page(store, checklists=checklists, suite="cosmic-settings"),
+        "item24": render.checklist_item(store, "cosmic-settings", "24", checklists=checklists),
+        "item23": render.checklist_item(store, "system76-power", "23", checklists=checklists),
+        "noitem": render.checklist_item(store, "system76-power", "999", checklists=checklists),
+        "box": render.box(store, "10.17.90.120"),
+    }
+
+
+def live_pages(base: str, routes: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """Fetch each route, and refuse to report anything about a page that arrived incomplete."""
+    pages: dict[str, str] = {}
+    problems: list[str] = []
+    for name, path in routes.items():
+        url = base.rstrip("/") + path
+        try:
+            with urllib.request.urlopen(url, timeout=25) as response:  # noqa: S310 - a lab hub on a private net
+                body = response.read().decode("utf-8", "replace")
+        except Exception as error:                            # noqa: BLE001 - reported as a fetch failure
+            problems.append(f"{name}: could not fetch {url}: {error}")
+            continue
+        if not re.search(r"</html>\s*$", body):
+            problems.append(f"{name}: {url} arrived without a closing </html> - a truncated fetch would turn into "
+                            "a false claim failure, so this page is not judged")
+            continue
+        pages[name] = body
+    return pages, problems
+
+
+def main(argv: list[str]) -> int:
+    base = ""
+    routes = dict(ROUTES)
+    arguments = iter(argv[1:])
+    for argument in arguments:
+        if argument == "--base":
+            base = next(arguments, "")
+        elif argument == "--route":
+            name, _, path = next(arguments, "").partition("=")
+            if not name or not path:
+                print("--route wants NAME=PATH")
+                return 2
+            routes[name] = path
+        else:
+            print(f"unrecognised argument: {argument}")
+            return 2
+
+    problems = ungrounded_needles(STATIC_CLAIMS + LIVE_ONLY_CLAIMS)
+    for problem in problems:
+        print(f"  UNGROUNDED {problem}")
+
+    pages = offline_pages()
+    offline_problems = check_pages(pages, claims=STATIC_CLAIMS, absent=STATIC_ABSENT)
+    print(f"offline: {len(pages)} page(s) rendered, {len(STATIC_CLAIMS)} claim(s), {len(STATIC_ABSENT)} absence(s)")
+    for problem in offline_problems:
+        print(f"  OFFLINE {problem}")
+    problems += offline_problems
+
+    if base:
+        pages, fetch_problems = live_pages(base, routes)
+        print(f"live: {len(pages)}/{len(routes)} page(s) arrived complete from {base}")
+        for problem in fetch_problems:
+            print(f"  FETCH {problem}")
+        problems += fetch_problems
+        live_problems = check_pages(pages, claims=STATIC_CLAIMS + LIVE_ONLY_CLAIMS,
+                                    absent=STATIC_ABSENT + LIVE_ONLY_ABSENT)
+        for problem in live_problems:
+            print(f"  LIVE {problem}")
+        problems += [problem for problem in live_problems if problem not in offline_problems]
+    else:
+        print(f"live-only claims not checked (pass --base URL): {len(LIVE_ONLY_CLAIMS)}")
+
+    if problems:
+        print(f"page claims: {len(problems)} problem(s)")
+        return 1
+    print("page claims: every claimed sentence is on its page, and nothing moved that should not have")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

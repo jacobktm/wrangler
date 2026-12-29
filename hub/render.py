@@ -70,8 +70,10 @@ def index(store: Store, *, checklists: Path | None = None) -> str:
 
     The hub's purpose is to be asked "what has this rig proved, and where is the proof", so the first screen is
     the store's own state - newest runs, what is running now, what last failed, what is waiting on a person.
-    The form to start a run is on `/history` too, and in the page's last block here: a hub that only shows a
-    form invites runs; a hub that shows history gets read.
+    The form to start a run is in this page's last block and nowhere else: a hub that only shows a form invites
+    runs, a hub that shows history gets read.  (`/history` deliberately has no form: it is the record, and a page
+    that is both a record and a switch makes it easy to start a run while meaning to read one.  Checked 2026-12-29
+    against the deployed page, after this docstring had claimed otherwise for a while.)
     """
     runs = store.runs()
     boxes = store.boxes()

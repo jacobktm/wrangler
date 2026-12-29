@@ -32,6 +32,8 @@
 #             and shell quoting that parses cleanly while running something else (an escaped apostrophe inside
 #             single quotes, or a single-quoted word spanning lines).  Both measured 2026-12-29; `bash -n` is
 #             blind to the second, and it cost a block of a probe's output.
+#   fatal     `scripts/check_page_claims.py` - a hub page that stopped saying a sentence it is meant to say
+#             (rendered in-process), and a claim quotation that no longer appears in the file it cites.
 #
 # Coverage comes from `harness/artifacts/code_digest.py` - the one definition of "the code that produced
 # this verdict" - so the set this hook validates is the set a bundle's digest covers, and a file that can
@@ -218,6 +220,18 @@ if [[ -f scripts/check_probe_protocol.py ]]; then
         echo "$protocol_output"
         note_fatal "a probe parser and the script that feeds it disagree, or a shell script's quoting would run"
         note_fatal "something other than what is written:"
+    fi
+fi
+
+if [[ -f scripts/check_page_claims.py ]]; then
+    # A hub page that stops saying a sentence this project means it to say.  Rendered in-process, so the gate is
+    # offline; the same table is run against the deployed pages by the deploy script.  Measured 2026-12-29: the
+    # restart paragraph, the branch rung list and the jobs table's claim-stamp header are all copy, and copy
+    # disappears silently.
+    if ! claims_output=$(python3 scripts/check_page_claims.py 2>&1); then
+        echo "$claims_output"
+        note_fatal "a hub page no longer carries a sentence it is supposed to, or a claim quotation no longer"
+        note_fatal "matches its source:"
     fi
 fi
 
