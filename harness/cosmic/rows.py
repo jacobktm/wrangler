@@ -127,12 +127,21 @@ def switch_shapes(box: Sequence[int], words: Sequence[Any], *, margin: int = 140
 
 
 def switch_aim_for(box: Sequence[int], words: Sequence[Any], label: str, *,
-                   tolerance: int = 26) -> tuple[list[int] | None, str]:
-    """The switch on the same band as `label`, or the reason there is no such aim.
+                   max_distance: int = 50) -> tuple[list[int] | None, str]:
+    """The switch nearest to `label`'s row, or the reason there is no such aim.
 
-    Returning a reason matters as much as returning a point: a row whose label has no tall shape beside it
-    may be a dropdown or a button, and "this row is not a switch" is a fact the caller can print, while
-    "None" invites a guess about coordinates.
+    Returning a reason matters as much as returning a point: a row with no tall shape near it may be a
+    dropdown or a button, and "this row is not a switch" is a fact the caller can print, while "None" invites
+    a guess about coordinates.
+
+    The pairing is by **nearest vertical distance, capped at about one row pitch** rather than by an
+    exact-band test, because the measured page wraps: the applet's two toggle shapes are at y 364 and
+    y 413 - a 49 px row pitch - and a `Date` row read at y 321 pairs with the upper shape, while `Seconds`
+    at [3062, 419, 53, 10] sits level with its own shape at [3302, 413, 36, 22].  A strict same-band rule
+    would call the first row switch-less.  So the cap is one measured row pitch (50 px), and the distance
+    is printed with the aim: a pairing that leans is visible rather than silent, and a row whose nearest
+    shape is 196 px away (`First`, measured against these two shapes) is refused rather than aimed at the
+    next row's toggle.
     """
     shapes = switch_shapes(box, words)
     hits = []
@@ -145,15 +154,17 @@ def switch_aim_for(box: Sequence[int], words: Sequence[Any], label: str, *,
                       "is not clicked")
     for word_box, text in sorted(hits, key=lambda entry: entry[0][1]):
         centre_y = word_box[1] + word_box[3] // 2
-        near = [row for row in shapes if abs(row["aim"][1] - centre_y) <= tolerance]
-        if near:
-            shape = near[0]
+        ranked = sorted(((abs(row["aim"][1] - centre_y), row) for row in shapes), key=lambda pair: pair[0])
+        if ranked and ranked[0][0] <= max_distance:
+            distance, shape = ranked[0]
             return shape["aim"], (f"{text!r} read at {word_box}, switch shape {shape['box']} "
-                                  f"(OCR read that picture as {shape['word']!r}), aim {shape['aim']}")
+                                  f"(OCR read that picture as {shape['word']!r}) {distance} px away, "
+                                  f"aim {shape['aim']}")
+    nearest = f", nearest shape {ranked[0][0]} px away" if ranked else ", no switch shape on the page at all"
     hit_boxes = [word_box for word_box, _ in hits]
     extra = f" (+{len(hit_boxes) - 1} more)" if len(hit_boxes) > 1 else ""
-    return None, (f"{label!r} read at {hit_boxes[0]}{extra} with no switch shape on that band - the row "
-                  "may be a dropdown or a button, which is a different control")
+    return None, (f"{label!r} read at {hit_boxes[0]}{extra} with no switch shape within {max_distance} px"
+                  f"{nearest} - the row may be a dropdown or a button, which is a different control")
 
 
 def looks_like_hover(effect: dict[str, Any]) -> bool:

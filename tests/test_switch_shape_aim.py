@@ -76,3 +76,28 @@ class TestTheAimComesWithItsReason:
 
     def test_an_empty_page_is_not_a_switch_either(self):
         assert switch_shapes(BOX, []) == [] and switch_shapes([], MEASURED) == []
+
+
+class TestTheRowPitchCap:
+    """A label may lean to its toggle, but not as far as its neighbour's.
+
+    The measured applet page has a 49 px row pitch - toggle shapes at y 364 and y 413, and section rows whose
+    label words sit above their own toggle: `Date` was read at y 321, 43 px above the shape at 364, while
+    nothing on the page is 100 px from a toggle that belongs to it.  So the pairing cap is one row pitch
+    (50 px), and these pins are the difference between "this row's switch, a little high" and "the row below's
+    switch", which is the mistake that turns a toggle test into a toggle of the wrong setting.
+    """
+
+    def test_a_label_one_pitch_above_its_toggle_still_gets_that_toggle(self):
+        """The `Date` word's measured y (321) with the `Seconds` label, so the pairing distance is measured."""
+        words = [{"word": "Seconds", "box": [3062, 321, 53, 10]}] + [m for m in MEASURED if m["word"] == "Ol"]
+        aim, why = switch_aim_for(BOX, words, "Seconds")
+        assert aim == [3320, 375], f"one measured pitch up, still its own toggle: {aim} ({why})"
+        assert "49 px away" in why, f"the lean is printed with the aim, so a pairing is auditable: {why}"
+
+    def test_a_label_two_pitches_away_is_refused_rather_than_borrowed(self):
+        """A word 99 px from the nearest toggle belongs to no measured row - refusing is the only safe act."""
+        words = [{"word": "Seconds", "box": [3062, 518, 53, 10]}] + [m for m in MEASURED if m["word"] == "Ol"]
+        aim, why = switch_aim_for(BOX, words, "Seconds")
+        assert aim is None, f"99 px is not this row's switch; got {aim}"
+        assert "99 px away" in why, f"the refusal says how far the nearest shape really was: {why}"
