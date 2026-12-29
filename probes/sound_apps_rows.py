@@ -29,6 +29,8 @@ balance item cites `~/logs/sound-bal1.log`.
     ./probes/sound_apps_rows.py            # streams up, sub-page read, rows and markers printed
     ./probes/sound_apps_rows.py --open     # also try opening a row and re-read, per stream
     ./probes/sound_apps_rows.py --open --balance   # and measure any Balance row that appears
+    ./probes/sound_apps_rows.py --mute     # aim at each row's icons; PipeWire's `Mute:` line says which hit
+    ./probes/sound_apps_rows.py --set 35   # put both streams at a readable level first (never 100%)
 """
 from __future__ import annotations
 
@@ -184,11 +186,15 @@ def mute_survey(workflow, names: list[str], bands: dict, collapsed: dict, item_i
                   flush=True)
             entry = {"stream": name, "aim": aim, "aim_kind": note, "before": before.get("muted"),
                      "after": after.get("muted"), "flipped": flipped, "click": click.summary}
-            if after.get("muted") is True and after.get("index"):
-                run_witness(f"pactl set-sink-input-mute {after['index']} 0 2>&1")
+            if flipped and after.get("index") and before.get("muted") is not None:
+                #: Put the input back the way the box had it, with the server's own verb - including the case
+                #: where it started muted and the click unmuted it, which a `0` would leave wrong.
+                want = 1 if before.get("muted") else 0
+                run_witness(f"pactl set-sink-input-mute {after['index']} {want} 2>&1")
                 back = (probe_streams().get(name) or {}).get("muted")
+                entry["restored_to"] = before.get("muted")
                 entry["restored"] = back
-                print(f"    restored with the server's own verb: muted is now {back}", flush=True)
+                print(f"    restored with the server's own verb ({want}): muted is now {back}", flush=True)
             results.append(entry)
     return results
 
