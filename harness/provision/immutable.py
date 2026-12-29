@@ -53,7 +53,12 @@ QUERIES: dict[str, str] = {
     "cli_version": "immutable --version 2>&1 | head -1",
     "status": "immutable status 2>&1",
     "list_names": "immutable list-names 2>&1 | head -40",
+    # Two privilege questions, not one.  `sudo -n true` asks whether *anything* is passwordless; the armed lab box
+    # answers no to that while granting specific commands (the harness's setup and reboot helpers), so a single
+    # `true` probe would report "not privileged" on a box whose grant simply does not cover `immutable`.  Asking
+    # the verb itself is what makes the answer mean something.
     "privilege": "sudo -n true 2>&1 && echo PRIVILEGED || echo UNPRIVILEGED",
+    "privilege_verb": "sudo -n immutable status 2>&1 | head -3",
 }
 
 #: What a reprovision plan may ask the box to do.  Each kind is a sequence of the box's own verbs; nothing here
@@ -173,11 +178,14 @@ def parse_status(answer: str) -> dict[str, Any]:
 
 
 def classify(answers: dict[str, str]) -> dict[str, Any]:
-    """What this box is, from the answers alone - scheme, CLI, privilege, and whether reprovisioning is offered.
+    """What this box is, from the answers alone - scheme, CLI, root route, and whether reprovisioning is offered.
 
-    The scheme comes from the mount, because that answer needs no privilege.  The CLI and the privilege are
-    separate facts: an immutable install without the tool cannot be reprovisioned by this route, and an install
-    with the tool but no non-interactive root is refused with that reason rather than attempted and failed.
+    The scheme comes from the mount, because that answer needs no privilege.  The CLI and the root route are kept
+    separate from it: an immutable install without the tool cannot be reprovisioned by this route, and the route
+    decides *how* a job asks for root (a bare `sudo -n`, or `sudo -S` with the passphrase the job carries on stdin)
+    rather than whether the action exists.  Refusing an overlay box because its sudoers grant is command-specific
+    would hide a capability the box genuinely has - measured on `10.17.90.120`, `sudo -n true` fails there while
+    the harness's own helpers run passwordlessly, so a single privilege probe says nothing about the verb.
     """
     root = parse_root_mount(answers.get("root_mount", ""))
     cmdline = parse_cmdline(answers.get("kernel_cmdline", ""))
@@ -185,8 +193,21 @@ def classify(answers: dict[str, str]) -> dict[str, Any]:
     verbs = parse_cli_verbs(answers.get("cli_help", ""))
     cli_path = (answers.get("cli_path") or "").strip()
     cli_present = cli_path and cli_path != "NONE"
-    privileged = "PRIVILEGED" in (answers.get("privilege") or "") and "UNPRIVILEGED" not in (
+    blanket = "PRIVILEGED" in (answers.get("privilege") or "") and "UNPRIVILEGED" not in (
         answers.get("privilege") or "")
+    verb_answer = answers.get("privilege_verb") or ""
+    verb_ok = "Pool:" in verb_answer or "Running:" in verb_answer
+    if verb_ok:
+        root_mode = "passwordless"
+        root_note = "the box runs `sudo -n immutable status` without asking, so a job can drive the verbs directly"
+    elif blanket:
+        root_mode = "passwordless-for-other-commands"
+        root_note = ("the box answers `sudo -n true` but not the verb: its sudoers grant is command-specific "
+                     "(the harness's own setup and reboot helpers), so a reprovision job has to bring a passphrase")
+    else:
+        root_mode = "passphrase-required"
+        root_note = ("the box asks for a passphrase; the job supplies it on stdin, the way `reboot_box.sh "
+                     "--pass-stdin` does, never in the command line")
 
     names = [root["subvol"], status.get("running") or "",
              (cmdline.get("rootflags") or "").replace("subvol=", "")]
@@ -208,9 +229,9 @@ def classify(answers: dict[str, str]) -> dict[str, Any]:
     elif not set(verbs) & {"create", "switch", "reset"}:
         reasons.append(f"the installed `immutable` offers {verbs or 'no readable verb list'} - none of the verbs "
                        "this hub knows how to plan")
-    if not privileged:
-        reasons.append("the box does not answer `sudo -n true`, so a reprovision would stop at a passphrase "
-                       "prompt (arm the box, or run the job from a driver that supplies it)")
+    # Missing root is deliberately *not* a reason to refuse: the hub's job carries a passphrase and feeds it to
+    # `sudo -S` on stdin, the same measured route `reboot_box.sh --pass-stdin` uses.  What the record says is which
+    # route this box needs, and the job refuses if it was submitted without the passphrase that route requires.
 
     overlays = answers.get("list_names", "").strip().splitlines() if not status.get("overlays_note") else None
     if overlays == []:
@@ -224,7 +245,9 @@ def classify(answers: dict[str, str]) -> dict[str, Any]:
         "overlays": overlays,
         "overlays_note": status.get("overlays_note") or "",
         "cli": {"path": cli_path, "version": (answers.get("cli_version") or "").strip(), "verbs": verbs},
-        "privileged": privileged,
+        "privileged": verb_ok,
+        "root_access": {"mode": root_mode, "note": root_note, "blanket_sudo": blanket,
+                        "verb_answer": verb_answer.strip()[:300]},
         "reprovision": {"possible": not reasons, "reasons": reasons},
     }
 
@@ -277,6 +300,13 @@ def parse_usage(help_text: str) -> dict[str, Any]:
             "has_from_flag": "--from" in options}
 
 
+#: What a positional slot on a usage line means.  The CLI's own order is the authority: this box's 0.1.0 prints
+#: `create <NAME> [FROM]` (source **last**), while the newer grammar the lab's reference man page describes spells
+#: the same intent `create <NAME> --from <FROM>`.  Filling slots by meaning rather than remembering an order is
+#: what keeps a plan from putting the source where the name belongs.
+POSITIONAL_MEANING = {"NAME": "name", "OVERLAY": "name", "FROM": "source", "SOURCE": "source"}
+
+
 def build_command(verb: str, name: str, *, source: str = "", once: bool = False, yes: bool = False,
                   usage: dict[str, Any] | None = None) -> tuple[list[str], list[str]]:
     """The argv for one verb, or the reasons it will not be built.
@@ -291,22 +321,24 @@ def build_command(verb: str, name: str, *, source: str = "", once: bool = False,
         problems.append(f"overlay name {name!r} is not accepted: letters, digits, dot, dash and underscore, "
                         "starting with a letter or digit")
     argv = ["immutable", verb]
+    # Flags first: a value put before a usage line's positional slots cannot be mistaken for one of them.
+    source_is_positional = False
     if source:
         if not source_is_safe(source):
             problems.append(f"source {source!r} is not one of the tool's three forms: an overlay name, `@base`, "
                             "or `@overlay-<name>`")
-        elif verb == "create" and usage and not usage.get("has_from_flag"):
-            argv.append(source)  # this CLI takes the source positionally: `create NAME [FROM]`
-        elif verb in ("create", "reset") and usage and usage.get("has_from_flag"):
-            argv += ["--from", source]
         elif verb == "delete":
             argv += ["--into", source]
-        elif verb in ("create", "reset"):
+        elif usage is None:
             # No `--help` was read for this verb: use the newer grammar and say so in the plan rather than
-            # guessing silently, because a positional source on a newer CLI is an argument error mid-plan.
+            # guessing silently, because a positional source on an older CLI is an argument error mid-plan.
             argv += ["--from", source]
             problems.append("the verb's own `--help` was not read, so the source is passed as `--from` (the "
                             "newer grammar); if this box takes it positionally the step will fail and say so")
+        elif usage.get("has_from_flag"):
+            argv += ["--from", source]
+        elif verb in ("create", "reset"):
+            source_is_positional = True
     if verb == "switch" and once:
         if "--once" in (usage or {}).get("options", []) or usage is None:
             argv.append("--once")
@@ -315,7 +347,29 @@ def build_command(verb: str, name: str, *, source: str = "", once: bool = False,
                             f"{(usage or {}).get('usage', 'unknown')!r}), so a one-boot switch is not available")
     if verb == "delete" and yes:
         argv.append("--yes")
-    if not problems:
+
+    slots = (usage or {}).get("positionals") or []
+    if slots:
+        for token in slots:
+            bare = token.strip("<>[]()")
+            meaning = POSITIONAL_MEANING.get(bare)
+            if meaning == "name":
+                argv.append(name)
+            elif meaning == "source":
+                if source_is_positional:
+                    argv.append(source)
+                elif token.startswith("<"):
+                    problems.append(f"the usage line {(usage or {}).get('usage')!r} requires a source in position "
+                                    "and none was named")
+            else:
+                problems.append(f"the usage line {(usage or {}).get('usage')!r} asks for {bare!r}, which this hub "
+                                "has no value for - the verb is not one it knows how to fill")
+    else:
+        # Nothing parsed from the usage line: put the name last, the order every measured version of this CLI
+        # uses, and say so if the verb's help was never read - an argument order assumed here is an argument
+        # error waiting mid-plan on the box.
+        if usage is None:
+            problems.append("no `--help` was read for this verb, so its argument order is unknown")
         argv.append(name)
     return ([] if problems else argv), problems
 
@@ -369,8 +423,12 @@ def plan(kind: str, *, name: str, source: str = "", running: str = "", usages: d
         # half-built command against a lab box, and "the hub damaged a box because a step was built anyway" is the
         # one failure this file exists to make impossible.
         for step in steps:
+            step["runnable"] = False
+            step["withheld"] = step["argv"]
+            step["argv"] = []
+    else:
+        for step in steps:
             step["runnable"] = bool(step["argv"]) and not str(step["argv"][0]).startswith("<")
-            step["argv"] = [] if step["runnable"] else step["argv"]
     expected = {"overlay": name if kind != "reset" else (name or ""),
                 "expect_subvol_change": kind == "reset"}
     return {"kind": kind, "name": name, "source": source, "steps": steps, "refused": problems,

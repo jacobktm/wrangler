@@ -661,6 +661,26 @@ def provisioning_record(store: Store, host: str, *, user: str = "system76", env:
     return record
 
 
+def _privileged_command(argv: list[str], record: dict[str, Any],
+                        env: dict[str, str] | None = None) -> tuple[str | None, str]:
+    """How to ask this box for root, from the answer the box gave - and a refusal when it has no route.
+
+    Two routes, both already measured on this lab: a box that answers `sudo -n immutable status` runs the verb
+    directly; a box that asks for a passphrase gets `sudo -S` with the passphrase on **stdin**, the way
+    `scripts/reboot_box.sh --pass-stdin` and `scripts/lab-run.sh` already do it.  A passphrase never goes in the
+    command line - it would sit in the box's process list for the whole plan.
+    """
+    quoted = " ".join(shlex.quote(str(part)) for part in argv)
+    if record.get("privileged"):
+        return f"sudo -n {quoted}", ""
+    password = str((env or {}).get("GUI_TESTING_SSH_PASSWORD") or "")
+    if not password:
+        return None, ("this box asks for a passphrase to run its overlay verbs (its own answer: "
+                      f"{(record.get('root_access') or {}).get('note', 'no note recorded')}), and the job carries "
+                      "none")
+    return f"sudo -S -p '' {quoted}", password + "\n"
+
+
 def reprovision_box(store: Store, job: dict[str, Any], *, env: dict[str, str] | None = None,
                     options: list[str] | None = None) -> dict[str, Any]:
     """Run a box's own freshen verbs, one recorded step each, and prove the box landed where it says it did.
@@ -719,11 +739,17 @@ def reprovision_box(store: Store, job: dict[str, Any], *, env: dict[str, str] | 
 
     for spec in plan_doc.get("steps") or []:
         argv = spec.get("argv") or []
-        if not argv or str(argv[0]).startswith("<"):
+        # The box decided which steps are runnable (`plan()` marks a refused plan's steps not runnable and empties
+        # their argv).  Re-deriving it here would be a second definition of the same rule, and a step the box did
+        # not offer is not the hub's to invent; a `<placeholder>` is a step the hub performs, not a command.
+        if not spec.get("runnable") or not argv or str(argv[0]).startswith("<"):
             continue
-        remote = "sudo -n " + " ".join(shlex.quote(str(part)) for part in argv)
-        done = run_command(["ssh", *(options or ssh_options()), target, remote], env=env, timeout=900)
-        steps.append({"step": "run", "command": remote, "purpose": spec.get("purpose"), "rc": done["rc"],
+        command, stdin = _privileged_command(argv, before, env)
+        if command is None:
+            return give_up(stdin, note="nothing was changed: the box needs a passphrase for its overlay verbs and "
+                                       "this job was submitted without one")
+        done = run_command(["ssh", *(options or ssh_options()), target, command], env=env, timeout=900, stdin=stdin)
+        steps.append({"step": "run", "command": command, "purpose": spec.get("purpose"), "rc": done["rc"],
                       "tail": done["output"][-800:]})
         if done["rc"] != 0:
             return give_up(f"`{argv[0]}` failed with rc={done['rc']}: {done['output'][-300:]}",

@@ -28,7 +28,10 @@ Two measured facts this probe exists to keep true:
 | `immutable overlay install` | the box has an overlay scheme; a freshen is expressible here |
 | `plain install` | no overlay to freshen: the hub must not offer the action for this box |
 | `tool absent` / `verbs unknown` | the scheme may be there but the CLI is not, so nothing is offered |
-| `not privileged` | every `immutable` verb needs root; the box is not armed, so a job would stall at a prompt |
+
+Root is reported, not gated: the record says which route this box grants it (passwordless for the verb, a
+command-specific sudoers grant that does not cover it, or a passphrase the job must carry on stdin).  An overlay
+install is offered the action whichever route it uses, because a hub job can bring a passphrase.
 """
 import argparse  # noqa: E402
 import json  # noqa: E402
@@ -100,10 +103,11 @@ def main() -> int:
     else:
         print(f"overlays on this box: NOT READABLE - {record['overlays_note'] or 'no reason given'} "
               "(this is not 'there are none')", flush=True)
-    print(f"root without a passphrase: {record['privileged']}", flush=True)
+    print(f"root route: {(record.get('root_access') or {}).get('mode', 'not asked')} - "
+          f"{(record.get('root_access') or {}).get('note', '')}", flush=True)
     if record["reprovision"]["possible"]:
-        print("VERDICT: immutable overlay install, CLI present, root available - the hub may offer a "
-              "reprovision for this box", flush=True)
+        print("VERDICT: immutable overlay install, CLI present - the hub may offer a reprovision for this box",
+              flush=True)
     else:
         print("VERDICT: the hub must NOT offer a reprovision for this box:", flush=True)
         for reason in record["reprovision"]["reasons"]:
@@ -122,9 +126,16 @@ def main() -> int:
                     running=f"@overlay-{record['overlay']}" if record["overlay"] else "", usages=usages)
         print(f"\n=== plan {args.plan!r}: {len(made['steps'])} step(s) ===", flush=True)
         for step in made["steps"]:
-            print(f"  {'will run' if step['argv'] else 'not run'}: "
-                  f"{' '.join(step['argv']) if step['argv'] else '(withheld)'}\n      {step['purpose']}",
-                  flush=True)
+            # Three kinds of step, and printing them with one word would blur them: a command this hub would run,
+            # a step the hub performs itself (a reboot, a wait, asking again), and a command the planner refused
+            # to build - whose argv is shown only so the reason can be checked against it.
+            if step.get("runnable"):
+                lead = f"  will run: {' '.join(step['argv'])}"
+            elif step["argv"] and str(step["argv"][0]).startswith("<"):
+                lead = f"  hub does: {step['argv'][0][1:-1]}"
+            else:
+                lead = f"  NOT RUN: {' '.join(step.get('withheld') or []) or '(nothing was built)'}"
+            print(f"{lead}\n      {step['purpose']}", flush=True)
         if made["refused"]:
             status = 1
             print("REFUSED - this plan will not be run:", flush=True)

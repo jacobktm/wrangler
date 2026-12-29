@@ -109,6 +109,10 @@ def main() -> int:
     parser.add_argument("--choose", metavar="NAME", default="",
                         help="after opening the profile row, click the row whose words contain NAME, print "
                              "what the server's Active Profile line says before and after, and put it back")
+    parser.add_argument("--card", metavar="WORDS", default="",
+                        help="when the sub-page lists more than one card row, walk the one whose words contain "
+                             "WORDS; without it the first opening row is used, which on a multi-card box may not "
+                             "be the card `pactl list cards` was read for")
     args = parser.parse_args()
 
     artifacts = RunArtifacts.create("/tmp/opencode/sound-profile-runs",
