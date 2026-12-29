@@ -279,9 +279,19 @@ half (dotool's virtual mouse is not touch input), a measured lock-screen capture
 else a human must drive.  The hub will carry a section listing those items, and the workflow is:
 
 Status measured 2026-12-29: the pages and routes exist on the deployed hub (`/manual`, `/manual/<id>`,
-register/record/close), registration takes the version block and a witness snapshot from the box, and the
-coverage join already reads manual verdicts - but **no manual session has ever been registered against a live
-box**, so "the box runs an evidence collector" is the part that is code-only.
+register/record/close), and registration takes the version block and a witness snapshot from the box - but
+**no manual session has ever been registered against a live box**, so "the box runs an evidence collector"
+is the part that is code-only.
+
+...and a correction measured the same day, before any session was registered: the coverage join did **not**
+read manual verdicts for the items that need them.  `rows()` attached manual entries to checklist rows through
+the row's *bundle item ids*, and manual-mode checkboxes carry none - so a recorded human verdict rendered on
+its entry page and joined to nothing on `/coverage`, silently.  The fix makes the join key explicit and
+hand-kept like every other join: `manual_ids` in `checklists/decisions.json` (`touchpad.click_behaviour`,
+`touchpad.two_finger_scroll`), carried into the manifest, joined by `rows()`, and shown on the row so the
+operator knows what to type.  `manual_join_gaps()` fails generation when a manual checkbox has no key - the
+same posture as `join_gaps`: a hand-kept mapping that nothing checks against the thing it maps to will drift,
+and the drift is silent on exactly the pages that would have revealed it.
 
 1. a person **registers a manual run** on the hub (who, when, which item, on which box);
 2. from registration until the person closes it, the box runs an **evidence collector** - the
