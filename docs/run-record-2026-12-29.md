@@ -467,6 +467,70 @@ passed (`sound_applications`, `time_format`, `touchpad` items, all `candidate/ma
 which validates that tree, not the new one.  The job after the successful redeploy is the one that counts as
 today's regression.
 
+## Item 33 was covered all along, and the coverage page said it wasn't
+
+The regression run's bundle recorded `time.seconds_in_preview_and_panel.preview-on` and `.panel-on` as
+`passed/candidate/matched`, and `/coverage` still rendered item 33 (seconds in the preview and on the panel)
+as uncovered.  The cause was in **our** join table, not in the box: `scripts/checklist_map.py` filed the id
+`time.seconds_in_preview_and_panel` under item 32 (24-hour time), and the test file's own heading says what
+it measures — "Checklist items 32 and 33", with `test_seconds_appear_in_the_settings_preview` labelled
+"First half of item 33".
+
+So the dashboard was doing the two things a coverage page must not do at once: over-crediting one item and
+declaring another untested.  Fixed by the tests' own words — 32 keeps `time.twenty_four_hour_everywhere`, 33
+takes `time.seconds_in_preview_and_panel`, manifest regenerated (`automated 20, not-automated 13`).  Worth
+stating plainly because a coverage count is the number a person uses to decide what to write next: a wrong
+one doesn't just look bad, it sends effort to the wrong place.
+
+## A toggle is a shape, not a word — the third time that lesson was taught
+
+The clock applet's page survey returned `VERDICT: applet sub-page reached` and, among its words, the toggles:
+each one drawn as a single shape OCR spells `Ol` at `[3302, 364, 36, 22]` and `[3302, 413, 36, 22]`, sitting
+beside words 7–14 px tall.  Matching on the spelling would break the day OCR reads `0|` instead, so the rule
+now lives in `harness/cosmic/rows.py` — `switch_shapes()`/`switch_aim_for()` find a control by **being at the
+right edge and being tall**, and return a *reason* when a row's band has no such shape ("the row may be a
+dropdown or a button, which is a different control"), because an unknown aim is never clicked.  Sound's mute
+icon, the Applications rows and now the applet toggles are the same lesson three times, which is why the rule
+is a shared one rather than another probe-local hack.  Pinned offline against the measured numbers, including
+the negatives: a tall glyph in the text column is an OCR artefact, and `First day of week` gets the reason,
+not a click.
+
+`probes/time_applet_settings.py --act Seconds` uses it for the measurement items 34/35 still need: click the
+switch, print the config key it writes, click it back, report whether the box is where it was found.  Until a
+probe has watched a key change, that key does not go into an assertion — which is why the docs' long-standing
+claim about `CosmicAppletTime/v1/*` has not been used as a witness yet.
+
+## Item 22's control, and the box's audio fade re-measured
+
+**The control is a row.** The slider machinery's own answer on the Sound page:
+
+    'Output volume'  band=[2726, 322, 636, 24] row='Output volume 58'  value 58 by=model  ratio 0.576
+    'Balance'        band=[2726, 421, 636, 24] row='Balance Left Right' value=None  ratio 0.5
+    'Profile'        band=[2726, 832, 636, 25] row='Device profiles'    handle None  ("no saturated colour")
+    'Mute' / 'Port'  not a word on this page
+
+`Device profiles` is a row with a right-pointing arrow and no slider pixels — the model's reading of that crop
+was "a menu item labeled 'Device profiles' with a right-pointing arrow icon on the far right".  So item 22 is
+a row-open plus a **server** witness (`pactl list cards`), not a slider drag, and `Mute`/`Port` stay in the
+set-of-marks path because they are not words at all.  `probes/sound_device_profiles.py` was written for that:
+its first job is to print the card witness **verbatim** (archived) before any parser exists for it, because a
+parser pinned to an imagined format is worse than none.
+
+**Why that probe gates on the card being present.** Checked on 10.17.90.120 at ~11:10, box up since 03:17:
+
+    wpctl status        Audio Devices: empty, Sinks: `Dummy Output` only
+    pactl list cards    (no output at all)
+    aplay -l            no soundcards found
+    /proc/asound/cards  both cards still listed (HDA NVidia #0, HDA Intel PCH #1)
+    /sys/module/snd_hda_intel/parameters/power_save = 1
+
+The kernel still sees the hardware; the sound server has no device for it.  A profile claim measured against
+`Dummy Output` would be a claim about nothing, so the probe prints the card state first and stops if it is
+empty, and its wrapper arms the box (a reboot) before running.  "Hours into a boot" is still an estimate, so
+`/tmp/opencode/box-audio-fade-sampler.sh` now samples, read-only, one line per interval — server devices,
+sink names, kernel card count and the codec's `runtime_status` — to turn that estimate into a knee the owner
+can act on, and to test the obvious candidate (the driver's one-second `power_save`) against the data.
+
 ## Hub state at end of day
 
 
