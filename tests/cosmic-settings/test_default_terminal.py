@@ -87,7 +87,11 @@ def _open_picker_and_choose(settings, choose: str) -> dict:
     anchors), and the witness decides.
     """
     attempts = []
-    for label, below in ((ROW_VALUE, None), (GNOME_AIM, "Calendar"), (GNOME_AIM, "Thunderbird")):
+    for label, below in ((ROW_VALUE, None), (GNOME_AIM, "Thunderbird")):
+        # Measured: the first variant is the only aim class that has EVER opened this picker - label-word
+        # clicks (the second variant, and every aim without the value word) land on the label and change
+        # nothing.  The variants exist because the value word itself reads differently between runs
+        # (`COSMIC Terminal` vs `Terminal §@`), not because label aims are believed to work.
         result = settings.act(label, item_id=f"{CHORD_ITEM}.picker", below=below, config_roots=())
         here = settings.content_words(item_id=f"{CHORD_ITEM}.picker").get("text", "").lower()
         opened = "preferences" in here
