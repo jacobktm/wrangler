@@ -330,6 +330,28 @@ with `[residue] none`, and the artifacts show the claim was witnessed rather tha
 artifacts linked.  (The second item-29 row on that page is a different suite's 29 - the GNOME Shell graphics
 transition - still unrun; the checklist numbers collide across files and the page keeps them apart by suite.)
 
+## A probe declared a healthy box barren because it read one second too early
+
+The Applications-sub-page probe printed `server sink inputs: {}` and stopped with "no named streams on this
+box" - on a box whose audio suite had passed 115/115 hours earlier.  The diagnosis asked every layer in
+turn, and the answer was timing: `start_streams()` returns when the players are launched, and PipeWire had
+both inputs - each with its own index, per-channel volume and balance, under the harness's own names -
+**two seconds later**:
+
+    after +2s: {'probe-stream-b': {'index': 108, 'volume_pct': {'front-left': 50, 'front-right': 50, ...}},
+                'probe-stream-a': {'index': 109, ...}}
+
+A single read cannot tell "not yet" from "never", and the caller's skip was about to claim the second one.
+`harness/cosmic/audio.py` gained `wait_for_streams(names)` - re-ask inside a budget, report `_wait` and
+`_missing` - and the Sound applications item switched to it as well: the suite had only survived this race
+by reading later *by accident*.  That same probe was also still navigating by the drawn label
+(`PAGE = "Sound"`) after two hub runs had already written the lesson in their own skip text.
+
+The pre-commit name pass caught two defects of mine in this very change - a leftover `_time` after I
+inlined the alias, and `wait_for_streams` used without being imported - which is the argument for the hook
+existing: both were unexercised-path NameErrors that the offline suite would have found only after a
+deploy.
+
 ## Hub state at end of day
 
 
