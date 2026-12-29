@@ -149,3 +149,18 @@ class TestTheJobsPageShowsWhatAnIdMeans:
         html = jobs(store)
         assert "job-20261229T150657Z" in html
         assert "ask the box what this job launched" in html, "the recovery control still hangs off the old id"
+
+    def test_the_time_shown_is_when_a_worker_took_the_job_not_when_it_was_queued(self, store):
+        """A job that waited 20 minutes behind another one must not read as if it started then.
+
+        The store writes the claim stamp as `claimed`; the table was reading `started`, which nothing writes, and
+        falling back to `created` - so the queue's wait time was invisible and the start time was wrong.
+        """
+        store.create_job({"id": "job-20261229T180000Z-cosmic-settings-candidate-1.12.0-33991c1",
+                          "state": "running", "suite": "cosmic-settings", "host": "10.17.90.120",
+                          "created": "2026-12-29T18:00:00+0000", "claimed": "2026-12-29T18:21:00+0000"})
+        html = jobs(store)
+        assert "2026-12-29T18:21:00+0000" in html, \
+            "the claimed time is the one that answers 'how long has this been running'"
+        assert "2026-12-29T18:00:00+0000" not in html, "the queued time is not the start time"
+        assert "started (claimed)" in html, "the column says which of the two times it prints"

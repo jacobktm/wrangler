@@ -1871,11 +1871,14 @@ def _job_rows(jobs: list[dict[str, Any]]) -> str:
                      if job.get("kind") == "reprovision" else f'<code>{esc(job.get("tests") or "")}</code>')
         rows.append([badge(state), f'<code>{esc(job.get("id"))}</code>', f'<code>{esc(host)}</code>',
                      asked, _job_build_cell(job), selection,
-                     _when(job.get("started") or job.get("created")), link,
+                     # A job records two times: when it was submitted and when a worker took it.  The column used to
+                     # read `started or created`, and `started` is never written - the claim stamp is `claimed` - so a
+                     # job that waited behind another one showed the moment it was queued as the moment it began.
+                     _when(job.get("started") or job.get("claimed") or job.get("created")), link,
                      f'<span class=note>{esc(reason[:300])}</span>' if reason
                      else '<span class=note>no reason recorded</span>'])
-    return table(["state", "job: when, what, which build", "box", "suite", "build", "selection", "started",
-                  "run", "note"], rows,
+    return table(["state", "job: when, what, which build", "box", "suite", "build", "selection",
+                  "started (claimed)", "run", "note"], rows,
                  compact=True, empty="the hub has not been asked to run anything yet")
 
 
