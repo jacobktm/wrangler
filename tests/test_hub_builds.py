@@ -655,4 +655,7 @@ class TestTheSelectionFieldMeansWhatTheWorkerDoes:
         from hub.store import Store
         html = index(Store(tmp_path / "store"))
         assert "passed verbatim" in html
-        assert '-k &quot;audio or sound&quot;' in html, "the placeholder is the real working value"
+        assert '-k "audio or sound"' in html, ("the placeholder is the real working value, quoting and all - "
+                                               "the attribute is single-quoted in the source, so demanding "
+                                               "&quot; here pinned my own assumption about escaping, not what "
+                                               "the code emits (measured at the deploy gate, 2026-12-29)")
