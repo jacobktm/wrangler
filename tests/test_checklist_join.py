@@ -228,9 +228,12 @@ class TestTheHumanLayer:
         assert by_text["Display mirroring works."]["mode"] == "not-automated"
         assert by_text["Display mirroring works."]["mode_source"] == "derived from coverage"
         touchpad = by_text["All click behavior settings work as expected."]
-        assert touchpad["items"], "the settings half is covered"
+        assert touchpad["items"] == [], \
+            "no automated half, by decision of 2026-12-30: a control writing a stored key is not this checkbox's " \
+            "claim, and this line says what it means rather than hiding behind a joined test"
         assert touchpad["mode"] == "manual" and touchpad["mode_source"] == "decided", \
             "manual by decision: the 'as expected' half needs a person's fingers"
+        assert "2026-12-30" in touchpad["decision"], "and the decision is dated in the manifest, not only in git"
 
     def test_a_line_nobody_covers_owes_a_reason(self):
         """An empty box with no reason is a gap nobody can act on, so the committed manifests carry none."""

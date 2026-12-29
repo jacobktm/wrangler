@@ -68,6 +68,50 @@ def test_a_mode_decision_carries_its_reason():
         assert "libinput" in item["decision"] or "touch" in item["decision"], item["decision"]
 
 
+def test_the_touchpad_checkboxes_carry_no_automated_half():
+    """2026-12-30, on instruction: "these are supposed to be manual so unit tests shouldn't exist for them at all".
+
+    `tests/cosmic-settings/test_touchpad_settings.py` existed as a "settings half" of items 27/28 - one radio
+    writes `click_method: Some(ButtonAreas)` into `com.system76.CosmicComp/v1/input_touchpad`, a switch moves
+    `tap_config` - and it declared those ids in a `CHECKLIST` block naming the two upstream lines, which is
+    exactly what lets the QA export tick a checkbox.  None of those assertions is the checkbox's claim: the claim
+    is what the touchpad does when a finger does the clicking, and the harness has measured that it cannot produce
+    a finger (dotool injects keyboard and virtual-mouse events; libinput's touch pipeline never sees them).  A test
+    wired to a manual checkbox turns an unmeasured claim into a green row, which is the failure this whole harness
+    exists to refuse.  The module is deleted and the join is cut.
+
+    Re-derived from the tree, not read out of the manifest: `checklist_join.join()` scans the real test modules for
+    `CHECKLIST` declarations, so a module that joins one of these lines again fails here and a person has to
+    decide - the pin is the decision, kept where it can be argued with.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("checklist_join", REPO / "scripts" / "checklist_join.py")
+    joiner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(joiner)
+
+    derived = joiner.join("cosmic-settings")
+    by_number = {int(item["n"]): item for item in derived["items"]}
+    for number, key in ((27, "touchpad.click_behaviour"), (28, "touchpad.two_finger_scroll")):
+        item = by_number[number]
+        assert item["mode"] == "manual", item
+        assert item["items"] == [], f"item {number} carries automated ids: {item['items']}"
+        assert item["test"] == "" and not item["join_by"], f"item {number} is joined to a test: {item['join_by']}"
+        assert item["manual_ids"] == [key], "the human half keeps its join key, or a recorded verdict reaches nothing"
+        assert any(int(gap["n"]) == number for gap in derived["join_gaps"]["lines_without_coverage"]), \
+            f"item {number} should be reported as a line with no coverage, not left looking settled"
+
+    shipped = checklist.load_manifest(MANIFESTS, "cosmic-settings")
+    for number in (27, 28):
+        item = next(entry for entry in shipped["items"] if int(entry["n"]) == number)
+        assert item["items"] == [], "the manifest on disk agrees with the tree, ids and all"
+    joined = [str(path) for entry in shipped["items"]
+              for path in ([entry.get("test")] + list(entry.get("tests") or []) + list((entry.get("join_by") or {}).values()))]
+    assert not any("test_touchpad_settings.py" in path for path in joined), \
+        "no join field points at the deleted module (its name survives only in the decision's history)"
+    assert not (REPO / "tests" / "cosmic-settings" / "test_touchpad_settings.py").exists()
+
+
 def test_an_item_with_no_test_is_reported_as_no_test_not_as_a_gap_in_the_run():
     rows = checklist.rows({"items": [{"n": 1, "checkbox": "a checkbox", "mode": "not-automated",
                                       "items": [], "test": ""}]}, index={})
@@ -128,7 +172,7 @@ def test_a_manifest_whose_join_cannot_be_accounted_for_says_so_on_the_coverage_p
         "join_gaps": {"unexplained": [{"n": 27, "checkbox": "all scrolling settings work as expected",
                                         "mode": "not-automated"}],
                       "ids_not_attributed": ["input.touchpad_click_settings_write"],
-                      "tests_joining_nothing": ["tests/cosmic-settings/test_touchpad_settings.py"],
+                      "tests_joining_nothing": ["tests/cosmic-settings/test_widget_settings.py"],
                       "lines_without_coverage": [], "observed_only": [], "lines_without_decision": []},
         "items": [{"n": 1, "checkbox": "a", "mode": "automated", "items": ["x.one"], "test": "tests/t.py"},
                   {"n": 2, "checkbox": "b", "mode": "manual", "items": ["x.two"], "test": "tests/t.py"}]}),
@@ -136,7 +180,7 @@ def test_a_manifest_whose_join_cannot_be_accounted_for_says_so_on_the_coverage_p
     html = coverage(Store(tmp_path / "store"), checklists=tmp_path)
     assert "coverage join is not accountable" in html, "the page has to name the join it cannot vouch for"
     assert "input.touchpad_click_settings_write" in html, "and name the specific id, so it is fixable"
-    assert "test_touchpad_settings.py" in html, "and the test whose verdicts reach no checkbox"
+    assert "test_widget_settings.py" in html, "and the test whose verdicts reach no checkbox"
 
 
 def test_an_honest_gap_is_work_to_do_rather_than_a_broken_join(tmp_path):

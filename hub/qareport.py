@@ -122,25 +122,48 @@ def campaign_side_facts(store: Store, suite: str) -> dict[str, dict[str, Any]]:
 
 
 def line_state(row: dict[str, Any]) -> tuple[str, str]:
-    """`[x]`/`[ ]` and the sentence beside it, for one checkbox, from its own two sides."""
+    """`[x]`/`[ ]` and the sentence beside it, for one checkbox, from its own two sides.
+
+    The manual line is looked for **before** the "no test covers this line" line, and that order is the fix for a
+    defect the touchpad change exposed on 2026-12-30: when items 27/28 stopped carrying automated ids, a recorded
+    human verdict vanished from the export, because a row with no `item_ids` returned early and said "no test
+    covers this line" without ever reading the person's record joined to it.  A checkbox decided manual usually
+    has no automated ids at all, so that early return was not an edge case - it was the whole manual path.
+
+    A row that does have automated coverage keeps the old precedence: the pair rule decides the box, and the
+    person's verdict is linked beside it.  Only when the two sides settle nothing does a manual record speak for
+    the line - and even then it stays unchecked, because a manual record names a person and a moment, not a build.
+    """
+    manual = row.get("manual") or []
     if not row.get("item_ids"):
+        if manual:
+            return " ", _manual_note(manual)
         observed = row.get("observed") or []
         if observed:
             return " ", ("no test settles this line; these ids only looked at the area and settle nothing: "
                          + ", ".join(f"`{name}`" for name in observed))
+        if row.get("mode") == "manual":
+            return " ", ("a check a person makes by hand, by decision - and no manual verdict for it is recorded "
+                         "in this store")
         return " ", "no test covers this line"
     sides_of_row = row.get("sides") or {}
     state, why = campaigns.pair_result(sides_of_row)
-    if state == "neither side" and row.get("manual"):
-        # A person checked this and the hub has their record, and the box still cannot be filled: a manual entry
-        # in this store names no run and no build, so it proves no build.  Saying only "no verdict" would throw
-        # away real evidence; checking the box would invent a build attribution that was never recorded.
-        who = ", ".join(sorted({str(record.get("operator") or "a person") for record in row["manual"]}))
-        return " ", (f"a verdict from {who} is linked below, and carries no build attribution: a manual record "
-                     "names no run, so no build is proven")
+    if state == "neither side" and manual:
+        return " ", _manual_note(manual)
     mark, note = RULE[state](campaigns.verdict_of(sides_of_row.get("baseline")),
                              campaigns.verdict_of(sides_of_row.get("candidate")))
     return mark, (note or why)
+
+
+def _manual_note(manual: list[dict[str, Any]]) -> str:
+    """The sentence for a checkbox a person settled, and why it still cannot be ticked.
+
+    Saying only "no verdict" would throw away real evidence; checking the box would invent a build attribution
+    that was never recorded - a manual entry in this store names no run and no version.
+    """
+    who = ", ".join(sorted({str(record.get("operator") or "a person") for record in manual}))
+    return (f"a verdict from {who} is linked below, and carries no build attribution: a manual record "
+            "names no run, so no build is proven")
 
 
 def children_of(rows: list[dict[str, Any]]) -> dict[int, list[int]]:
@@ -181,7 +204,15 @@ def decide(rows: list[dict[str, Any]]) -> dict[int, tuple[str, str, str]]:
                       "a parent line, decided by its sub-items")
         else:
             mark, note = marks[n]
-            out[n] = (mark, note, "pair rule" if row.get("item_ids") else "no coverage")
+            if row.get("item_ids"):
+                rule = "pair rule"
+            elif row.get("manual"):
+                rule = "a person's record, which attributes to no build"
+            elif row.get("mode") == "manual":
+                rule = "manual by decision, nothing recorded"
+            else:
+                rule = "no coverage"
+            out[n] = (mark, note, rule)
     return out
 
 

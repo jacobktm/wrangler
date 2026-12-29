@@ -193,6 +193,22 @@ class TestTheMarkingRule:
         exported = export(store)
         assert "no build attribution" in line(exported, "All scrolling settings work as expected."), exported
 
+    def test_a_manual_line_with_no_record_says_a_person_owes_it(self, tmp_path):
+        """Items 27/28 as they stand after 2026-12-30: no automated ids at all, and nobody has checked them yet.
+
+        The line used to read "no test covers this line", which is true of a manual checkbox in the way it is true
+        of the moon - and it hid the one fact a release call needs, that this is a human check with nothing
+        recorded.  A missing test and an unmade human check are different work, and the export has to tell them
+        apart for the rule about empty boxes to mean anything.
+        """
+        store = make_store(tmp_path, {})
+        mark, note, rule = marks(store)[27]
+        assert mark == " ", "nothing recorded means nothing ticked, whichever kind of absence it is"
+        assert "a check a person makes by hand, by decision" in note and \
+            "no manual verdict for it is recorded" in note, note
+        assert rule == "manual by decision, nothing recorded", rule
+        assert "no test covers this line" not in note, "a manual checkbox is not an unwritten test"
+
     def test_the_count_of_proven_boxes_counts_only_what_the_pair_rule_settled(self, tmp_path):
         store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed"),
                                       "added.sound_output_volume": ("passed", "failed"),

@@ -2171,13 +2171,58 @@ def items(store: Store, *, query: str = "", host: str = "", verdict: str = "") -
                 subtitle="One row per item the harness has ever recorded a verdict for.")
 
 
-def item(store: Store, name: str, *, host: str = "") -> str:
+def _claims_of_item(store: Store, name: str, checklists: Path | None = None) -> str:
+    """Which checklist lines this item's verdicts are evidence for, in this hub's tree *as it is now*.
+
+    Brought in by the touchpad decision of 2026-12-30.  Removing a test does not remove the verdicts it recorded:
+    `/item?name=touchpad.settings_tap_to_click` still shows green rows from runs against an older tree, and a green
+    row for an id no checkbox claims any more reads exactly like a live claim.  So the item page says what claims
+    it - or says nothing does - and where the answer came from.
+
+    The answer is read from the generated manifests, which are built from what the test tree declares today; the
+    verdicts below stay what they were, collected against a tree that has since changed, and the page keeps both
+    statements rather than merging them.
+    """
+    from hub import checklist
+
+    directory = checklist_dir(store, checklists)
+    suites = checklist_suites(directory)
+    if not suites:
+        return ('<p class=note>No checklist manifests in this hub&#39;s tree, so nothing here can be called '
+                'evidence for a checkbox line. That is a fact about the hub&#39;s files, not about the verdicts '
+                'below.</p>')
+    rows: list[list[str]] = []
+    for suite in suites:
+        manifest = checklist.load_manifest(directory, suite)
+        for entry in manifest.get("items") or []:
+            number = entry.get("n")
+            text = str(entry.get("checkbox") or "")
+            link = f'<a href="/checklist/{esc(suite)}/{esc(number)}">{esc(text)}</a>'
+            if name in [str(value) for value in entry.get("items") or []]:
+                how = (f'automated: <code>{esc(entry.get("test") or "test not recorded")}</code>'
+                       if entry.get("test") else "automated, test file not recorded")
+                rows.append([link, how, badge(entry.get("mode"))])
+            elif name in [str(value) for value in entry.get("manual_ids") or []]:
+                rows.append([link, f'a check a person makes by hand; the join key is <code>{esc(name)}</code>, '
+                                   'what the manual form is filled in with', badge(entry.get("mode"))])
+    if not rows:
+        return (f'<p class=note><b>No checklist line claims this id</b> in this hub&#39;s tree '
+                f'({len(suites)} suite(s) read).  The verdicts below are what runs recorded, and they settle no '
+                'checkbox: an id whose join has been removed stays in the store as history, not as coverage.</p>')
+    return table(["this id is evidence for", "how that line is checked", "mode"], rows, compact=True)
+
+
+def item(store: Store, name: str, *, host: str = "", checklists: Path | None = None) -> str:
     """One item, every verdict it has, each linked to the files that were its proof.
 
     The point of the hub is here: an item's history is the sequence of states a machine was in, and each entry
     links to the frames and witness text from that state.  Where a run recorded no evidence files for an item,
     that is written rather than left blank, because "no evidence recorded" and "no such file" are different
     statements and neither is a verdict.
+
+    The page opens with what the id is evidence *for* - the checklist lines that claim it in this tree - because
+    verdicts outlive the joins made for them, and a green row for an id nobody claims is read as coverage unless
+    the page says otherwise.
     """
     entries = store.item_history(name, host=host or None)
     body: list[str] = []
@@ -2194,6 +2239,8 @@ def item(store: Store, name: str, *, host: str = "") -> str:
                                "same as the item not existing, or not passing: the runs that ran it may never "
                                "have been collected, or the id may be spelled differently here."))
         body.append(f'<p class=note><a href=/items>every item</a> · <a href=/history>every run</a></p>')
+        body.append("<h2>What this id is evidence for</h2>")
+        body.append(_claims_of_item(store, name, checklists))
         return page(name, "\n".join(body), current="/items")
 
     body.append(strip({}, extra={
@@ -2202,6 +2249,8 @@ def item(store: Store, name: str, *, host: str = "") -> str:
         "of them failed": sum(1 for e in entries if str(e.get("verdict")) == "failed"),
         "boxes reported it": len({e.get("host") for e in entries}),
     }))
+    body.append("<h2>What this id is evidence for</h2>")
+    body.append(_claims_of_item(store, name, checklists))
     if host:
         body.append(f'<p class=note>Filtered to <code>{esc(host)}</code>. '
                     f'<a href="/item?name={esc(name)}">all boxes</a></p>')

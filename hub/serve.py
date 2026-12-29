@@ -131,7 +131,8 @@ class Handler(BaseHTTPRequestHandler):
                                     verdict=_one(query, "verdict")))
         elif parts[0] == "item":
             query = parse_qs(parsed.query)
-            self._page(render.item(store, _one(query, "name"), host=_one(query, "host")))
+            self._page(render.item(store, _one(query, "name"), host=_one(query, "host"),
+                                   checklists=self.hub.repo / "checklists"))
         elif parts[0] == "boxes":
             self._page(render.boxes(store))
         elif parts[0] == "settings" and len(parts) == 1:

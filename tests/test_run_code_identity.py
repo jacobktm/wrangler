@@ -37,7 +37,7 @@ MISMATCH_TAIL = ("== system76@10.17.90.120\n"
 def build(tmp_path, steps, versions=None):
     store = Store(tmp_path / "store")
     meta = {"run_id": RUN, "host": HOST, "suite": "cosmic-settings", "run_status": "passed",
-            "selection": '-k "touchpad"', "steps": steps}
+            "selection": '-k "time_format"', "steps": steps}
     if versions is not None:
         meta["versions"] = versions
     store.save_run(HOST, RUN, meta)
@@ -45,8 +45,11 @@ def build(tmp_path, steps, versions=None):
     bundle.mkdir(parents=True, exist_ok=True)
     (bundle / "manifest.json").write_text(json.dumps({
         "run_id": RUN, "status": "passed", "summary": {"passed": 6, "failed": 0},
-        "tests": [{"id": "touchpad.settings_tap_to_click", "status": "passed",
-                   "summary": "tapping writes libinput", "evidence": []}]}), encoding="utf-8")
+        # A live id from this tree (`test_time_format.py`'s `CHECKLIST` block), because a fixture that names an
+        # id the harness has decided it cannot settle teaches the next reader to expect that claim.
+        "tests": [{"id": "time.twenty_four_hour_everywhere", "status": "passed",
+                   "summary": "the clock reads the new format in Settings, the panel and the lock screen",
+                   "evidence": []}]}), encoding="utf-8")
     return store
 
 
