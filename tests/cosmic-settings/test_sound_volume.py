@@ -45,6 +45,24 @@ import pytest
 
 from harness.cosmic.audio import channel_percents, device_state as _device_state, set_volume, settled_state
 
+#: Which lines of the upstream checklist this file is evidence for, written as the upstream text verbatim.
+#:
+#: `scripts/checklist_join.py` joins coverage to a checkbox only through a declaration like this one or an exact
+#: quote in the docstring - never by row position.  A positional join is what once put
+#: `displays.rearrange_by_dragging` (a monitor-dragging test) on the Dock checkboxes "Changing position on screen
+#: works." and "All Style settings take effect as expected.", and put `test_dock_autohide.py` on the Panel lines.
+#:
+#: `CHECKLIST` means the listed ids' verdicts settle the line.  `CHECKLIST_OBSERVED` means they looked at the
+#: area and settle nothing - an affordance being present is not a device reconnecting - and only `CHECKLIST`
+#: entries can mark a checkbox proven in the QA export.
+CHECKLIST = {
+    "Output & Input volume sliders work independently": ["added.sound_output_volume", "added.sound_input_volume", "added.sound_volumes_independent"],
+}
+
+CHECKLIST_OBSERVED = {
+    "Output & Input volume sliders work independently": ["added.sound_page_rows"],
+}
+
 
 def _restore_backstop(which: str, before: dict, landed: dict, *, tag: str) -> dict:
     """Put the device back with the server's own write when the aimed restore did not land.

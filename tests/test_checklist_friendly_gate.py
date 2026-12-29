@@ -144,7 +144,7 @@ class TestAnAddedTestCannotStayInvisibleToTheChecklist:
         _, problems = checker.check(directory, root=pathlib.Path(tmp_path))
         assert len(problems) == 1, problems
         assert "added.thing_nobody_wired" in problems[0]
-        assert "beyond-checklist.json" in problems[0] and "checklist_map.py" in problems[0], \
+        assert "beyond-checklist.json" in problems[0] and "CHECKLIST" in problems[0], \
             "the finding has to say which of the two honest fixes applies"
 
     def test_declaring_it_beyond_the_checklist_silences_the_gate(self, tmp_path):

@@ -91,6 +91,19 @@ class Handler(BaseHTTPRequestHandler):
             self._page(render.checklist_item(store, parts[1], parts[2], checklists=self.hub.repo / "checklists"))
         elif parts[0] == "coverage":
             self._page(render.coverage(store, checklists=self.hub.repo / "checklists"))
+        elif parts[0] == "export" and len(parts) == 1:
+            self._page(render.export_index(store, checklists=self.hub.repo / "checklists"))
+        elif parts[0] == "export" and len(parts) == 2 and parts[1].endswith(".md"):
+            # The plain-text export, for pasting into a pull request.  Served as text, not as a page in chrome:
+            # what a reviewer wants is the checklist itself, marks and links included, with nothing around it.
+            suite = parts[1][:-3]
+            markdown = render.report_markdown(store, suite, checklists=self.hub.repo / "checklists")
+            if markdown is None:
+                self._page(render.export_page(store, suite, checklists=self.hub.repo / "checklists"))
+            else:
+                self._send(200, markdown.encode("utf-8"), "text/markdown; charset=utf-8")
+        elif parts[0] == "export" and len(parts) == 2:
+            self._page(render.export_page(store, parts[1], checklists=self.hub.repo / "checklists"))
         elif parts[0] == "box" and len(parts) == 2:
             self._page(render.box(store, parts[1]))
         elif parts[0] == "run" and len(parts) == 3:
@@ -103,6 +116,8 @@ class Handler(BaseHTTPRequestHandler):
             self._page(render.manual_entry(store, parts[1]))
         elif parts[0] == "resources" and len(parts) == 1:
             self._page(render.resources(store))
+        elif parts[0] == "running":
+            self._page(render.running(store))
         elif parts[0] == "history":
             query = parse_qs(parsed.query)
             self._page(render.history(store, query=_one(query, "query"), host=_one(query, "host"),

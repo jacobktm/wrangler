@@ -39,6 +39,23 @@ import pytest
 from harness.cosmic.state import (CONFIG_ROOT, STATE_ROOT, read_config_value, run_witness)
 from harness.dotool import key
 
+#: Which lines of the upstream checklist this file is evidence for, written as the upstream text verbatim.
+#:
+#: `scripts/checklist_join.py` joins coverage to a checkbox only through a declaration like this one or an exact
+#: quote in the docstring - never by row position.  A positional join is what once put
+#: `displays.rearrange_by_dragging` (a monitor-dragging test) on the Dock checkboxes "Changing position on screen
+#: works." and "All Style settings take effect as expected.", and put `test_dock_autohide.py` on the Panel lines.
+#:
+#: `CHECKLIST` means the listed ids' verdicts settle the line.  `CHECKLIST_OBSERVED` means they looked at the
+#: area and settle nothing - an affordance being present is not a device reconnecting - and only `CHECKLIST`
+#: entries can mark a checkbox proven in the QA export.
+CHECKLIST = {
+    "Toggling 24-hour time takes effect in Settings preview, on top panel, and on the lock screen.": ["time.twenty_four_hour_everywhere"],
+    "Toggling seconds takes effect in Settings preview and on top panel.": ["time.seconds_in_preview_and_panel"],
+}
+
+CHECKLIST_OBSERVED = {}
+
 pytestmark = [pytest.mark.cosmic, pytest.mark.destructive]
 
 TWENTY_FOUR = "time.twenty_four_hour_everywhere"

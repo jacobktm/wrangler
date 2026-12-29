@@ -48,6 +48,24 @@ import pytest
 from harness.cosmic.audio import (STREAM_APPS, device_state, probe_streams, set_stream_volume,
                                   settled_stream, stop_stream, wait_for_streams)
 
+#: Which lines of the upstream checklist this file is evidence for, written as the upstream text verbatim.
+#:
+#: `scripts/checklist_join.py` joins coverage to a checkbox only through a declaration like this one or an exact
+#: quote in the docstring - never by row position.  A positional join is what once put
+#: `displays.rearrange_by_dragging` (a monitor-dragging test) on the Dock checkboxes "Changing position on screen
+#: works." and "All Style settings take effect as expected.", and put `test_dock_autohide.py` on the Panel lines.
+#:
+#: `CHECKLIST` means the listed ids' verdicts settle the line.  `CHECKLIST_OBSERVED` means they looked at the
+#: area and settle nothing - an affordance being present is not a device reconnecting - and only `CHECKLIST`
+#: entries can mark a checkbox proven in the QA export.
+CHECKLIST = {
+    "Applications using sound appear on the Applications sub-page": ["added.sound_apps_streams_visible"],
+    "Application volume and mute controls only affect the selected playback stream": ["added.sound_app_volume_only_selected"],
+    "Closing an playback stream removes it from the Applications sub-page": ["added.sound_apps_stream_removal"],
+}
+
+CHECKLIST_OBSERVED = {}
+
 pytestmark = [pytest.mark.cosmic, pytest.mark.destructive]
 
 ADDED_VISIBLE = "added.sound_apps_streams_visible"

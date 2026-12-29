@@ -30,6 +30,22 @@ import pytest
 from harness.cosmic.state import run_witness
 from harness.dotool import send_keys
 
+#: Which lines of the upstream checklist this file is evidence for, written as the upstream text verbatim.
+#:
+#: `scripts/checklist_join.py` joins coverage to a checkbox only through a declaration like this one or an exact
+#: quote in the docstring - never by row position.  A positional join is what once put
+#: `displays.rearrange_by_dragging` (a monitor-dragging test) on the Dock checkboxes "Changing position on screen
+#: works." and "All Style settings take effect as expected.", and put `test_dock_autohide.py` on the Panel lines.
+#:
+#: `CHECKLIST` means the listed ids' verdicts settle the line.  `CHECKLIST_OBSERVED` means they looked at the
+#: area and settle nothing - an affordance being present is not a device reconnecting - and only `CHECKLIST`
+#: entries can mark a checkbox proven in the QA export.
+CHECKLIST = {
+    "Global Shortcuts in X11 Applications work (in e.g. Discord).": ["shortcuts.global_x11"],
+}
+
+CHECKLIST_OBSERVED = {}
+
 pytestmark = [pytest.mark.cosmic_settings]
 
 ITEM = "shortcuts.global_x11"

@@ -1,0 +1,527 @@
+"""The QA export: the upstream checklist, marked from recorded evidence, every line linked to that evidence.
+
+The artifact was specified on 2026-12-29 by showing it: the upstream `TESTING.md` itself - headings, wording and
+nesting unchanged - with the boxes filled in, "but the report should have hyperlinks by each item to the evidence".
+These pins hold three things at once.
+
+**Fidelity to the contract.**  The export re-emits upstream's headings, wording, order and nesting.  A report that
+rewords a checkbox reports on a checklist that does not exist, and a reviewer pasting it into a pull request would be
+pasting a different contract than the one upstream maintains.
+
+**Marks that only come from evidence.**  A `[x]` means the pair rule settled that line with verdicts from runs that
+each proved which build they ran on.  The pair words here come from `hub.campaigns.pair_result`, not a second copy of
+them, so the release call, the campaign page and this export change together or not at all.  Unsettled verdicts
+(`unknown`, `skipped`, `error`), one-sided measurements, unattributed verdicts and uncovered lines each stay
+unchecked, and each gets a **different** sentence: four kinds of absence, four sentences.
+
+**Labels that name a build.**  The version string a box reported and the commit tail inside it - never a branch name.
+A branch is a label that moves; `1.12.0~1798469446~26.04~081599f` names one set of bytes.
+
+Every store here is synthetic and lives in a temp directory: nothing in this file touches a lab box or the hub.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from hub import checklist, checklist_doc, qareport
+from hub.store import Store
+
+REPO = Path(__file__).resolve().parents[1]
+SUITE = "cosmic-settings"
+HOST = "10.17.91.235"
+RUN_A, RUN_B = "20261229T170000Z-aaaaaa", "20261229T175933Z-5f1883"
+
+#: Two builds, spelled as Pop!_OS spells them, commit tail last.  The tail is what the export must show; the branch
+#: name attached to the candidate is provenance, and appears nowhere in a build label.
+BASELINE = "1.12.0~1798041764~26.04~93fdf5e"
+CANDIDATE = "1.12.0~1798469446~26.04~081599f"
+BRANCH = "testing-cosmic-settings-pr2378"
+
+#: The hub's own address, set in settings so an export's links resolve somewhere a reviewer can click.
+BASE = "http://10.17.89.81:8080"
+
+
+# --- fixtures --------------------------------------------------------------------------------------------
+
+def make_store(tmp_path: Path, verdicts: dict[str, tuple[str | None, str | None]],
+               *, build_verdict: str = "matched") -> Store:
+    """One run per side, each verified to its own build, carrying these verdicts.
+
+    `verdicts` maps a bundle id to its verdict on the baseline and on the candidate.  `None` means that run never
+    recorded the item at all - a different absence from `unknown`, which means the harness measured and could not
+    tell.  `build_verdict` is what the run's own `apt-cache policy` answer produced: `mismatch` means the run never
+    proved which build it was taken on, so its verdicts join neither side.
+    """
+    store = Store(tmp_path / "store")
+    for side, run_id, version in (("baseline", RUN_A, BASELINE), ("candidate", RUN_B, CANDIDATE)):
+        store.save_run(HOST, run_id, {
+            "host": HOST, "run_id": run_id, "suite": SUITE, "selection": "-k 'the whole checklist'",
+            "run_status": "passed", "started": f"2026-12-29{'T17:00:00+0000' if side == 'baseline' else 'T18:00:00+0000'}",
+            "build": {"side": side, "verdict": build_verdict, "subject": SUITE,
+                      "expected": {"version": version, "branch": BRANCH},
+                      "found": {SUITE: {"installed": version, "commit": version.split("~")[-1]}}},
+        })
+        index = 0 if side == "baseline" else 1
+        bundle = store.run_dir(HOST, run_id) / "bundle"
+        bundle.mkdir(parents=True, exist_ok=True)
+        (bundle / "manifest.json").write_text(json.dumps({
+            "created": "2026-12-29T17:05:00+0000",
+            "tests": [{"id": name, "status": pair[index], "summary": ""}
+                      for name, pair in verdicts.items() if pair[index]]}), encoding="utf-8")
+    store.save_config({"resources": {"base_url": BASE}, "defaults": {"targets": {SUITE: {
+        "baseline": {"package": SUITE, "version": BASELINE},
+        "candidate": {"package": SUITE, "version": CANDIDATE, "branch": BRANCH}}}}})
+    return store
+
+
+def committed_manifest(suite: str = SUITE) -> dict:
+    """The manifest the hub actually serves - because a pin about an export should read the real checklist."""
+    return json.loads((REPO / "checklists" / f"{suite}.json").read_text(encoding="utf-8"))
+
+
+def export_rows(store: Store, suite: str = SUITE) -> list[dict]:
+    """The export's rows: the manifest's checkboxes joined to this store's verdicts on both sides."""
+    index = store.item_index()
+    return checklist.paired(checklist.rows(committed_manifest(suite), index, store.manuals()), index, suite=suite)
+
+
+def marks(store: Store, suite: str = SUITE) -> dict[int, tuple[str, str, str]]:
+    return qareport.decide(export_rows(store, suite))
+
+
+def export(store: Store, suite: str = SUITE, base: str = BASE) -> str:
+    return qareport.export(store, suite, committed_manifest(suite), base=base)
+
+
+def line(exported: str, needle: str) -> str:
+    """The exported line that names a checkbox, so a pin can assert about one claim at a time."""
+    return next(row for row in exported.splitlines() if needle in row and row.lstrip().startswith("- ["))
+
+
+# --- the marking rule, one pin per branch ----------------------------------------------------------------
+
+class TestTheMarkingRule:
+    """The rule as stated on 2026-12-29, and the sentence the export owes each case."""
+
+    def test_passing_on_both_builds_is_checked(self, tmp_path):
+        store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")})
+        mark, note, rule = marks(store)[17]
+        assert mark == "x" and rule == "pair rule", (mark, note, rule)
+        assert "both recorded passed" in note, note
+
+    def test_failing_on_both_builds_is_unchecked_and_says_it_is_not_a_regression(self, tmp_path):
+        """A line broken on the baseline was never working, so the export must not call it a regression."""
+        store = make_store(tmp_path, {"added.sound_amplification_switch": ("failed", "failed"),
+                                      "added.sound_amplification_ceiling": ("failed", "failed")})
+        mark, note, _rule = marks(store)[21]
+        assert mark == " " and note == "failing on both builds - not a regression", (mark, note)
+
+    def test_failing_on_a_and_passing_on_b_is_checked(self, tmp_path):
+        """An improvement is proven work: the candidate does what the baseline could not."""
+        store = make_store(tmp_path, {"added.sound_balance_works": ("failed", "passed"),
+                                      "added.sound_balance_after_volume": ("failed", "passed")})
+        mark, note, _rule = marks(store)[20]
+        assert mark == "x" and note == "failed on A, passes on B", (mark, note)
+
+    def test_passing_on_a_and_failing_on_b_is_unchecked_and_called_a_regression(self, tmp_path):
+        """The case the whole harness exists to catch, marked so it cannot be misread as a pass."""
+        store = make_store(tmp_path, {"added.sound_output_volume": ("passed", "failed"),
+                                      "added.sound_input_volume": ("passed", "failed"),
+                                      "added.sound_volumes_independent": ("passed", "failed")})
+        mark, note, _rule = marks(store)[19]
+        assert mark == " " and "REGRESSION" in note, (mark, note)
+
+    def test_a_regression_is_listed_at_the_top_of_the_export_as_well_as_on_its_line(self, tmp_path):
+        store = make_store(tmp_path, {"added.sound_output_volume": ("passed", "failed"),
+                                      "added.sound_input_volume": ("passed", "failed"),
+                                      "added.sound_volumes_independent": ("passed", "failed")})
+        header, body = export(store).split("# Testing", 1)
+        assert "**Regressions**" in header and "line 19" in header, header
+        assert "Output & Input volume sliders work independently" in header
+
+    def test_an_unsettled_verdict_is_not_comparable_rather_than_a_failure(self, tmp_path):
+        """The harness could not tell is not the software failed: a tooling gap never becomes a product finding."""
+        for verdict in ("unknown", "skipped", "error"):
+            store = make_store(tmp_path, {"system.hostname_changes": (verdict, verdict)})
+            mark, note, _rule = marks(store)[36]
+            assert mark == " " and "not comparable" in note, (verdict, mark, note)
+
+    def test_a_verdict_on_one_build_only_proves_nothing_about_the_pair(self, tmp_path):
+        store = make_store(tmp_path, {"time.twenty_four_hour_everywhere": (None, "passed")})
+        mark, note, _rule = marks(store)[32]
+        assert mark == " " and "one build only" in note, (mark, note)
+
+    def test_a_line_no_test_covers_says_no_test_covers_this_line(self, tmp_path):
+        """Not the same fact as "no verdict": nobody wrote the test, so nothing could be recorded."""
+        store = make_store(tmp_path, {})
+        mark, note, rule = marks(store)[1]        # "Able to disconnect from and connect to a network."
+        assert mark == " " and note == "no test covers this line" and rule == "no coverage", (mark, note, rule)
+
+    def test_coverage_that_only_observed_the_area_says_it_settled_nothing(self, tmp_path):
+        """An affordance being present is not a device reconnecting: those ids ran, and they prove nothing here."""
+        store = make_store(tmp_path, {"bluetooth.affordances": ("passed", "passed")})
+        mark, note, _rule = marks(store)[3]       # "Paired device can be disconnected & reconnected."
+        assert mark == " " and "bluetooth.affordances" in note and "settle nothing" in note, (mark, note)
+
+    def test_a_verdict_from_an_unverified_run_never_marks_a_line(self, tmp_path):
+        """`build.verdict == matched` is what joins a verdict to a side; without it the side has no measurement."""
+        store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")},
+                           build_verdict="mismatch")
+        mark, note, _rule = marks(store)[17]
+        assert mark == " " and "no build-verified verdict" in note, (mark, note)
+
+    def test_a_persons_verdict_is_reported_as_evidence_that_proves_no_build(self, tmp_path):
+        """A manual entry names a person and a moment, not a build, so its checkbox stays empty and says why.
+
+        This is the honest half of a rule the hub cannot work around: until a manual record carries a run, no export
+        may attribute what a person saw to a version.  The verdict is still linked, because it is real evidence.
+        """
+        store = make_store(tmp_path, {})
+        store.create_manual({"id": "man-2026-12-29-scroll", "operator": "jacob",
+                             "started": "2026-12-29T05:00:00+0000", "state": "closed",
+                             "items": ["touchpad.two_finger_scroll"],
+                             "verdicts": {"touchpad.two_finger_scroll": "passed"},
+                             "notes": {"touchpad.two_finger_scroll": "two fingers, both directions"}})
+        rows = export_rows(store)
+        scroll = next(row for row in rows if int(row["n"]) == 28)
+        assert scroll["manual"], "the person's record has to reach the row"
+        mark, note, _rule = qareport.decide(rows)[28]
+        assert mark == " " and "no build attribution" in note and "jacob" in note, (mark, note)
+        assert any("/manual/man-2026-12-29-scroll" in link for link in qareport.evidence_links(scroll, SUITE))
+        exported = export(store)
+        assert "no build attribution" in line(exported, "All scrolling settings work as expected."), exported
+
+    def test_the_count_of_proven_boxes_counts_only_what_the_pair_rule_settled(self, tmp_path):
+        store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed"),
+                                      "added.sound_output_volume": ("passed", "failed"),
+                                      "added.sound_input_volume": ("passed", "failed"),
+                                      "added.sound_volumes_independent": ("passed", "failed")})
+        report = qareport.summary(store, SUITE, committed_manifest())
+        assert report["total"] == 36, report["total"]
+        assert report["proven"] == 1, report["proven"]
+        assert [row["n"] for row in report["regressions"]] == [19], report["regressions"]
+
+
+# --- upstream's structure, kept --------------------------------------------------------------------------
+
+class TestUpstreamStructureSurvives:
+    """The export is the contract, so the contract has to come back out unchanged but for its marks."""
+
+    def test_an_export_with_nothing_recorded_checks_no_box_and_explains_every_line(self, tmp_path):
+        """Zero evidence still makes a useful report: 36 empty boxes, each with the reason it is empty.
+
+        This is the state the hub is in today for most of the checklist, and it is the state most likely to be
+        misread as "the build failed".  Nothing is checked, every line says why, and the header counts it as zero.
+        """
+        store = make_store(tmp_path, {})
+        header, rest = export(store).split("# Testing", 1)
+        assert "- [x]" not in rest, "an export with no evidence has no right to check a box"
+        unchecked = [row for row in rest.splitlines() if row.lstrip().startswith("- [ ]")]
+        assert len(unchecked) == 36, len(unchecked)
+        assert all("  — " in row for row in unchecked), \
+            [row for row in unchecked if "  — " not in row][:3]
+        assert "Result: 0 of 36 checkboxes proven" in header, header
+
+    def test_headings_and_subsections_survive_into_the_export(self, tmp_path):
+        """`### Desktop` and `#### Dock` are how a reader finds a line again; flattening them loses the map."""
+        exported = export(make_store(tmp_path, {}))
+        for heading in ("## Checklist", "### Network & Wireless", "#### Wi-Fi", "#### Bluetooth", "#### Wallpaper",
+                        "#### Appearance", "#### Panel", "#### Dock", "### Displays", "### Sound",
+                        "### Power & Battery", "### Input Devices", "#### Touchpad", "### Applications",
+                        "#### Default Applications", "#### X11 Applications Compatibility", "### Time & Language",
+                        "### System & Accounts", "#### About"):
+            assert heading in exported, heading
+
+    def test_the_checkboxes_are_upstream_words_in_upstream_order(self, tmp_path):
+        """Word for word, number for number - the fidelity claim of the whole export, checked on the export itself."""
+        exported = export(make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")}))
+        _document, upstream = checklist_doc.load(SUITE, REPO)
+        marks_out = re.findall(r"^- \[( |x)\] (.+?)(?:  —|$)", exported.split("# Testing", 1)[1],
+                               flags=re.MULTILINE)
+        assert len(marks_out) == len(upstream), (len(marks_out), len(upstream))
+        assert [text for _mark, text in marks_out] == [item.text for item in upstream]
+
+    def test_nesting_survives(self, tmp_path):
+        """system76-power indents 13 claims under each switchable-graphics parent; the export keeps the indent."""
+        exported = export(make_store(tmp_path, {}), suite="system76-power")
+        body = exported.split("# Testing", 1)[1]
+        nested = [row for row in body.splitlines() if row.startswith("    - [ ] ")]
+        assert len(nested) == 27, len(nested)
+        assert all("Switching from" in row or "graphics" in row for row in nested), nested[:3]
+
+    def test_a_parent_line_is_marked_from_its_sub_items_and_names_that_as_its_rule(self, tmp_path):
+        """Upstream made a heading a checkbox too; no test settles a heading, so its children decide it."""
+        store = make_store(tmp_path, {})
+        decided = marks(store, suite="system76-power")
+        _document, lines = checklist_doc.load("system76-power", REPO)
+        parents = [item for item in lines if any(child.parent == item.text for child in lines)]
+        assert len(parents) == 2, [item.text for item in parents]
+        for parent in parents:
+            mark, note, rule = decided[parent.n]
+            assert mark == " ", "no verdicts exist, so no parent may be checked"
+            assert rule == "a parent line, decided by its sub-items", rule
+            assert note.endswith("sub-items proven"), note
+
+    def test_a_parent_line_is_checked_only_when_every_sub_item_is(self, tmp_path):
+        """All children proven is the only road to a parent's box, and partial proof is counted in words."""
+        rows = [{"n": 1, "depth": 0, "item_ids": [], "sides": {}},
+                {"n": 2, "depth": 1, "item_ids": ["a.one"], "sides": {"baseline": {"verdict": "passed"},
+                                                                     "candidate": {"verdict": "passed"}}},
+                {"n": 3, "depth": 1, "item_ids": ["a.two"], "sides": {"baseline": {"verdict": "passed"},
+                                                                     "candidate": {"verdict": "passed"}}}]
+        decided = qareport.decide(rows)
+        assert decided[1][:2] == ("x", "2 of 2 sub-items proven"), decided[1]
+        rows[2]["sides"] = {"baseline": {"verdict": "passed"}, "candidate": {"verdict": "failed"}}
+        decided = qareport.decide(rows)
+        assert decided[1][:2] == (" ", "1 of 2 sub-items proven"), decided[1]
+        assert decided[3][:1] == (" ",) and "REGRESSION" in decided[3][1], decided[3]
+
+    def test_two_upstream_lines_that_share_a_text_keep_two_answers(self, tmp_path):
+        """system76-power writes "Switching from Integrated to NVIDIA" under `### CLI` and again under `### GNOME Shell`.
+
+        Matching by text would merge them: a `system76-powerctl` proof would check a desktop-app checkbox.  The
+        join carries the section, so the export marks each line from its own evidence.
+        """
+        store = make_store(tmp_path, {})
+        rows = [row for row in export_rows(store, "system76-power")
+                if row["checkbox"] == "Switching from Integrated to NVIDIA"]
+        assert len(rows) == 2, rows
+        assert {row["section"] for row in rows} == {"CLI", "GNOME Shell"}
+        assert rows[0]["item_ids"] != rows[1]["item_ids"], "different code, different ids"
+        assert rows[0]["tests"] != rows[1]["tests"]
+
+
+# --- a build is its version, not its branch -------------------------------------------------------------
+
+class TestABuildIsItsVersion:
+    """The identity question, answered 2026-12-29: the version string, and the commit tail inside it."""
+
+    def test_the_commit_tail_of_a_pop_os_version(self):
+        assert qareport.commit_of(CANDIDATE) == "081599f"
+        assert qareport.commit_of("1.2.8~1797592678~26.04~03dd74e") == "03dd74e"
+
+    def test_a_version_with_no_commit_shaped_tail_returns_nothing_rather_than_a_guess(self):
+        assert qareport.commit_of("1.12.0-1") == ""
+        assert qareport.commit_of("") == ""
+
+    def test_both_build_columns_name_the_version_the_box_reported_and_its_commit(self, tmp_path):
+        exported = export(make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")}))
+        assert f"{SUITE} {BASELINE} (commit 93fdf5e)" in exported
+        assert f"{SUITE} {CANDIDATE} (commit 081599f)" in exported
+
+    def test_a_branch_name_never_names_a_build_in_the_export(self, tmp_path):
+        """The branch is where the hub expected the build to come from; the label is what the box ran.
+
+        `testing-cosmic-settings-pr2378` gets repushed, retired or reused.  `…1798469446~26.04~081599f` names one
+        set of bytes forever, so it is the identity in the header, on the page and in the index.
+        """
+        exported = export(make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")}))
+        assert BRANCH not in exported, "a branch name reached a build label"
+        assert "081599f" in exported
+
+    def test_a_side_that_was_declared_but_never_measured_says_so_and_shows_the_plan(self, tmp_path):
+        """`not measured` is a fact about the lab.  It is printed instead of a version, never as a clean result."""
+        store = make_store(tmp_path, {})
+        for run_id in (RUN_A, RUN_B):
+            store.run_dir(HOST, run_id).joinpath("meta.json").unlink()
+        facts = qareport.campaign_side_facts(store, SUITE)
+        assert facts["candidate"]["seen"] == {}, facts["candidate"]
+        label = qareport.side_label(facts["candidate"], SUITE)
+        assert label.startswith("not measured"), label
+        assert CANDIDATE in label and BRANCH in label, "declared as a plan, labelled as a plan"
+
+    def test_two_verified_builds_on_one_side_are_both_printed(self, tmp_path):
+        """Two runs, two versions: collapsing them into one label would guess which run the reader means."""
+        store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")})
+        older = "1.12.0~1798100000~26.04~deadbee"
+        store.save_run(HOST, "20261228T100000Z-bbbbbb", {
+            "host": HOST, "run_id": "20261228T100000Z-bbbbbb", "suite": SUITE,
+            "started": "2026-12-28T10:00:00+0000",
+            "build": {"side": "candidate", "verdict": "matched", "subject": SUITE,
+                      "found": {SUITE: {"installed": older, "commit": "deadbee"}}}})
+        label = qareport.side_label(qareport.campaign_side_facts(store, SUITE)["candidate"], SUITE)
+        assert CANDIDATE in label and older in label, label
+        assert label.count(";") == 1, label
+
+    def test_a_version_with_no_commit_tail_says_there_is_none(self, tmp_path):
+        store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")})
+        version = "1.12.0~1798000000~26.04"
+        for run_id in (RUN_A, RUN_B):
+            meta = store.read_meta(HOST, run_id)
+            meta["build"]["found"][SUITE] = {"installed": version}
+            meta["build"].pop("expected", None)
+            store.save_run(HOST, run_id, meta)
+        label = qareport.side_label(qareport.campaign_side_facts(store, SUITE)["baseline"], SUITE)
+        assert version in label and "no commit tail" in label, label
+
+    def test_a_run_that_did_not_prove_its_build_is_counted_as_unverified_not_hidden(self, tmp_path):
+        store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")},
+                           build_verdict="mismatch")
+        facts = qareport.campaign_side_facts(store, SUITE)
+        assert facts["candidate"]["seen"] == {} and facts["candidate"]["unverified_runs"] == 1, facts["candidate"]
+
+
+# --- every claim is one click from its evidence ---------------------------------------------------------
+
+class TestTheEvidenceLinks:
+    """A reviewer must be able to check any box without asking anyone where it came from."""
+
+    def test_a_marked_line_links_its_checkbox_page_its_ids_and_both_runs(self, tmp_path):
+        store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")})
+        row = line(export(store), "Displays can be rearranged via dragging")
+        assert f"/checklist/{SUITE}/17" in row, row
+        assert f"/item?name=displays.rearrange_by_dragging" in row, row
+        assert f"/run/{HOST}/{RUN_A}" in row and f"/run/{HOST}/{RUN_B}" in row, row
+
+    def test_an_unmarked_line_still_links_its_checkbox_page(self, tmp_path):
+        """The reader of an empty box needs to see what would settle it, so the line is still a way in."""
+        row = line(export(make_store(tmp_path, {})), "Able to disconnect from and connect to a network")
+        assert f"/checklist/{SUITE}/1" in row, row
+
+    def test_links_stay_relative_until_the_hub_knows_its_own_address(self, tmp_path):
+        """Unset `resources.base_url` and the export says its links are hub-relative instead of inventing a host."""
+        store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")})
+        store.save_config({"defaults": {}})
+        exported = export(store, base="")
+        assert "hub-relative" in exported, exported.splitlines()[:10]
+        body = exported.split("# Testing", 1)[1]
+        assert "http://" not in body and "https://" not in body, "relative links, no invented host"
+
+    def test_the_export_links_only_routes_the_hub_serves(self, tmp_path):
+        """A dead link in an export is worse than no link: someone clicks it while making a release decision.
+
+        Hub links have to be routes `hub.serve` answers, and the only outside links allowed are the upstream ones
+        the manifest itself names.  A new route means updating both this pin and the router.
+        """
+        store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed"),
+                                      "bluetooth.affordances": ("passed", "passed")})
+        store.create_manual({"id": "man-x", "operator": "jacob", "state": "open", "items": []})
+        served = ("/checklist/", "/item?name=", "/run/", "/manual/", "/resources/", "/bundle/")
+        hub_links, outside = 0, []
+        for target in re.findall(r"\]\((https?://[^)\s]+)\)", export(store)):
+            if target.startswith(BASE):
+                hub_links += 1
+                assert target[len(BASE):].startswith(served), f"the export links {target}, which no route serves"
+            else:
+                outside.append(target)
+        assert hub_links >= 4, hub_links
+        assert all(target.startswith("https://github.com/pop-os/") for target in outside), outside
+
+    def test_the_upstream_document_itself_is_linked(self, tmp_path):
+        """The reader needs the contract next to the marks, and the digest of the revision measured against."""
+        exported = export(make_store(tmp_path, {}))
+        assert "https://github.com/pop-os/cosmic-settings/blob/master/TESTING.md" in exported, \
+            "the checklist is cited at the page a reviewer can read, not the raw endpoint a script fetches"
+        assert "e384a4b3a81efac9" in exported, "the checklist revision, so a report names what it was measured against"
+        assert "https://github.com/pop-os/cosmic-settings" in exported, "and where a commit tail can be looked up"
+
+    def test_a_source_this_file_cannot_parse_is_still_cited_verbatim(self):
+        """Rewriting a URL that does not match the known shapes would be inventing a citation."""
+        assert qareport.blob({"source": "https://example.org/testing.md"}) == "https://example.org/testing.md"
+        assert qareport.blob({}) == ""
+
+
+# --- the hub's surface ----------------------------------------------------------------------------------
+
+class TestTheHubSurface:
+    """The export is a page, a file and a row per suite - and all three come from one call."""
+
+    def test_the_export_page_shows_marks_as_anchors_a_person_can_click(self, tmp_path):
+        from hub.render import export_page
+
+        html = export_page(make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")}),
+                           SUITE, checklists=REPO / "checklists")
+        assert "1 of 36 checkboxes are proven" in html, html[:600]
+        assert 'href="/checklist/cosmic-settings/17"' in html, "markdown links have to become real anchors"
+        assert "☑" in html and "Plug in a second display" in html
+
+    def test_the_markdown_file_and_the_page_agree_on_every_mark(self, tmp_path):
+        """One rule, one rendering: a page that checks a box the file leaves empty is two reports, one wrong."""
+        from hub.render import export_page, report_markdown
+
+        store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed"),
+                                      "added.sound_output_volume": ("passed", "failed"),
+                                      "added.sound_input_volume": ("passed", "failed"),
+                                      "added.sound_volumes_independent": ("passed", "failed")})
+        html = export_page(store, SUITE, checklists=REPO / "checklists")
+        markdown = report_markdown(store, SUITE, checklists=REPO / "checklists")
+        assert "1 regression" in html and "**REGRESSION**" in markdown
+        assert markdown.count("- [x]") == html.count("☑"), "the page and the file disagree about what is proven"
+        assert markdown.count("- [ ]") == html.count("☐")
+
+    def test_the_markdown_starts_at_the_header_and_ends_with_the_document(self, tmp_path):
+        """It is a file someone pastes: a header that names the pair, then the checklist, nothing else."""
+        from hub.render import report_markdown
+
+        markdown = report_markdown(make_store(tmp_path, {}), SUITE, checklists=REPO / "checklists")
+        assert markdown.startswith("# Regression checklist")
+        assert "# Testing" in markdown
+        last = markdown.rstrip().splitlines()[-1]
+        assert "Changing hostname works (check terminal prompt)." in last, last
+        assert "/checklist/cosmic-settings/36" in last, "the last line of the contract is still linked"
+
+    def test_the_page_links_are_relative_and_the_file_links_are_absolute(self, tmp_path):
+        """Same evidence, two audiences: the reader is on the hub, the pull request is not.
+
+        A relative link on the hub works and stays honest if the hub is only reachable by hostname.  The same link
+        pasted into a pull request resolves against github.com and becomes a dead end, so the file spells out the
+        address the hub's settings name - and says so on its first lines when that address is unset.
+        """
+        from hub.render import export_page, report_markdown
+
+        store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")})
+        html = export_page(store, SUITE, checklists=REPO / "checklists")
+        markdown = report_markdown(store, SUITE, checklists=REPO / "checklists")
+        assert 'href="/checklist/cosmic-settings/17"' in html, "the page links within itself"
+        assert f"{BASE}/checklist/{SUITE}/17" in markdown, "the file names the hub a reviewer cannot guess"
+        assert "The markdown file" in html and "absolute links" in html, "and the page says which is which"
+
+    def test_the_export_cites_the_readable_upstream_page_not_the_fetch_url(self, tmp_path):
+        """A reviewer clicking a citation wants line numbers and history, not a wall of text from a raw endpoint.
+
+        The manifest stores the raw URL because that is what a script can read; both renderings rewrite it to the
+        blob page, and both leave the fetch URL out, so the claims checker can assert the absence.
+        """
+        from hub.render import export_page, report_markdown
+
+        store = make_store(tmp_path, {})
+        html = export_page(store, SUITE, checklists=REPO / "checklists")
+        markdown = report_markdown(store, SUITE, checklists=REPO / "checklists")
+        for rendered in (html, markdown):
+            assert "github.com/pop-os/cosmic-settings/blob/master/TESTING.md" in rendered
+            assert "raw.githubusercontent.com" not in rendered
+
+    def test_a_suite_with_no_manifest_says_which_file_is_missing(self, tmp_path):
+        """Not an empty checklist: a statement about the hub's own files, worded that way, in both renderings."""
+        from hub.render import export_page, report_markdown
+
+        store = Store(tmp_path / "store")
+        html = export_page(store, "no-such-suite", checklists=tmp_path / "checklists")
+        assert "could not be read" in html and "no-such-suite.json" in html, html[:400]
+        assert report_markdown(store, "no-such-suite", checklists=tmp_path / "checklists") is None
+
+    def test_the_index_lists_one_export_per_suite_with_both_builds_named(self, tmp_path):
+        from hub.render import export_index
+
+        html = export_index(make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")}),
+                            checklists=REPO / "checklists")
+        assert "/export/cosmic-settings" in html and "/export/system76-power" in html
+        assert "93fdf5e" in html, "the cosmic-settings build the pair was measured on"
+        assert "not measured" in html, "system76-power's pair has no runs here, and the row says so"
+        assert "/export/cosmic-settings.md" in html, "and the file a person can paste into a pull request"
+
+    def test_the_export_is_reachable_from_the_navigation(self, tmp_path):
+        """A report nobody can click to is a report nobody reads.
+
+        This pin exists because the hub once grew a search box pointing at a route that does not exist; a nav entry
+        is only worth what the click delivers, so both halves are asserted here.
+        """
+        from hub.render import export_index
+        from hub.theme import NAV, NAV_GROUPS
+
+        assert ("/export", "QA exports") in NAV, NAV
+        assert any(href == "/export" for _group, entries in NAV_GROUPS for href, _name in entries)
+        html = export_index(Store(tmp_path / "store"), checklists=REPO / "checklists")
+        assert 'href="/export"' in html or "QA exports" in html

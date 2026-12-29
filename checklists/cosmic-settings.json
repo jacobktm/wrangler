@@ -1,564 +1,1161 @@
 {
   "suite": "cosmic-settings",
-  "source": "https://github.com/pop-os/cosmic-settings/blob/master/TESTING.md",
-  "parsed_from": "docs/cosmic-settings-checklist.md (## Item map)",
-  "join_gaps": [],
+  "source": "https://raw.githubusercontent.com/pop-os/cosmic-settings/master/TESTING.md",
+  "copy": "docs/upstream/cosmic-settings-TESTING.md",
+  "document_sha256": "e384a4b3a81efac9",
+  "join_rule": "an id joins a line only when a test quotes that line verbatim or declares it in CHECKLIST",
   "items": [
     {
       "n": 1,
-      "section": "Network & Wireless - Wi-Fi",
-      "checkbox": "disconnect from and connect to a network",
-      "friendly": "Joining and leaving a Wi-Fi network from Settings, with the radio's own answer as the proof.",
-      "coverage_friendly": "",
-      "mode": "not-automated",
+      "slug": "able-to-disconnect-from-and-connect-to-a-network",
+      "checkbox": "Able to disconnect from and connect to a network.",
+      "section": "Network & Wireless",
+      "subsection": "Wi-Fi",
+      "parent": "",
+      "depth": 0,
       "items": [],
+      "observed": [],
+      "join_by": {},
       "test": "",
-      "manual_ids": [],
+      "tests": [],
+      "join_method": "",
+      "mode": "not-automated",
+      "mode_source": "decided",
       "decision": "the Wi-Fi connect/disconnect item would take the hub's own network away mid-run: no runner that survives its own network being switched off.",
       "decided": "2026-12-28",
-      "needs": "a runner that survives its own network being switched off, or a second control path"
+      "needs": "a runner that survives its own network being switched off, or a second control path",
+      "friendly": "Joining and leaving a Wi-Fi network from Settings, with the radio's own answer as the proof.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 2,
-      "section": "Bluetooth",
-      "checkbox": "device connects",
-      "friendly": "Pairing and connecting a real Bluetooth device from the Bluetooth page.",
-      "coverage_friendly": "",
-      "mode": "not-automated",
-      "items": [],
-      "test": "",
-      "manual_ids": [],
+      "slug": "bluetooth-device-connects",
+      "checkbox": "Bluetooth device connects.",
+      "section": "Network & Wireless",
+      "subsection": "Bluetooth",
+      "parent": "",
+      "depth": 0,
+      "items": [
+        "bluetooth.pairing"
+      ],
+      "observed": [],
+      "join_by": {
+        "bluetooth.pairing": [
+          "tests/cosmic-settings/test_bluetooth_pair.py"
+        ]
+      },
+      "test": "tests/cosmic-settings/test_bluetooth_pair.py",
+      "tests": [
+        "tests/cosmic-settings/test_bluetooth_pair.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**blocked**: adapter is powered (`Powered: yes`) but `bluetoothctl devices` is empty - nothing is paired or in range"
+      "needs": "",
+      "friendly": "Pairing and connecting a real Bluetooth device from the Bluetooth page.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 3,
-      "section": "Bluetooth",
-      "checkbox": "paired device disconnect & reconnect",
-      "friendly": "Disconnecting and reconnecting a Bluetooth device that is already paired.",
-      "coverage_friendly": "",
-      "mode": "not-automated",
+      "slug": "paired-device-can-be-disconnected-reconnected",
+      "checkbox": "Paired device can be disconnected & reconnected.",
+      "section": "Network & Wireless",
+      "subsection": "Bluetooth",
+      "parent": "",
+      "depth": 0,
       "items": [],
-      "test": "",
-      "manual_ids": [],
+      "observed": [
+        "bluetooth.affordances"
+      ],
+      "join_by": {
+        "bluetooth.affordances": [
+          "tests/cosmic-settings/test_bluetooth_pair.py"
+        ]
+      },
+      "test": "tests/cosmic-settings/test_bluetooth_pair.py",
+      "tests": [
+        "tests/cosmic-settings/test_bluetooth_pair.py"
+      ],
+      "join_method": "observed only",
+      "mode": "not-automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**blocked** as above"
+      "needs": "",
+      "friendly": "Disconnecting and reconnecting a Bluetooth device that is already paired.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 4,
-      "section": "Bluetooth",
-      "checkbox": "paired device forget & reconnect",
-      "friendly": "Forgetting a paired Bluetooth device and pairing it again.",
-      "coverage_friendly": "",
-      "mode": "automated",
-      "items": [
-        "appearance.color_mode_applies_per_app_type"
+      "slug": "paired-device-can-be-forgotten-connecting-again-works",
+      "checkbox": "Paired device can be forgotten & connecting again works.",
+      "section": "Network & Wireless",
+      "subsection": "Bluetooth",
+      "parent": "",
+      "depth": 0,
+      "items": [],
+      "observed": [
+        "bluetooth.affordances"
       ],
-      "test": "tests/cosmic-settings/test_appearance_mode.py",
-      "manual_ids": [],
+      "join_by": {
+        "bluetooth.affordances": [
+          "tests/cosmic-settings/test_bluetooth_pair.py"
+        ]
+      },
+      "test": "tests/cosmic-settings/test_bluetooth_pair.py",
+      "tests": [
+        "tests/cosmic-settings/test_bluetooth_pair.py"
+      ],
+      "join_method": "observed only",
+      "mode": "not-automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**blocked** as above"
+      "needs": "",
+      "friendly": "Forgetting a paired Bluetooth device and pairing it again.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 5,
-      "section": "Desktop - Wallpaper",
-      "checkbox": "clicking a different wallpaper switches to it immediately",
-      "friendly": "Picking a different wallpaper and seeing the desktop change straight away.",
-      "coverage_friendly": "",
-      "mode": "not-automated",
+      "slug": "clicking-a-different-wallpaper-switches-to-it-immediately",
+      "checkbox": "Clicking a different wallpaper switches to it immediately",
+      "section": "Desktop",
+      "subsection": "Wallpaper",
+      "parent": "",
+      "depth": 0,
       "items": [],
+      "observed": [],
+      "join_by": {},
       "test": "",
-      "manual_ids": [],
+      "tests": [],
+      "join_method": "",
+      "mode": "not-automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**"
+      "needs": "no test yet. The map's plan: desktop page -> wallpaper picker -> a thumbnail, witnessed by `CosmicBackground*/v1/*`, the `wallpapers` state file and a full-desktop pixel diff.",
+      "friendly": "Picking a different wallpaper and seeing the desktop change straight away.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 6,
-      "section": "Desktop - Wallpaper",
-      "checkbox": "leaving the page and coming back does not change the wallpaper",
-      "friendly": "The wallpaper staying put when you leave the Settings page and come back.",
-      "coverage_friendly": "",
-      "mode": "not-automated",
+      "slug": "leaving-the-page-and-coming-back-does-not-change-the-wallpaper",
+      "checkbox": "Leaving the page and coming back does not change the wallpaper",
+      "section": "Desktop",
+      "subsection": "Wallpaper",
+      "parent": "",
+      "depth": 0,
       "items": [],
+      "observed": [],
+      "join_by": {},
       "test": "",
-      "manual_ids": [],
+      "tests": [],
+      "join_method": "",
+      "mode": "not-automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**"
+      "needs": "no test yet. The map's plan: wallpaper -> another page -> back, with the same witnesses byte-identical before and after.",
+      "friendly": "The wallpaper staying put when you leave the Settings page and come back.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 7,
-      "section": "Desktop - Appearance",
-      "checkbox": "dark/light: COSMIC app switches immediately, GNOME app after restart",
-      "friendly": "Dark and light mode: COSMIC apps switch at once, other apps after they restart.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "open-a-cosmic-app-and-a-gnome-app-when-switching-between-dark-and-light-mode-the-75efc90b",
+      "checkbox": "Open a COSMIC app and a GNOME app. When switching between Dark and Light mode, the COSMIC app switches immediately, and the GNOME app switches after restarting.",
+      "section": "Desktop",
+      "subsection": "Appearance",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "desktop.panel_autohide_immediate"
+        "appearance.color_mode_applies_per_app_type"
       ],
-      "test": "tests/cosmic-settings/test_panel_autohide.py",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "appearance.color_mode_applies_per_app_type": [
+          "tests/cosmic-settings/test_appearance_mode.py"
+        ]
+      },
+      "test": "tests/cosmic-settings/test_appearance_mode.py",
+      "tests": [
+        "tests/cosmic-settings/test_appearance_mode.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable** (slow: the restart half needs a second pass)"
+      "needs": "",
+      "friendly": "Dark and light mode: COSMIC apps switch at once, other apps after they restart.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 8,
-      "section": "Desktop - Appearance",
-      "checkbox": "accent colour",
-      "friendly": "Choosing an accent colour and seeing it applied across the theme.",
-      "coverage_friendly": "",
-      "mode": "automated",
-      "items": [
-        "desktop.panel_autohide_immediate"
-      ],
-      "test": "tests/cosmic-settings/test_panel_autohide.py",
-      "manual_ids": [],
+      "slug": "changing-the-accent-color-works",
+      "checkbox": "Changing the accent color works.",
+      "section": "Desktop",
+      "subsection": "Appearance",
+      "parent": "",
+      "depth": 0,
+      "items": [],
+      "observed": [],
+      "join_by": {},
+      "test": "",
+      "tests": [],
+      "join_method": "",
+      "mode": "not-automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**"
+      "needs": "no test yet. The map's plan: appearance page -> accent control, witnessed by the config key that appears (the namespace was inferred as `CosmicTk` and the key was not located) plus a pixel diff of a window's accent.",
+      "friendly": "Choosing an accent colour and seeing it applied across the theme.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 9,
-      "section": "Desktop - Appearance",
-      "checkbox": "roundness, and that it does not change colour mode",
-      "friendly": "Window roundness changing shape without changing the colour mode.",
-      "coverage_friendly": "",
-      "mode": "not-automated",
+      "slug": "changing-the-roundness-style-works-and-does-not-affect-other-aspects-of-the-them-2fd75798",
+      "checkbox": "Changing the roundness style works and does not affect other aspects of the theme (e.g. color mode).",
+      "section": "Desktop",
+      "subsection": "Appearance",
+      "parent": "",
+      "depth": 0,
       "items": [],
+      "observed": [],
+      "join_by": {},
       "test": "",
-      "manual_ids": [],
+      "tests": [],
+      "join_method": "",
+      "mode": "not-automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**"
+      "needs": "no test yet, and it is two claims: the key that appears, and the colour-mode and accent keys being unchanged - upstream's 'does not affect other aspects' is a second assertion, not a screenshot.",
+      "friendly": "Window roundness changing shape without changing the colour mode.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 10,
-      "section": "Desktop - Appearance",
-      "checkbox": "interface density",
-      "friendly": "Interface density: larger or smaller controls, measured on the widgets themselves.",
-      "coverage_friendly": "",
-      "mode": "not-automated",
+      "slug": "changing-the-interface-density-works",
+      "checkbox": "Changing the interface density works.",
+      "section": "Desktop",
+      "subsection": "Appearance",
+      "parent": "",
+      "depth": 0,
       "items": [],
+      "observed": [],
+      "join_by": {},
       "test": "",
-      "manual_ids": [],
+      "tests": [],
+      "join_method": "",
+      "mode": "not-automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**"
+      "needs": "no test yet. The map's plan: appearance page -> density control, witnessed by the key that appears plus measured widget sizes before and after.",
+      "friendly": "Interface density: larger or smaller controls, measured on the widgets themselves.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 11,
-      "section": "Desktop - Panel (2) and Dock",
-      "checkbox": "enable tiling; \"automatically hide panel\" takes effect immediately",
-      "friendly": "Turning tiling on, and 'automatically hide panel' taking effect immediately.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "enable-tiling-automatically-hide-panel-takes-effect-immediately",
+      "checkbox": "Enable tiling. \"Automatically hide panel\" takes effect immediately.",
+      "section": "Desktop",
+      "subsection": "Panel",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "desktop.dock_autohide_immediate"
+        "desktop.panel_autohide_immediate"
       ],
-      "test": "tests/cosmic-settings/test_dock_autohide.py",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "desktop.panel_autohide_immediate": [
+          "tests/cosmic-settings/test_panel_autohide.py"
+        ]
+      },
+      "test": "tests/cosmic-settings/test_panel_autohide.py",
+      "tests": [
+        "tests/cosmic-settings/test_panel_autohide.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automated, passed on 24.04 and 26.04** (`test_panel_autohide.py`)"
+      "needs": "",
+      "friendly": "Turning tiling on, and 'automatically hide panel' taking effect immediately.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 12,
-      "section": "Desktop - Panel (2) and Dock",
-      "checkbox": "disable tiling; maximize a window; auto-hide still immediate",
-      "friendly": "Tiling off, a maximized window, and the panel still auto-hiding.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "disable-tiling-maximize-a-window-automatically-hide-panel-takes-effect-immediate",
+      "checkbox": "Disable tiling; maximize a window. \"Automatically hide panel\" takes effect immediately.",
+      "section": "Desktop",
+      "subsection": "Panel",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "desktop.dock_autohide_immediate"
+        "desktop.panel_autohide_immediate"
       ],
-      "test": "tests/cosmic-settings/test_dock_autohide.py",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "desktop.panel_autohide_immediate": [
+          "tests/cosmic-settings/test_panel_autohide.py"
+        ]
+      },
+      "test": "tests/cosmic-settings/test_panel_autohide.py",
+      "tests": [
+        "tests/cosmic-settings/test_panel_autohide.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automated, passed on both**"
+      "needs": "",
+      "friendly": "Tiling off, a maximized window, and the panel still auto-hiding.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 13,
-      "section": "Desktop - Panel (2) and Dock",
-      "checkbox": "enable tiling; \"automatically hide dock\" immediate",
-      "friendly": "Turning tiling on, and 'automatically hide dock' taking effect immediately.",
-      "coverage_friendly": "",
+      "slug": "enable-tiling-automatically-hide-dock-takes-effect-immediately",
+      "checkbox": "Enable tiling. \"Automatically hide dock\" takes effect immediately.",
+      "section": "Desktop",
+      "subsection": "Dock",
+      "parent": "",
+      "depth": 0,
+      "items": [
+        "desktop.dock_autohide_immediate"
+      ],
+      "observed": [],
+      "join_by": {
+        "desktop.dock_autohide_immediate": [
+          "tests/cosmic-settings/test_dock_autohide.py"
+        ]
+      },
+      "test": "tests/cosmic-settings/test_dock_autohide.py",
+      "tests": [
+        "tests/cosmic-settings/test_dock_autohide.py"
+      ],
+      "join_method": "declared",
       "mode": "automated",
-      "items": [],
-      "test": "",
-      "manual_ids": [],
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automated, passed on both** (`test_dock_autohide.py`)"
+      "needs": "",
+      "friendly": "Turning tiling on, and 'automatically hide dock' taking effect immediately.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 14,
-      "section": "Desktop - Panel (2) and Dock",
-      "checkbox": "disable tiling; maximize; dock auto-hide immediate",
-      "friendly": "Tiling off, a maximized window, and the dock still auto-hiding.",
-      "coverage_friendly": "",
+      "slug": "disable-tiling-maximize-a-window-automatically-hide-dock-takes-effect-immediatel",
+      "checkbox": "Disable tiling; maximize a window. \"Automatically hide dock\" takes effect immediately.",
+      "section": "Desktop",
+      "subsection": "Dock",
+      "parent": "",
+      "depth": 0,
+      "items": [
+        "desktop.dock_autohide_immediate"
+      ],
+      "observed": [],
+      "join_by": {
+        "desktop.dock_autohide_immediate": [
+          "tests/cosmic-settings/test_dock_autohide.py"
+        ]
+      },
+      "test": "tests/cosmic-settings/test_dock_autohide.py",
+      "tests": [
+        "tests/cosmic-settings/test_dock_autohide.py"
+      ],
+      "join_method": "declared",
       "mode": "automated",
-      "items": [],
-      "test": "",
-      "manual_ids": [],
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automated, passed on both**"
+      "needs": "",
+      "friendly": "Tiling off, a maximized window, and the dock still auto-hiding.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 15,
-      "section": "Desktop - Panel (2) and Dock",
-      "checkbox": "changing position on screen",
-      "friendly": "Moving the dock to another edge of the screen and having it land there.",
-      "coverage_friendly": "",
-      "mode": "automated",
-      "items": [
-        "displays.rearrange_by_dragging"
-      ],
-      "test": "tests/cosmic-settings/test_display_rearrange.py",
-      "manual_ids": [],
+      "slug": "changing-position-on-screen-works",
+      "checkbox": "Changing position on screen works.",
+      "section": "Desktop",
+      "subsection": "Dock",
+      "parent": "",
+      "depth": 0,
+      "items": [],
+      "observed": [],
+      "join_by": {},
+      "test": "",
+      "tests": [],
+      "join_method": "",
+      "mode": "not-automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**"
+      "needs": "no test yet. The key was measured while writing the dock auto-hide test (the page reads `Position  Bottom on screen`, `com.system76.CosmicPanel.Dock/v1/*`); what is missing is a test that changes it and measures the strip arrive at that edge.",
+      "friendly": "Moving the dock to another edge of the screen and having it land there.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 16,
-      "section": "Desktop - Panel (2) and Dock",
-      "checkbox": "all Style settings take effect as expected",
-      "friendly": "Every dock style control taking effect the way its label says.",
-      "coverage_friendly": "",
-      "mode": "automated",
-      "items": [
-        "displays.rearrange_by_dragging"
-      ],
-      "test": "tests/cosmic-settings/test_display_rearrange.py",
-      "manual_ids": [],
+      "slug": "all-style-settings-take-effect-as-expected",
+      "checkbox": "All Style settings take effect as expected.",
+      "section": "Desktop",
+      "subsection": "Dock",
+      "parent": "",
+      "depth": 0,
+      "items": [],
+      "observed": [],
+      "join_by": {},
+      "test": "",
+      "tests": [],
+      "join_method": "",
+      "mode": "not-automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**, and it is *N* assertions, not one - the harness must enumerate the controls it found on the page"
+      "needs": "no test yet, and it is *N* assertions, not one: the harness has to enumerate the style controls it found on the page and give each its own witness, rather than assume the list the page shipped with.",
+      "friendly": "Every dock style control taking effect the way its label says.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 17,
+      "slug": "plug-in-a-second-display-displays-can-be-rearranged-via-dragging",
+      "checkbox": "Plug in a second display. Displays can be rearranged via dragging.",
       "section": "Displays",
-      "checkbox": "plug in a second display; rearrange by dragging",
-      "friendly": "Adding a second display and rearranging the two by dragging them.",
-      "coverage_friendly": "",
-      "mode": "not-automated",
-      "items": [],
-      "test": "",
-      "manual_ids": [],
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
+      "items": [
+        "displays.rearrange_by_dragging"
+      ],
+      "observed": [],
+      "join_by": {
+        "displays.rearrange_by_dragging": [
+          "tests/cosmic-settings/test_display_rearrange.py"
+        ]
+      },
+      "test": "tests/cosmic-settings/test_display_rearrange.py",
+      "tests": [
+        "tests/cosmic-settings/test_display_rearrange.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**. Note the recursion: dragging *changes the layout*, so the click geometry has to be re-read after the drag, not cached."
+      "needs": "",
+      "friendly": "Adding a second display and rearranging the two by dragging them.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 18,
+      "slug": "display-mirroring-works",
+      "checkbox": "Display mirroring works.",
       "section": "Displays",
-      "checkbox": "display mirroring works",
-      "friendly": "Mirroring one display onto another.",
-      "coverage_friendly": "",
-      "mode": "not-automated",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [],
+      "observed": [],
+      "join_by": {},
       "test": "",
-      "manual_ids": [],
+      "tests": [],
+      "join_method": "",
+      "mode": "not-automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**"
+      "needs": "no test yet. The map's plan: displays page -> `Mirroring`, witnessed by `cosmic-randr list`'s mirror state plus identical content in both output halves of a frame.",
+      "friendly": "Mirroring one display onto another.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 19,
+      "slug": "output-input-volume-sliders-work-independently",
+      "checkbox": "Output & Input volume sliders work independently",
       "section": "Sound",
-      "checkbox": "output and input volume sliders work independently",
-      "friendly": "Output and input volume sliders working independently of each other.",
-      "coverage_friendly": "Our test presses each volume row where its printed number belongs, then compares that number with the sound server's own per-channel percentage, and presses the other row to check the first device's level is left alone - independence proved in both directions. Where a row's printed number cannot be read plausibly, the test skips and says so rather than guessing: one direction was skipped on 2026-12-29 for exactly that reason.",
-      "mode": "automated",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "added.sound_output_volume",
         "added.sound_input_volume",
+        "added.sound_output_volume",
         "added.sound_volumes_independent"
       ],
+      "observed": [
+        "added.sound_page_rows"
+      ],
+      "join_by": {
+        "added.sound_input_volume": [
+          "tests/cosmic-settings/test_sound_volume.py"
+        ],
+        "added.sound_output_volume": [
+          "tests/cosmic-settings/test_sound_volume.py"
+        ],
+        "added.sound_volumes_independent": [
+          "tests/cosmic-settings/test_sound_volume.py"
+        ],
+        "added.sound_page_rows": [
+          "tests/cosmic-settings/test_sound_volume.py"
+        ]
+      },
       "test": "tests/cosmic-settings/test_sound_volume.py",
-      "manual_ids": [],
+      "tests": [
+        "tests/cosmic-settings/test_sound_volume.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automated** as `added.sound_output_volume`, `added.sound_input_volume`, `added.sound_volumes_independent` (`tests/cosmic-settings/test_sound_volume.py`)"
+      "needs": "",
+      "friendly": "Output and input volume sliders working independently of each other.",
+      "coverage_friendly": "Our test presses each volume row where its printed number belongs, then compares that number with the sound server's own per-channel percentage, and presses the other row to check the first device's level is left alone - independence proved in both directions. Where a row's printed number cannot be read plausibly, the test skips and says so rather than guessing: one direction was skipped on 2026-12-29 for exactly that reason.",
+      "manual_ids": []
     },
     {
       "n": 20,
+      "slug": "output-balance-slider-works-doesn-t-get-reset-by-volume-slider",
+      "checkbox": "Output balance slider works & doesn't get reset by volume slider",
       "section": "Sound",
-      "checkbox": "output balance works and not reset by the volume slider",
-      "friendly": "Balance moving left and right, and surviving a volume change.",
-      "coverage_friendly": "Our test presses the balance row by a fraction of its own track - it prints no number to aim at - then reads the sound server's two channel percentages and its balance line, and requires that ratio to survive a volume press.",
-      "mode": "automated",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "added.sound_balance_works",
-        "added.sound_balance_after_volume"
+        "added.sound_balance_after_volume",
+        "added.sound_balance_works"
       ],
+      "observed": [],
+      "join_by": {
+        "added.sound_balance_after_volume": [
+          "tests/cosmic-settings/test_sound_balance.py"
+        ],
+        "added.sound_balance_works": [
+          "tests/cosmic-settings/test_sound_balance.py"
+        ]
+      },
       "test": "tests/cosmic-settings/test_sound_balance.py",
-      "manual_ids": [],
+      "tests": [
+        "tests/cosmic-settings/test_sound_balance.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "decided",
       "decision": "output balance - covered by `added.sound_balance_works` and `added.sound_balance_after_volume` (`tests/cosmic-settings/test_sound_balance.py`): the row is pressed by fraction of its own track because it prints no number, and the witness is `pactl`'s two channel percents and its `Balance:`, with the channel ratio required to survive a volume press.  Recorded by hand because the item map cell still says `not automated yet` in plain prose, which the parser will not read as a mode.",
       "decided": "2026-12-29",
-      "needs": "no verdict stands yet: the 2026-12-28 attempt (bundle `20261228T215233Z-2c45a6`) failed at `setup.sound_page`, and every balance item under it is cascade-failed, not judged"
+      "needs": "no verdict stands yet: the 2026-12-28 attempt (bundle `20261228T215233Z-2c45a6`) failed at `setup.sound_page`, and every balance item under it is cascade-failed, not judged",
+      "friendly": "Balance moving left and right, and surviving a volume change.",
+      "coverage_friendly": "Our test presses the balance row by a fraction of its own track - it prints no number to aim at - then reads the sound server's two channel percentages and its balance line, and requires that ratio to survive a volume press.",
+      "manual_ids": []
     },
     {
       "n": 21,
+      "slug": "amplification-toggles-work-as-expected",
+      "checkbox": "Amplification toggles work as expected",
       "section": "Sound",
-      "checkbox": "amplification toggles work",
-      "friendly": "The amplification (over-volume) toggles working.",
-      "coverage_friendly": "Our test switches the over-volume allowance for one device and reads the setting the settings daemon writes, then raises that device's volume to its new ceiling and requires the page's number and the sound server's own ceiling to agree - 100% off, 150% on. The toggle for the other device is checked to stay untouched, and both are restored afterwards. The witness the checklist predicted, a change in the server's base volume, was measured not to move, so this test does not claim it.",
-      "mode": "automated",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "added.sound_amplification_switch",
-        "added.sound_amplification_ceiling"
+        "added.sound_amplification_ceiling",
+        "added.sound_amplification_switch"
       ],
+      "observed": [],
+      "join_by": {
+        "added.sound_amplification_ceiling": [
+          "tests/cosmic-settings/test_sound_amplification.py"
+        ],
+        "added.sound_amplification_switch": [
+          "tests/cosmic-settings/test_sound_amplification.py"
+        ]
+      },
       "test": "tests/cosmic-settings/test_sound_amplification.py",
-      "manual_ids": [],
+      "tests": [
+        "tests/cosmic-settings/test_sound_amplification.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automated** as `added.sound_amplification_switch` and `added.sound_amplification_ceiling` (`tests/cosmic-settings/test_sound_amplification.py`)"
+      "needs": "",
+      "friendly": "The amplification (over-volume) toggles working.",
+      "coverage_friendly": "Our test switches the over-volume allowance for one device and reads the setting the settings daemon writes, then raises that device's volume to its new ceiling and requires the page's number and the sound server's own ceiling to agree - 100% off, 150% on. The toggle for the other device is checked to stay untouched, and both are restored afterwards. The witness the checklist predicted, a change in the server's base volume, was measured not to move, so this test does not claim it.",
+      "manual_ids": []
     },
     {
       "n": 22,
+      "slug": "device-profiles-can-be-changed-reflect-as-expected-on-the-main-sound-page-6e3a99ec",
+      "checkbox": "Device profiles can be changed & reflect as expected on the main Sound page",
       "section": "Sound",
-      "checkbox": "device profiles change and reflect on the main Sound page",
-      "friendly": "Changing a sound device's profile and the Sound page agreeing with the sound server.",
-      "coverage_friendly": "",
-      "mode": "not-automated",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [],
+      "observed": [],
+      "join_by": {},
       "test": "",
-      "manual_ids": [],
+      "tests": [],
+      "join_method": "",
+      "mode": "not-automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**"
+      "needs": "no test yet. The map's plan: profile control -> another profile, witnessed by `pactl list cards`' active profile and the page's own text after re-OCR.",
+      "friendly": "Changing a sound device's profile and the Sound page agreeing with the sound server.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 23,
+      "slug": "applications-using-sound-appear-on-the-applications-sub-page",
+      "checkbox": "Applications using sound appear on the Applications sub-page",
       "section": "Sound",
-      "checkbox": "applications using sound appear on the Applications sub-page",
-      "friendly": "Apps that are playing sound appearing on the Applications sub-page.",
-      "coverage_friendly": "Our test starts two named streams and requires both names to appear on the Applications sub-page, with the server's own stream list as the second witness.",
-      "mode": "automated",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
         "added.sound_apps_streams_visible"
       ],
+      "observed": [],
+      "join_by": {
+        "added.sound_apps_streams_visible": [
+          "tests/cosmic-settings/test_sound_applications.py"
+        ]
+      },
       "test": "tests/cosmic-settings/test_sound_applications.py",
-      "manual_ids": [],
+      "tests": [
+        "tests/cosmic-settings/test_sound_applications.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**wired** as `added.sound_apps_streams_visible` (`tests/cosmic-settings/test_sound_applications.py`), first run pending"
+      "needs": "",
+      "friendly": "Apps that are playing sound appearing on the Applications sub-page.",
+      "coverage_friendly": "Our test starts two named streams and requires both names to appear on the Applications sub-page, with the server's own stream list as the second witness.",
+      "manual_ids": []
     },
     {
       "n": 24,
+      "slug": "application-volume-and-mute-controls-only-affect-the-selected-playback-stream",
+      "checkbox": "Application volume and mute controls only affect the selected playback stream",
       "section": "Sound",
-      "checkbox": "application volume/mute affects only the selected stream",
-      "friendly": "One app's volume - and mute - affecting only that app's stream.",
-      "coverage_friendly": "Our test moves one stream's slider and re-reads both the other stream's row and the sound server, so 'only the selected stream' is proved in both directions. The mute half has no test yet: no aim on that page has been found that changes the server's mute state.",
-      "mode": "automated",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
         "added.sound_app_volume_only_selected"
       ],
+      "observed": [],
+      "join_by": {
+        "added.sound_app_volume_only_selected": [
+          "tests/cosmic-settings/test_sound_applications.py"
+        ]
+      },
       "test": "tests/cosmic-settings/test_sound_applications.py",
-      "manual_ids": [],
+      "tests": [
+        "tests/cosmic-settings/test_sound_applications.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "decided",
       "decision": "application volume affects only the selected stream - covered by `added.sound_app_volume_only_selected`, which moves one stream's slider and re-reads the other stream's row and the sound server, so the direction is witnessed rather than assumed. Recorded by hand because the checkbox ALSO names mute, and the mute control is unmeasured: the coverage is half the checkbox, and a bare `automated` would read as the whole line.",
       "decided": "2026-12-29",
-      "needs": "the mute control on the Applications sub-page stays unwired; a mute press has to be witnessed in the server (that stream muted, the other not)"
+      "needs": "the mute control on the Applications sub-page stays unwired; a mute press has to be witnessed in the server (that stream muted, the other not)",
+      "friendly": "One app's volume - and mute - affecting only that app's stream.",
+      "coverage_friendly": "Our test moves one stream's slider and re-reads both the other stream's row and the sound server, so 'only the selected stream' is proved in both directions. The mute half has no test yet: no aim on that page has been found that changes the server's mute state.",
+      "manual_ids": []
     },
     {
       "n": 25,
+      "slug": "closing-an-playback-stream-removes-it-from-the-applications-sub-page",
+      "checkbox": "Closing an playback stream removes it from the Applications sub-page",
       "section": "Sound",
-      "checkbox": "closing a playback stream removes it from the sub-page",
-      "friendly": "A stream that stops playing disappearing from the Applications sub-page.",
-      "coverage_friendly": "Our test stops a stream and requires its row to leave the sub-page, with the server's stream list re-read to show it really closed.",
-      "mode": "automated",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
         "added.sound_apps_stream_removal"
       ],
+      "observed": [],
+      "join_by": {
+        "added.sound_apps_stream_removal": [
+          "tests/cosmic-settings/test_sound_applications.py"
+        ]
+      },
       "test": "tests/cosmic-settings/test_sound_applications.py",
-      "manual_ids": [],
+      "tests": [
+        "tests/cosmic-settings/test_sound_applications.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**wired** as `added.sound_apps_stream_removal`, first run pending"
+      "needs": "",
+      "friendly": "A stream that stops playing disappearing from the Applications sub-page.",
+      "coverage_friendly": "Our test stops a stream and requires its row to leave the sub-page, with the server's stream list re-read to show it really closed.",
+      "manual_ids": []
     },
     {
       "n": 26,
+      "slug": "changing-power-mode-takes-effect-and-is-reflected-by-top-panel-applet",
+      "checkbox": "Changing power mode takes effect and is reflected by top panel applet.",
       "section": "Power & Battery",
-      "checkbox": "changing power mode takes effect and is reflected by the top panel applet",
-      "friendly": "Changing the power mode, and the top-panel applet showing the new one.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
         "power.mode_applies_and_shows_in_applet"
       ],
+      "observed": [],
+      "join_by": {
+        "power.mode_applies_and_shows_in_applet": [
+          "tests/cosmic-settings/test_power_mode.py"
+        ]
+      },
       "test": "tests/cosmic-settings/test_power_mode.py",
-      "manual_ids": [],
+      "tests": [
+        "tests/cosmic-settings/test_power_mode.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable** - and this is the item where this harness already has system76-power coverage, so the GUI half and the CLI half meet here"
+      "needs": "",
+      "friendly": "Changing the power mode, and the top-panel applet showing the new one.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 27,
-      "section": "Input Devices - Touchpad",
-      "checkbox": "all click behaviour settings work as expected",
-      "friendly": "Every click-behaviour setting behaving as labelled, judged by a person's fingers.",
-      "coverage_friendly": "",
-      "mode": "manual",
+      "slug": "all-click-behavior-settings-work-as-expected",
+      "checkbox": "All click behavior settings work as expected.",
+      "section": "Input Devices",
+      "subsection": "Touchpad",
+      "parent": "",
+      "depth": 0,
       "items": [
         "touchpad.settings_click_behaviour",
         "touchpad.settings_tap_to_click"
       ],
+      "observed": [],
+      "join_by": {
+        "touchpad.settings_click_behaviour": [
+          "tests/cosmic-settings/test_touchpad_settings.py"
+        ],
+        "touchpad.settings_tap_to_click": [
+          "tests/cosmic-settings/test_touchpad_settings.py"
+        ]
+      },
       "test": "tests/cosmic-settings/test_touchpad_settings.py",
-      "manual_ids": [
-        "touchpad.click_behaviour"
+      "tests": [
+        "tests/cosmic-settings/test_touchpad_settings.py"
       ],
+      "join_method": "declared",
+      "mode": "manual",
+      "mode_source": "decided",
       "decision": "finger/touchpad events - manual by decision (2026-12-28, on instruction): dotool injects keyboard and virtual-mouse events, and a virtual mouse is not a touch device; click/scroll behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing these proves a claim about a path no hand ever takes. A uinput multi-touch device was considered and rejected: it would exercise libinput, never the sensor. The effect stays a human check. Measured 2026-12-29 and corrected here: the settings half this entry once described as automated does not exist in this tree - no `test_touchpad_settings.py`, no `input.touchpad_*` id anywhere in `tests/` - so the honest mode for the checkbox today is manual, with an automated settings half still to be written.  Updated 2026-12-29 by measurement: the settings half now EXISTS - probes/touchpad_page.py act-then-diff found the page writes ONE key, com.system76.CosmicComp/v1/input_touchpad (a Rust Debug struct), with click_method Some(ButtonAreas)/Some(Clickfinger), tap_config enabled true/false, scroll_config method Some(TwoFinger); tests/cosmic-settings/test_touchpad_settings.py asserts the radio and the tap switch against those bytes, and the checkbox's mode stays manual because the 'as expected' half is a human check.",
       "decided": "2026-12-28",
-      "needs": "the effect half is a human check on this hardware, recorded in a manual entry on the hub under the join key `touchpad.click_behaviour`; the settings half is covered by tests/cosmic-settings/test_touchpad_settings.py (ids `touchpad.settings_click_behaviour`, `touchpad.settings_tap_to_click`) against the measured key"
+      "needs": "the effect half is a human check on this hardware, recorded in a manual entry on the hub under the join key `touchpad.click_behaviour`; the settings half is covered by tests/cosmic-settings/test_touchpad_settings.py (ids `touchpad.settings_click_behaviour`, `touchpad.settings_tap_to_click`) against the measured key",
+      "friendly": "Every click-behaviour setting behaving as labelled, judged by a person's fingers.",
+      "coverage_friendly": "",
+      "manual_ids": [
+        "touchpad.click_behaviour"
+      ]
     },
     {
       "n": 28,
-      "section": "Input Devices - Touchpad",
-      "checkbox": "all scrolling settings work as expected",
-      "friendly": "Every scrolling setting behaving as labelled, judged by a person's fingers.",
-      "coverage_friendly": "",
-      "mode": "manual",
+      "slug": "all-scrolling-settings-work-as-expected",
+      "checkbox": "All scrolling settings work as expected.",
+      "section": "Input Devices",
+      "subsection": "Touchpad",
+      "parent": "",
+      "depth": 0,
       "items": [
         "touchpad.settings_two_finger_scroll"
       ],
+      "observed": [],
+      "join_by": {
+        "touchpad.settings_two_finger_scroll": [
+          "tests/cosmic-settings/test_touchpad_settings.py"
+        ]
+      },
       "test": "tests/cosmic-settings/test_touchpad_settings.py",
-      "manual_ids": [
-        "touchpad.two_finger_scroll"
+      "tests": [
+        "tests/cosmic-settings/test_touchpad_settings.py"
       ],
+      "join_method": "declared",
+      "mode": "manual",
+      "mode_source": "decided",
       "decision": "two-finger/natural scrolling behaviour - manual by decision (2026-12-28, on instruction), for the same measured reason as item 27: dotool injects keyboard and virtual-mouse events, and scrolling behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing this proves a claim about a path no hand ever takes. The 'as expected' half is a person's judgement about the hardware stack.  Measured 2026-12-29 and corrected here: the settings half this entry once described as automated does not exist in this tree - no `test_touchpad_settings.py`, no `input.touchpad_*` id anywhere in `tests/` - so the honest mode for the checkbox today is manual, with an automated settings half still to be written.  Updated 2026-12-29 by measurement: the settings half now EXISTS - probes/touchpad_page.py act-then-diff found the page writes ONE key, com.system76.CosmicComp/v1/input_touchpad (a Rust Debug struct), with click_method Some(ButtonAreas)/Some(Clickfinger), tap_config enabled true/false, scroll_config method Some(TwoFinger); tests/cosmic-settings/test_touchpad_settings.py asserts the radio and the tap switch against those bytes, and the checkbox's mode stays manual because the 'as expected' half is a human check.  Measured honestly for scrolling: the click WRITES the struct but left `method: Some(TwoFinger)` unchanged on the first probe attempt, so the scroll test skips unless two aimed clicks move the field - a reach limit said in words, never a product claim.",
       "decided": "2026-12-28",
-      "needs": "the effect half is a human check on this hardware, recorded in a manual entry on the hub under the join key `touchpad.two_finger_scroll`; the settings half is carried by tests/cosmic-settings/test_touchpad_settings.py (id `touchpad.settings_two_finger_scroll`), which skips while the aim cannot move scroll_config.method"
+      "needs": "the effect half is a human check on this hardware, recorded in a manual entry on the hub under the join key `touchpad.two_finger_scroll`; the settings half is carried by tests/cosmic-settings/test_touchpad_settings.py (id `touchpad.settings_two_finger_scroll`), which skips while the aim cannot move scroll_config.method",
+      "friendly": "Every scrolling setting behaving as labelled, judged by a person's fingers.",
+      "coverage_friendly": "",
+      "manual_ids": [
+        "touchpad.two_finger_scroll"
+      ]
     },
     {
       "n": 29,
+      "slug": "changing-the-default-terminal-affects-super-t-shortcut",
+      "checkbox": "Changing the default terminal affects Super-T shortcut.",
       "section": "Applications",
-      "checkbox": "changing the default terminal affects Super-T",
-      "friendly": "Setting the default terminal, and Super-T opening that terminal.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "subsection": "Default Applications",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "applications.default_terminal_writes_shortcuts",
-        "applications.default_terminal_super_t"
+        "applications.default_terminal_super_t",
+        "applications.default_terminal_writes_shortcuts"
       ],
+      "observed": [],
+      "join_by": {
+        "applications.default_terminal_super_t": [
+          "tests/cosmic-settings/test_default_terminal.py"
+        ],
+        "applications.default_terminal_writes_shortcuts": [
+          "tests/cosmic-settings/test_default_terminal.py"
+        ]
+      },
       "test": "tests/cosmic-settings/test_default_terminal.py",
-      "manual_ids": [],
+      "tests": [
+        "tests/cosmic-settings/test_default_terminal.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**"
+      "needs": "",
+      "friendly": "Setting the default terminal, and Super-T opening that terminal.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 30,
+      "slug": "global-shortcuts-in-x11-applications-work-in-e-g-discord",
+      "checkbox": "Global Shortcuts in X11 Applications work (in e.g. Discord).",
       "section": "Applications",
-      "checkbox": "global shortcuts in X11 applications work (e.g. Discord)",
-      "friendly": "Global keyboard shortcuts still working inside X11 applications.",
-      "coverage_friendly": "",
-      "mode": "user-stand-in",
+      "subsection": "X11 Applications Compatibility",
+      "parent": "",
+      "depth": 0,
       "items": [
         "shortcuts.global_x11"
       ],
+      "observed": [],
+      "join_by": {
+        "shortcuts.global_x11": [
+          "tests/cosmic-settings/test_global_shortcuts_x11.py"
+        ]
+      },
       "test": "tests/cosmic-settings/test_global_shortcuts_x11.py",
-      "manual_ids": [],
+      "tests": [
+        "tests/cosmic-settings/test_global_shortcuts_x11.py"
+      ],
+      "join_method": "declared",
+      "mode": "user-stand-in",
+      "mode_source": "decided",
       "decision": "the global-shortcut item names an application (Discord). The harness's own Xlib grabber (probes/x11_grab_witness.py, chord Super+Ctrl+Alt+F10, chosen to dodge the wlroots VT-switch family) proves the compositor delivers the chord; the application-shaped version the box's owner uses by hand is OBS Studio start/stop recording, recorded as a substitute and never reported as the checklist's example app.",
       "decided": "2026-12-28",
-      "needs": "a first-boot measurement of OBS on a lab box: the wizard, global.ini chords, and a recording-file witness"
+      "needs": "a first-boot measurement of OBS on a lab box: the wizard, global.ini chords, and a recording-file witness",
+      "friendly": "Global keyboard shortcuts still working inside X11 applications.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 31,
-      "section": "Time & Language - Date & Time",
-      "checkbox": "changing time zone works",
-      "friendly": "Changing the time zone, and the system following it.",
-      "coverage_friendly": "",
-      "mode": "not-automated",
+      "slug": "changing-time-zone-works",
+      "checkbox": "Changing time zone works.",
+      "section": "Time & Language",
+      "subsection": "Date & Time",
+      "parent": "",
+      "depth": 0,
       "items": [],
+      "observed": [],
+      "join_by": {},
       "test": "",
-      "manual_ids": [],
+      "tests": [],
+      "join_method": "",
+      "mode": "not-automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**"
+      "needs": "no test yet. The map's plan: date & time page -> time zone, witnessed by `timedatectl show -p Timezone --value`.",
+      "friendly": "Changing the time zone, and the system following it.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 32,
-      "section": "Time & Language - Date & Time",
-      "checkbox": "24-hour time takes effect in the Settings preview, the top panel and the lock screen",
-      "friendly": "24-hour time showing in the Settings preview, the top panel and the lock screen.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "toggling-24-hour-time-takes-effect-in-settings-preview-on-top-panel-and-on-the-l-e94ecb2c",
+      "checkbox": "Toggling 24-hour time takes effect in Settings preview, on top panel, and on the lock screen.",
+      "section": "Time & Language",
+      "subsection": "Date & Time",
+      "parent": "",
+      "depth": 0,
       "items": [
         "time.twenty_four_hour_everywhere"
       ],
+      "observed": [],
+      "join_by": {
+        "time.twenty_four_hour_everywhere": [
+          "tests/cosmic-settings/test_time_format.py"
+        ]
+      },
       "test": "tests/cosmic-settings/test_time_format.py",
-      "manual_ids": [],
+      "tests": [
+        "tests/cosmic-settings/test_time_format.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "decided",
       "decision": "two of the three halves are asserted (Settings preview and top panel); the lock-screen half stays recorded as not witnessed, so the bundle cannot be read as more than it is.",
       "decided": "2026-12-28",
-      "needs": "a measured lock-screen capture"
+      "needs": "a measured lock-screen capture",
+      "friendly": "24-hour time showing in the Settings preview, the top panel and the lock screen.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 33,
-      "section": "Time & Language - Date & Time",
-      "checkbox": "seconds take effect in the preview and on the panel",
-      "friendly": "Clock seconds appearing in the preview and on the panel.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "toggling-seconds-takes-effect-in-settings-preview-and-on-top-panel",
+      "checkbox": "Toggling seconds takes effect in Settings preview and on top panel.",
+      "section": "Time & Language",
+      "subsection": "Date & Time",
+      "parent": "",
+      "depth": 0,
       "items": [
         "time.seconds_in_preview_and_panel"
       ],
+      "observed": [],
+      "join_by": {
+        "time.seconds_in_preview_and_panel": [
+          "tests/cosmic-settings/test_time_format.py"
+        ]
+      },
       "test": "tests/cosmic-settings/test_time_format.py",
-      "manual_ids": [],
+      "tests": [
+        "tests/cosmic-settings/test_time_format.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**"
+      "needs": "",
+      "friendly": "Clock seconds appearing in the preview and on the panel.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 34,
-      "section": "Time & Language - Date & Time",
-      "checkbox": "first day of week takes effect in the Calendar applet",
-      "friendly": "First day of week changing what the Calendar applet shows.",
-      "coverage_friendly": "",
-      "mode": "not-automated",
+      "slug": "changing-first-day-of-week-takes-effect-in-calendar-applet",
+      "checkbox": "Changing first day of week takes effect in Calendar applet.",
+      "section": "Time & Language",
+      "subsection": "Date & Time",
+      "parent": "",
+      "depth": 0,
       "items": [],
+      "observed": [],
+      "join_by": {},
       "test": "",
-      "manual_ids": [],
+      "tests": [],
+      "join_method": "",
+      "mode": "not-automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**"
+      "needs": "no test yet. The key exists (`CosmicAppletTime/v1/first_day_of_week`, 1 byte), and the map records a reach problem to solve first: the `First day of week` row is **not** a switch - the nearest toggle-shaped control is 196 px away (measured) - so it is a dropdown, like `Device profiles` on the sound page. The witness is OCR of the opened calendar popover, which the harness has never read.",
+      "friendly": "First day of week changing what the Calendar applet shows.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 35,
-      "section": "Time & Language - Date & Time",
-      "checkbox": "turning date on/off for the applet works",
-      "friendly": "Turning the clock applet's date display on and off.",
-      "coverage_friendly": "",
-      "mode": "not-automated",
+      "slug": "turning-date-on-off-for-applet-works",
+      "checkbox": "Turning date on/off for applet works.",
+      "section": "Time & Language",
+      "subsection": "Date & Time",
+      "parent": "",
+      "depth": 0,
       "items": [],
+      "observed": [],
+      "join_by": {},
       "test": "",
-      "manual_ids": [],
+      "tests": [],
+      "join_method": "",
+      "mode": "not-automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automatable**"
+      "needs": "no test yet. Measured 2026-12-29: the key `CosmicAppletTime/v1/show_weekday` is **absent** by default, one click stores `'true'`, a second stores `'false'`, and only removing the file restores the absence the box was found in - so a test has to restore by removing it. The witness is the panel clock's own text showing or hiding the date.",
+      "friendly": "Turning the clock applet's date display on and off.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 36,
-      "section": "System & Accounts - About",
-      "checkbox": "changing hostname works (check terminal prompt)",
-      "friendly": "Changing the hostname, and the terminal prompt following it.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "changing-hostname-works-check-terminal-prompt",
+      "checkbox": "Changing hostname works (check terminal prompt).",
+      "section": "System & Accounts",
+      "subsection": "About",
+      "parent": "",
+      "depth": 0,
       "items": [
         "system.hostname_changes"
       ],
+      "observed": [],
+      "join_by": {
+        "system.hostname_changes": [
+          "tests/cosmic-settings/test_system_hostname.py"
+        ]
+      },
       "test": "tests/cosmic-settings/test_system_hostname.py",
-      "manual_ids": [],
+      "tests": [
+        "tests/cosmic-settings/test_system_hostname.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": "**automated, passed on 24.04 and 26.04** (`test_system_hostname.py`)"
+      "needs": "",
+      "friendly": "Changing the hostname, and the terminal prompt following it.",
+      "coverage_friendly": "",
+      "manual_ids": []
     }
-  ]
+  ],
+  "join_gaps": {
+    "lines_without_coverage": [
+      {
+        "n": 1,
+        "checkbox": "Able to disconnect from and connect to a network.",
+        "section": "Network & Wireless",
+        "observed": []
+      },
+      {
+        "n": 3,
+        "checkbox": "Paired device can be disconnected & reconnected.",
+        "section": "Network & Wireless",
+        "observed": [
+          "bluetooth.affordances"
+        ]
+      },
+      {
+        "n": 4,
+        "checkbox": "Paired device can be forgotten & connecting again works.",
+        "section": "Network & Wireless",
+        "observed": [
+          "bluetooth.affordances"
+        ]
+      },
+      {
+        "n": 5,
+        "checkbox": "Clicking a different wallpaper switches to it immediately",
+        "section": "Desktop",
+        "observed": []
+      },
+      {
+        "n": 6,
+        "checkbox": "Leaving the page and coming back does not change the wallpaper",
+        "section": "Desktop",
+        "observed": []
+      },
+      {
+        "n": 8,
+        "checkbox": "Changing the accent color works.",
+        "section": "Desktop",
+        "observed": []
+      },
+      {
+        "n": 9,
+        "checkbox": "Changing the roundness style works and does not affect other aspects of the theme (e.g. color mode).",
+        "section": "Desktop",
+        "observed": []
+      },
+      {
+        "n": 10,
+        "checkbox": "Changing the interface density works.",
+        "section": "Desktop",
+        "observed": []
+      },
+      {
+        "n": 15,
+        "checkbox": "Changing position on screen works.",
+        "section": "Desktop",
+        "observed": []
+      },
+      {
+        "n": 16,
+        "checkbox": "All Style settings take effect as expected.",
+        "section": "Desktop",
+        "observed": []
+      },
+      {
+        "n": 18,
+        "checkbox": "Display mirroring works.",
+        "section": "Displays",
+        "observed": []
+      },
+      {
+        "n": 22,
+        "checkbox": "Device profiles can be changed & reflect as expected on the main Sound page",
+        "section": "Sound",
+        "observed": []
+      },
+      {
+        "n": 31,
+        "checkbox": "Changing time zone works.",
+        "section": "Time & Language",
+        "observed": []
+      },
+      {
+        "n": 34,
+        "checkbox": "Changing first day of week takes effect in Calendar applet.",
+        "section": "Time & Language",
+        "observed": []
+      },
+      {
+        "n": 35,
+        "checkbox": "Turning date on/off for applet works.",
+        "section": "Time & Language",
+        "observed": []
+      }
+    ],
+    "ids_not_attributed": [],
+    "ambiguous": [],
+    "lines_without_decision": [],
+    "unexplained": [],
+    "observed_only": [
+      "added.sound_page_rows",
+      "bluetooth.affordances"
+    ],
+    "tests_joining_nothing": []
+  }
 }

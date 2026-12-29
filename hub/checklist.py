@@ -143,6 +143,32 @@ def parse_coverage_tables(document: Path, *, sections: tuple[str, ...] = ()) -> 
     return rows
 
 
+def join_faults(manifest: dict[str, Any]) -> list[str]:
+    """What is wrong with this manifest's coverage join, in words - and only what is actually wrong.
+
+    `join_gaps` records several kinds of gap and they are not equal.  A line no test covers is a **plan**, and a
+    manifest full of them can be perfectly correct - what makes a manifest untrustworthy is a gap nobody explained,
+    an id no checkbox uses, a test whose verdicts reach the store and never a checkbox, or a manifest generated from
+    a different revision of the checklist than the one in the tree.  Telling those apart is the difference between a
+    page that reports work to do and a page that cries wolf.
+    """
+    gaps = manifest.get("join_gaps")
+    if not isinstance(gaps, dict):
+        # A manifest from before this shape: the page cannot read its gaps, and says so instead of assuming none.
+        return [] if gaps is None else ["its gap record is in a shape this hub does not read"]
+    faults: list[str] = []
+    for key, words in (("unexplained", "no reason given for leaving it uncovered"),
+                       ("ids_not_attributed", "named by a test and joined to no checkbox"),
+                       ("tests_joining_nothing", "a suite test that joins nothing, so its verdicts never reach a "
+                                                 "checkbox"),
+                       ("lines_without_decision", "with no plain-language line, so the page cannot show a checkbox a "
+                                                  "reader can read")):
+        for entry in gaps.get(key) or []:
+            label = entry if isinstance(entry, str) else (f"line {entry.get('n')} ({str(entry.get('checkbox'))[:60]})")
+            faults.append(f"{label}: {words}")
+    return faults
+
+
 def load_manifest(directory: Path, suite: str) -> dict[str, Any]:
     """`checklists/<suite>.json`, or a reported failure.
 
@@ -258,6 +284,11 @@ def rows(manifest: dict[str, Any], index: dict[str, list[dict[str, Any]]],
         hand = [record for name in keys for record in manual_items.get(name, [])]
         out.append({
             "n": item.get("n"), "section": item.get("section"), "checkbox": item.get("checkbox"),
+            # The upstream hierarchy, carried through: `### Section` / `#### Subsection` and upstream's own nesting
+            # are how a reader finds a line again in an export, and `hub.qareport` needs `depth`/`parent` to tell a
+            # parent checkbox ("Laptop with switchable graphics:") from the claims nested under it.
+            "slug": item.get("slug") or "", "subsection": item.get("subsection") or "",
+            "parent": item.get("parent") or "", "depth": int(item.get("depth") or 0),
             # The plain-language line, and (for a checkbox this project covers with its own test) the sentence
             # describing what that test does.  They travel with the row because the checklist is the hub's primary
             # view of results: a reader who does not know this repo's vocabulary should be able to read the list,
@@ -266,6 +297,13 @@ def rows(manifest: dict[str, Any], index: dict[str, list[dict[str, Any]]],
             "mode": item.get("mode") or "unknown", "test": item.get("test") or "",
             "item_ids": ids, "manual_ids": [str(name) for name in item.get("manual_ids") or []], "decision": item.get("decision") or "", "decided": item.get("decided") or "",
             "needs": item.get("needs") or "",
+            # Coverage that looked at the area and settled nothing, and every file that joined this line: a report
+            # that links evidence has to be able to say where the join came from.
+            "observed": [str(name) for name in item.get("observed") or []],
+            "tests": [str(path) for path in item.get("tests") or []],
+            "join_by": {str(ident): [str(path) for path in files]
+                        for ident, files in (item.get("join_by") or {}).items()},
+            "join_method": item.get("join_method") or "",
             "verdict": (newest or {}).get("verdict"), "run_id": (newest or {}).get("run_id"),
             "host": (newest or {}).get("host"), "started": (newest or {}).get("started"),
             "paths": (newest or {}).get("paths") or [], "verdicts": len(recorded),

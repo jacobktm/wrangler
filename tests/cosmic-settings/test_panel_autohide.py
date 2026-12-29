@@ -56,6 +56,23 @@ import pytest
 from harness.cosmic.state import CONFIG_ROOT, STATE_ROOT, read_config_value, run_witness
 from harness.gui.framediff import changed
 
+#: Which lines of the upstream checklist this file is evidence for, written as the upstream text verbatim.
+#:
+#: `scripts/checklist_join.py` joins coverage to a checkbox only through a declaration like this one or an exact
+#: quote in the docstring - never by row position.  A positional join is what once put
+#: `displays.rearrange_by_dragging` (a monitor-dragging test) on the Dock checkboxes "Changing position on screen
+#: works." and "All Style settings take effect as expected.", and put `test_dock_autohide.py` on the Panel lines.
+#:
+#: `CHECKLIST` means the listed ids' verdicts settle the line.  `CHECKLIST_OBSERVED` means they looked at the
+#: area and settle nothing - an affordance being present is not a device reconnecting - and only `CHECKLIST`
+#: entries can mark a checkbox proven in the QA export.
+CHECKLIST = {
+    "Enable tiling. \"Automatically hide panel\" takes effect immediately.": ["desktop.panel_autohide_immediate"],
+    "Disable tiling; maximize a window. \"Automatically hide panel\" takes effect immediately.": ["desktop.panel_autohide_immediate"],
+}
+
+CHECKLIST_OBSERVED = {}
+
 pytestmark = pytest.mark.cosmic_settings
 
 ITEM = "desktop.panel_autohide_immediate"

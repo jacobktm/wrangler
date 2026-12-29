@@ -45,6 +45,45 @@ LIVE_JOB_STATES = ("queued", "running", "recovering", "deploying")
 #: that silently left it out would make "N items are not a pass" a smaller claim than it looks.
 NOT_A_PASS = ("failed", "unknown", "error", "skipped")
 
+#: The hub's ladder, in one place, because "organize this hierarchically" needs a stated ladder rather than nine
+#: pages that each feel like the front door.  Every page's breadcrumbs are built from these levels, and the
+#: dashboard prints this sentence so the shape is written down somewhere a person can read it.
+#:
+#: One rule per level, and one kind of thing per page: a page is a list of runs, or a list of checkboxes, or a
+#: list of files - never two of those at once.  That is the fix for "no one wants to dig through so much
+#: information to figure out what they're looking for": each click answers one question and shows one row type.
+LADDER = (
+    ("/", "the lab's state at a glance - counts per checklist, one row per run"),
+    ("/checklist", "the checklists this hub measures against - one row per checklist"),
+    ("/checklist/<suite>", "one checklist's checkboxes - one row per checkbox, in plain words"),
+    ("/checklist/<suite>/<n>", "one checkbox - what it asks, what covers it, every verdict recorded for it"),
+    ("/history", "the runs - one row per run, with its counts"),
+    ("/run/<box>/<id>", "one run - what it settled, checkbox by checkbox"),
+    ("/run/<box>/<id>/tests", "one run's test results - one row per test, the harness's own vocabulary"),
+    ("/bundle/<box>/<id>/", "the files that are the proof, folder by folder"),
+)
+
+
+def _ladder_html() -> str:
+    """The ladder, written out, so a reader learns the shape once and can then navigate by expectation."""
+    steps = " › ".join(f'<a href="{esc(href)}"><b>{esc(href)}</b></a> {esc(clause)}' for href, clause in LADDER)
+    return (f'<p class="note ladder">How this hub is arranged, top to bottom: {steps}.  Each page lists one kind '
+            'of thing; the search box in the header reaches any level from anywhere.</p>')
+
+
+def _crumbs(*entries: tuple[str | None, str]) -> tuple[tuple[str | None, str], ...]:
+    """Breadcrumbs for a page.  `None` as the href means "this is where you are" and renders as plain text."""
+    return tuple(entries)
+
+
+def _run_crumbs(host: str, run_id: str, *tail: str) -> tuple[tuple[str | None, str], ...]:
+    """Dashboard › Runs › box › run › whatever page of the run you are on."""
+    entries: list[tuple[str | None, str]] = [("/", "Dashboard"), ("/history", "Runs"),
+                                             (f"/box/{esc(host)}", host), (f"/run/{esc(host)}/{esc(run_id)}", run_id)]
+    if tail:
+        entries.append((None, " › ".join(tail)))
+    return tuple(entries)
+
 
 def _when(value: Any) -> str:
     """A timestamp for a table cell.  Unparseable stamps are shown as they are rather than dropped: a bundle
@@ -463,14 +502,14 @@ def checklist_page(store: Store, *, checklists: Path | None = None, suite: str =
                     'verdict is not a failed checkbox</b>, and the last two columns count two different kinds of '
                     'absence - nothing recorded yet, and a person\'s judgement by decision.  What each item is '
                     'covered by, on which side of the A/B pair, is on <a href=/coverage>Coverage</a>.</p>')
-        broken = [name for name, manifest, _ in rows_by_suite if manifest.get("join_gaps")]
+        broken = [(name, checklist.join_faults(manifest)) for name, manifest, _ in rows_by_suite]
+        broken = [(name, faults) for name, faults in broken if faults]
         if broken:
-            body.append(banner("These checklists have a broken coverage join",
-                               "The checkbox-to-item-id table in " + ", ".join(esc(name) for name in broken)
-                               + " contradicts the test tree, so the verdict counts on its row may be missing "
-                                 "verdicts that exist.  Regenerate with <code>python3 scripts/checklist_map.py"
-                                 "</code>, which refuses to write a manifest whose coverage claims it cannot "
-                                 "verify."))
+            body.append(banner("These checklists have a coverage join nobody can vouch for",
+                               "In " + ", ".join(esc(name) for name, _ in broken) + ": "
+                               + "<br>".join(esc(fault) for _name, faults in broken for fault in faults)
+                               + ".  Regenerate with <code>python3 scripts/checklist_join.py</code>, which refuses "
+                                 "to write a manifest whose coverage it cannot account for."))
         return page("Checklists", "\n".join(body), current="/checklist",
                     subtitle="One row per checklist in this hub's tree; the lines are a click away.")
 
@@ -495,11 +534,12 @@ def checklist_page(store: Store, *, checklists: Path | None = None, suite: str =
         body.append(_metric(not_pass, "of those, not a pass"))
         body.append(_metric(tally["not-automated"], "no test covers them yet"))
         body.append('</div>')
-        if manifest.get("join_gaps"):
-            body.append(banner("This suite's coverage join is broken",
-                               "The checkbox-to-item-id table contradicts the test tree, so the verdict column "
-                               "below may be missing verdicts that exist: "
-                               + "<br>".join(esc(str(gap)) for gap in manifest["join_gaps"])))
+        faults = checklist.join_faults(manifest)
+        if faults:
+            body.append(banner("This suite's coverage join is not accountable",
+                               "The manifest has gaps nobody can vouch for, so the verdict column below may be "
+                               "missing verdicts that exist: "
+                               + "<br>".join(esc(fault) for fault in faults)))
         missing_friendly = [row.get("n") for row in rows if not row.get("friendly")]
         if missing_friendly:
             body.append('<p class=note>Item(s) ' + ", ".join(str(n) for n in missing_friendly)
@@ -516,6 +556,163 @@ def checklist_page(store: Store, *, checklists: Path | None = None, suite: str =
     return page("Checklist", "\n".join(body), current="/checklist",
                 subtitle="The upstream checklists, in the project's own words, with what this store can say about "
                          "each line.")
+
+
+def _resource_base(store: Store) -> str:
+    """The absolute base URL the hub's links should use, or "" for hub-relative.
+
+    A QA export gets pasted into a pull request, where a relative link resolves against the wrong host.  The
+    Settings page already stores the address boxes are told to use for resources (`resources.base_url`), and that is
+    the same public address of this hub, so the export reuses it rather than inventing a second setting.  When it is
+    not set, links stay relative and the export says so on its first lines - an export that quietly produced
+    host-less links would look like it was written for a hub nobody can reach.
+    """
+    from hub import config as hubconfig
+
+    return str(hubconfig.dig(store.load_config(), "resources.base_url") or "")
+
+
+def export_page(store: Store, suite: str, *, checklists: Path | None = None) -> str:
+    """The QA export, on screen: the upstream checklist with its marks, every line linked to its evidence.
+
+    This is the page a person opens when the question is "can this build go out?" - not a table of runs, not a
+    dashboard, but the contract itself, marked.  The order, headings and wording are upstream's, so a reviewer
+    recognises the checklist; what the hub adds is the box, the reason beside an empty one, and a link to the
+    evidence behind each line.
+
+    The two builds are named above the list as **versions with commit tails**, because a branch name is a label that
+    moves while a version names one set of bytes.  Nothing here is a verdict the store did not record: an empty box
+    always carries its reason, and the reasons keep apart "no test covers this", "no verdict recorded", "only one
+    build measured", "not comparable", and "this is a regression".
+    """
+    from hub import builds, checklist, qareport
+
+    directory = checklist_dir(store, checklists)
+    manifest = checklist.load_manifest(directory, suite)
+    if manifest.get("_unreadable"):
+        return page("QA export", banner("This suite's manifest could not be read", str(manifest["_unreadable"])),
+                    current="/export")
+    report = qareport.summary(store, suite, manifest)
+    body = [f'<p class=lede>{report["proven"]} of {report["total"]} checkboxes are proven on this pair. '
+            'An empty box always says why.</p>']
+    body.append('<dl class=facts>'
+                + "".join(f'<dt>{esc(builds.SIDE_LABEL[side])}</dt><dd>{esc(qareport.side_label(report["sides"][side], suite))}</dd>'
+                          for side in builds.SIDES)
+                + f'<dt>checklist document</dt><dd><code>{esc(report["document_sha256"])}</code> — '
+                  f'<a href="{esc(report["blob"])}">{esc(report["blob"])}</a></dd></dl>')
+    if report["regressions"]:
+        body.append(banner(f"{len(report['regressions'])} regression(s) on this pair",
+                           "Passed on the baseline, failed on the candidate: "
+                           + ", ".join(f'line {esc(str(row["n"]))} ({esc(row["checkbox"])})'
+                                       for row in report["regressions"])))
+    body.append(f'<p class=note>Plain text for a pull request: <a href="/export/{esc(suite)}.md">'
+                f'{esc(suite)}-checklist.md</a> — the same marks, reasons and links in markdown.</p>')
+    body.append(_export_list(suite, report, root=directory.parent, base=""))
+    body.append('<p class=note>Every mark comes from a recorded verdict joined to a build the box itself confirmed. '
+                'A line whose only evidence is a person&#39;s manual verdict is linked and left unchecked, because a '
+                'manual entry here carries no build attribution. A parent line is marked from its sub-items, and the '
+                'line says so.</p>')
+    body.append('<p class=note>The links above are relative, because you are already on this hub. The markdown file '
+                'uses absolute links, because a pull request is not.</p>')
+    return page(f"QA export · {suite}", "\n".join(body), current="/export",
+                crumbs=_crumbs(("/", "Dashboard"), ("/export", "QA exports"), (None, suite)),
+                subtitle="The upstream checklist, marked from this store's evidence, with a link behind each line.")
+
+
+def _export_list(suite: str, report: dict[str, Any], *, root: Path, base: str = "") -> str:
+    """The marked checklist itself, as an outline that keeps upstream's own nesting."""
+    from hub import checklist_doc, qareport
+
+    _document, lines = checklist_doc.load(suite, root)
+    by_n = {int(row["n"]): row for row in report["rows"]}
+    states_map = report["states"]
+    out: list[str] = ['<ul class="qa-list">']
+    heading_shown = ""
+    for line in lines:
+        heading = f"{line.section} › {line.subsection}" if line.subsection else line.section
+        if line.depth == 0 and heading != heading_shown:
+            heading_shown = heading
+            out.append(f'<li class=qasub>{esc(heading)}</li>')
+        mark, note, rule = states_map.get(line.n, (" ", "", ""))
+        row = by_n.get(line.n)
+        links = qareport.evidence_links(row, suite, base=base) if row else []
+        parts = [f'<li class="qa{" qachecked" if mark == "x" else ""}" style="margin-left:{line.depth * 22}px">',
+                 f'<span class=qamark>{"☑" if mark == "x" else "☐"}</span> {esc(line.text)}']
+        if note:
+            parts.append(f' <span class=note>{esc(note)}</span>')
+        if rule not in ("pair rule", "no coverage"):
+            parts.append(f' <span class=note>· {esc(rule)}</span>')
+        if links:
+            parts.append(" " + " · ".join(_as_anchor(link) for link in links))
+        parts.append("</li>")
+        out.append("".join(parts))
+    out.append("</ul>")
+    return "".join(out)
+
+
+def _as_anchor(link: str) -> str:
+    """One markdown link from the export, as a real anchor: the export and the page state the same facts."""
+    match = re.match(r"\[(.*)\]\((.*)\)", link)
+    if not match:
+        return f"<code>{esc(link)}</code>"
+    label, href = match.group(1), match.group(2)
+    return f'<a href="{esc(href)}">{esc(label.replace("`", ""))}</a>'
+
+
+def export_index(store: Store, *, checklists: Path | None = None) -> str:
+    """Every QA export this hub can produce, with what each one settles.
+
+    One row per suite, because a release decision is made per package.  The two build columns say whether the pair
+    behind a row has actually been measured: "not measured" means the hub declared that side and never ran a verified
+    run on it, which is not a bad result - it is the absence of one, and it is printed that way.
+    """
+    from hub import checklist, qareport
+
+    directory = checklist_dir(store, checklists)
+    rows = []
+    for suite in checklist_suites(directory):
+        manifest = checklist.load_manifest(directory, suite)
+        if manifest.get("_unreadable"):
+            rows.append([f"<code>{esc(suite)}</code>", "—", "—", manifest["_unreadable"], "—", "—"])
+            continue
+        report = qareport.summary(store, suite, manifest)
+        rows.append([f'<a href="/export/{esc(suite)}"><b>{esc(suite)}</b></a>',
+                     f'{report["proven"]} of {report["total"]}',
+                     f'<b class="{"bad" if report["regressions"] else "note"}">{len(report["regressions"])}</b>',
+                     esc(qareport.side_label(report["sides"]["baseline"], suite)),
+                     esc(qareport.side_label(report["sides"]["candidate"], suite)),
+                     f'<a href="/export/{esc(suite)}.md">markdown</a>'])
+    if not rows:
+        return page("QA exports", banner(
+            "No checklist manifests in this hub's tree",
+            "The hub reads <code>checklists/&lt;suite&gt;.json</code> from its own checkout, and an export is that "
+            "checklist marked with this store's verdicts. With no manifest there is nothing to mark - which is a "
+            "statement about the hub's files, not about whether the project has a checklist."), current="/export")
+    body = [table(["suite", "proven", "regressions", "baseline (A) build", "candidate (B) build", ""], rows,
+                  compact=True),
+            '<p class=note>Both build columns name the <b>version the box reported</b> and its commit tail, because a '
+            'branch name is a label that moves while a version names one set of bytes.  "proven" counts checkboxes '
+            'the pair rule settled - it is not a percentage of success, and an unchecked box is not necessarily a '
+            'failure.</p>']
+    return page("QA exports", "\n".join(body), current="/export",
+                crumbs=_crumbs(("/", "Dashboard"), (None, "QA exports")),
+                subtitle="One export per suite: the upstream checklist, marked from the hub's evidence.")
+
+
+def report_markdown(store: Store, suite: str, *, checklists: Path | None = None) -> str | None:
+    """The export as plain markdown: what gets pasted into a pull request description.
+
+    The same call that draws the page, so the file and the page cannot disagree about a mark or a link.  Returns
+    `None` when the suite has no readable manifest, and the route turns that into an on-screen reason rather than a
+    bare 404: "which file is missing, in which directory" is the useful thing to say.
+    """
+    from hub import checklist, qareport
+
+    directory = checklist_dir(store, checklists)
+    manifest = checklist.load_manifest(directory, suite)
+    if manifest.get("_unreadable"):
+        return None
+    return qareport.export(store, suite, manifest, base=_resource_base(store), root=directory.parent)
 
 
 def checklist_item(store: Store, suite: str, number: str, *, checklists: Path | None = None) -> str:
@@ -629,19 +826,24 @@ def coverage(store: Store, *, checklists: Path | None = None) -> str:
         if manifest.get("_unreadable"):
             body.append(banner("This suite's manifest could not be read", str(manifest["_unreadable"])))
             continue
-        # Which checkbox is covered by which item id is a hand-kept join (`scripts/checklist_map.py`), and a join
-        # that has drifted makes the tallies below wrong in a direction the page cannot see: a wired checkbox
-        # counted as uncovered, or an id that no test file contains counted as covered.  The generator refuses to
-        # write such a manifest when the gate runs, so anything reaching this page is a manifest written by hand
-        # or by an older checkout - and the page says so rather than printing the number.
-        join_gaps = manifest.get("join_gaps") or []
-        if join_gaps:
-            body.append(banner("This suite's coverage join is broken",
-                               "The checkbox-to-item-id table in this manifest contradicts the test tree, so the "
-                               "counts on this page are not trustworthy: "
-                               + "<br>".join(esc(str(gap)) for gap in join_gaps)
-                               + ".  Regenerate with <code>python3 scripts/checklist_map.py</code> - it fails "
-                                 "rather than writing a manifest whose coverage claims it cannot verify."))
+        # Which checkbox is settled by which item id is declared by the test that covers it (`CHECKLIST` in the
+        # module, joined by `scripts/checklist_join.py`), and a join that has drifted makes the tallies below wrong
+        # in a direction the page cannot see: a wired checkbox counted as uncovered, or an id no test file contains
+        # counted as covered.  The generator refuses to write such a manifest, so anything reaching this page came
+        # from a hand edit or an older checkout - and the page says so rather than printing the number.
+        join_faults = checklist.join_faults(manifest)
+        if join_faults:
+            body.append(banner("This suite's coverage join is not accountable",
+                               "This manifest has gaps nobody can vouch for, so the counts on this page are not "
+                               "trustworthy: " + "<br>".join(esc(fault) for fault in join_faults)
+                               + ".  Regenerate with <code>python3 scripts/checklist_join.py</code> - it fails "
+                                 "rather than writing a manifest whose coverage it cannot account for."))
+        plans = (manifest.get("join_gaps") or {}).get("lines_without_coverage") or []
+        if plans:
+            body.append(banner("Not on the harness yet",
+                               f"{len(plans)} of this suite's checkboxes have no test that settles them. Each one "
+                               "says on its row why, and what would settle it; that is coverage to write, not a "
+                               "result about the software under test.", info=True))
         tally = checklist.counts(rows)
         body.append(strip({}, extra={
             "checklist items": tally["checklist items"],
@@ -1413,16 +1615,139 @@ the control appears on that box's page by itself - no code change, and no second
 
 
 # ---------------------------------------------------------------------------------
+# running now: the list of suites in flight, and what the watcher last said
+# ---------------------------------------------------------------------------------
+
+#: Job states that mean "a box is doing something right now, or the hub is trying to make one".
+IN_FLIGHT = ("queued", "deploying", "running", "recovering")
+
+
+def _elapsed_cell(job: dict[str, Any], *, now: float | None = None) -> str:
+    """How long this job has been going, measured from the stamp the store actually holds.
+
+    The store writes `claimed` when a worker takes a job and never writes `started`, so measuring from `started`
+    would silently mean "from when it was queued" for a job that waited behind another one.  A queued job is
+    measured from `created` and labelled as queued, because "waiting 9 minutes" and "running 9 minutes" are
+    different facts.
+    """
+    import time as _time
+
+    stamp, from_word = job.get("claimed"), "since a worker took it"
+    if not stamp:
+        stamp, from_word = job.get("created"), "since it was queued"
+    text = str(stamp or "")
+    if not text:
+        return '<span class=note>no timestamp, so no elapsed time</span>'
+    try:
+        from datetime import datetime
+
+        began = datetime.strptime(text, "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except ValueError:
+        return f'<span class=note>unreadable stamp: {esc(text)}</span>'
+    seconds = (_time.time() if now is None else now) - began
+    if seconds < 0:
+        return '<span class=note>the record\'s timestamp is in the future</span>'
+    minutes = seconds / 60
+    length = f'{minutes:.0f} min' if minutes >= 1 else f'{seconds:.0f} s'
+    return f'{esc(length)}<br><span class=note>{esc(from_word)}</span>'
+
+
+def running(store: Store) -> str:
+    """The suites running on machines right now, with the watcher's own lines beside each.
+
+    Asked on 2026-12-29 what a QA engineer actually wants: *"setting up a specific test on a specific machine and
+    easily being able to pick out the test they want from the list of running tests to monitor"*.  This is that
+    list.  The unit is a **suite on a machine** - not a verdict, not a checklist line - and the row answers the
+    two questions that matter while a run is going: is it still alive, and what is it doing.
+
+    What the page can honestly say comes from `scripts/watch_run.sh`, which polls the box about every 30 seconds
+    (a pytest process count, the resume unit's state, whether the run's pointer has moved, whether the report
+    exists).  Those lines are copied, not interpreted: a suite whose last line is old is a suite whose watcher has
+    not spoken recently, **not** a suite that failed, and the row says which of those it is.
+
+    The page refreshes itself only while something is in flight, and the note says so - a self-refreshing page
+    can otherwise make a stale snapshot look like a live feed, which is the one thing a page about liveness must
+    not do.
+    """
+    jobs = [job for job in store.jobs() if str(job.get("state") or "") in IN_FLIGHT]
+    busy = sorted({str(job.get("host") or "") for job in jobs if job.get("host")})
+    body: list[str] = [strip({}, extra={
+        "in flight": len(jobs),
+        "boxes busy": len(busy),
+        "suites finished in this store": len(store.runs()),
+    })]
+    if not jobs:
+        body.append(banner("Nothing is in flight",
+                           "No job here is queued, deploying, running or recovering. That is a fact about this "
+                           "hub's queue, not about the boxes: a suite someone started by hand on a box is "
+                           "invisible here until the hub is asked to watch it "
+                           "(<code>bash scripts/lab-run.sh &lt;box&gt; &lt;log-name&gt;</code> joins a run "
+                           "already running). Everything the hub has finished is on "
+                           "<a href=/history>Runs</a>, and what it was asked to do is on <a href=/jobs>Jobs</a>.",
+                           info=True))
+        return page("Running now", "\n".join(body), current="/running",
+                    crumbs=_crumbs(("/", "Dashboard"), (None, "Running now")),
+                    subtitle="Suites the hub has in flight on a box, and what its watcher last saw.")
+
+    rows = []
+    for job in jobs:
+        live = store.read_live(str(job.get("id") or ""), tail=1)
+        last = (live["lines"] or [""])[0]
+        rows.append([badge(job.get("state")),
+                     f'<code>{esc(job.get("host"))}</code>',
+                     f'<b>{esc(job.get("suite"))}</b><br><span class=note>selection '
+                     f'<code>{esc(job.get("tests") or "(whole suite)")}</code></span>',
+                     _job_build_cell(job),
+                     _when(job.get("claimed") or job.get("created")),
+                     _elapsed_cell(job),
+                     (f'<span class=note>last watcher line {esc(live["updated"])}</span>'
+                      if live["updated"] else f'<span class=note>{esc(live["note"])}</span>'),
+                     f'<span class=note>{esc(last[:160]) or "no watcher line yet"}</span>',
+                     f'<a href="#{esc(str(job.get("id")))}">watcher output</a>'])
+    body.append("<h2>In flight</h2>")
+    body.append(table(["state", "box", "suite and what it was asked to run", "which build", "claimed",
+                       "in flight for", "watcher last spoke", "its last line", ""], rows, compact=True))
+
+    for job in jobs:
+        job_id = str(job.get("id") or "")
+        live = store.read_live(job_id)
+        parts = [f'<details id="{esc(job_id)}" open><summary>watcher output · {esc(job.get("host") or "?")} · '
+                 f'{esc(job.get("suite") or "?")} · {live["count"]} line(s)</summary>']
+        if live["note"]:
+            parts.append(f'<p class=note>{esc(live["note"])} The hub had already deployed to this box and was '
+                         'pushing its settings when this page was built; the watcher starts when the suite is '
+                         'launched, so a job early in its life legitimately has no lines yet.</p>')
+        else:
+            parts.append(f'<p class=note>Latest line read from the box at <b>{esc(live["updated"])}</b>. These '
+                         'are <code>watch_run.sh</code>&#39;s own words, copied: the hub adds no interpretation '
+                         'to them and never turns one into a verdict. A gap in this output means the watcher was '
+                         'between polls or lost the box, which is not a result about the software under test.</p>')
+        parts.append(f'<pre>{esc(chr(10).join(live["lines"]))}</pre></details>')
+        body.append("".join(parts))
+
+    body.append('<p class=note>This page refreshes every 30 seconds while something is in flight, because that is '
+                'what a reader is here for. It is still a snapshot: the newest line was read from the box at the '
+                'time stated above, not at the moment you read this. Nothing on this page talks to a box - the '
+                'hub&#39;s worker does, and this page only reads what it wrote.</p>')
+    return page("Running now", "\n".join(body), current="/running", refresh=30,
+                crumbs=_crumbs(("/", "Dashboard"), (None, "Running now")),
+                subtitle="Suites the hub has in flight on a box, and what its watcher last saw.")
+
+
+# ---------------------------------------------------------------------------------
 # history: every run, filterable
 # ---------------------------------------------------------------------------------
 
 def history(store: Store, *, query: str = "", host: str = "", verdict: str = "") -> str:
-    """The whole history in one place, with the filters kept in the URL.
+    """The runs, one row each, with the filters kept in the URL.
 
-    A data store's history has to be reachable in one click and shareable as a link, which is why filtering here
-    is both: the text box narrows this table immediately, and the host/verdict links are real URLs a person can
-    paste into a bug report.  Pagination is deliberately absent: the store is runs on disk, and a page that hides
-    the older half of a lab's results is worse than a long table.
+    Asked on 2026-12-29 to make this page mean its name: it used to carry the run table **and** an items block
+    **and** the whole jobs table, which is three kinds of row on a page whose one job is "what ran".  Items have
+    `/items`, jobs have `/jobs`; here there is one table and a link to each of those.
+
+    Filtering is both a form and a URL, because a data store's history has to be shareable: the host and status
+    links are real addresses a person can paste into a bug report.  Pagination is deliberately absent: the store
+    is runs on disk, and a page that hides the older half of a lab's results is worse than a long table.
     """
     runs = store.runs()
     needle = (query or "").strip().lower()
@@ -1443,7 +1768,7 @@ def history(store: Store, *, query: str = "", host: str = "", verdict: str = "")
         "runs ended passed": counts["passed"],
         "runs ended failed": counts["failed"],
         "runs never finalised": counts["unknown"],
-        "runs in the store": len(store.runs()),
+        "runs in the store": len(every),
     })]
     body.append(f"""<form class=inline method=get action=/history>
 <div><label for=q>search</label><input id=q type=search name=query value="{esc(query)}"
@@ -1457,22 +1782,18 @@ def history(store: Store, *, query: str = "", host: str = "", verdict: str = "")
     body.append("<h2>Runs</h2>")
     body.append(search_box(placeholder="narrow these rows as you type"))
     body.append(_run_rows(shown))
-    body.append(f'<p class=note>{len(shown)} of {len(store.runs())} runs shown. "verdicts counted by the harness" '
+    body.append(f'<p class=note>{len(shown)} of {len(every)} runs shown. "verdicts counted by the harness" '
                 'is that run\'s own manifest summary: items it passed and failed, and separately what its selection '
                 'left out of the run. A run with no bundle shows no counts because the hub has no manifest to '
-                'read, and that is written on the row rather than left blank.</p>')
-
-    body.append("<h2>Items</h2>")
-    body.append(f'<p class=note>The store holds verdicts for {store.item_totals()["items"]} items. '
-                f'<a href=/items>Browse them by name</a>, or search an item below.</p>')
-    body.append(f"""<form class=inline method=get action=/items>
-<div><label for=item>item contains</label><input id=item name=q value="{esc(query)}" size=32></div>
-<input type=submit value="Search items"></form>""")
-
-    body.append("<h2>Jobs the hub was asked to run</h2>")
-    body.append(_job_rows(store.jobs()[:40]))
-    return page("History", "\n".join(body), current="/history",
-                subtitle="Everything the hub has collected, and everything it was asked to collect.")
+                'read, and that is written on the row rather than left blank.  A row is a run: click it for the '
+                'checkboxes it settled, and click again for the individual test results.</p>')
+    body.append('<p class=note>Other questions have their own page, rather than more tables here: '
+                '<a href=/items>items the store holds verdicts for</a> · '
+                f'<a href=/jobs>the {len(store.jobs())} jobs the hub was asked to run</a> · '
+                '<a href=/boxes>boxes</a>.</p>')
+    return page("Runs", "\n".join(body), current="/history",
+                crumbs=_crumbs(("/", "Dashboard"), ("/history", "Runs")),
+                subtitle="One row per collected run. Filters are in the URL, so a filtered view is shareable.")
 
 
 # ---------------------------------------------------------------------------------

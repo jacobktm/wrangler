@@ -94,7 +94,7 @@ def coverage_gaps(directory: pathlib.Path, claimed: set[str], *, root: pathlib.P
         if name in claimed or name in declared:
             continue
         out.append(f"{name} is emitted by {', '.join(files[:2])} and claimed by no checklist item: join it to the "
-                   "checkbox it answers in `scripts/checklist_map.py`, or declare it in "
+                   "checkbox it answers by declaring it in that test module's `CHECKLIST`, or declare it in "
                    "`checklists/beyond-checklist.json` with what it measures")
     for name, why in sorted(declared.items()):
         if name in claimed:

@@ -173,14 +173,24 @@ def choose_link(document: dict[str, Any] | None, target: str) -> dict[str, Any]:
 
 
 def run_command(argv: list[str], *, env: dict[str, str] | None = None, timeout: int = 3600,
-                stdin: str | None = None) -> dict[str, Any]:
+                stdin: str | None = None, on_line: Any = None) -> dict[str, Any]:
     """Run a local command and keep its output as evidence.
 
     `stdin` exists for one thing: a sudo password going to the box's stdin, the way `scripts/lab-run.sh` does it.
     A password in the command line would sit in the box's process list for the whole install, and a password in an
     environment variable of an ssh command reaches nowhere at all unless the server accepts it.
+
+    `on_line` (a callable taking one line of text) switches the call to streaming, and it exists because of what
+    `lab-run.sh` becomes: it ends in `watch_run.sh`, which polls the box every ~30 s and prints what each poll
+    found.  With `capture_output=True` every one of those lines sat in a pipe until the suite finished, so while a
+    run was in flight the hub had nothing to show - a suite still working and a suite that had died an hour ago
+    looked the same.  Passing `on_line` costs no extra traffic to the box; the lines already existed, they were
+    just being withheld.  Note the one difference from the buffered path: stderr is merged into stdout, so the
+    lines arrive in the order the command wrote them, which is what "what is it doing right now" needs.
     """
     started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    if on_line is not None:
+        return _run_streaming(argv, env=env, timeout=timeout, stdin=stdin, on_line=on_line, started=started)
     try:
         done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env, input=stdin)
         output = (done.stdout or "") + (("\n" + done.stderr) if done.stderr else "")
@@ -189,6 +199,61 @@ def run_command(argv: list[str], *, env: dict[str, str] | None = None, timeout: 
     except subprocess.TimeoutExpired:
         return {"argv": argv, "rc": 124, "output": f"timed out after {timeout}s",
                 "started": started, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+
+
+def _run_streaming(argv: list[str], *, env: dict[str, str] | None, timeout: int, stdin: str | None,
+                   on_line: Any, started: str) -> dict[str, Any]:
+    """The streaming form of :func:`run_command`, returning the same dict shape.
+
+    The reading loop is the wait: this call blocks until the command closes its output, exactly as
+    `subprocess.run` did, so the worker's "one job at a time" rule is unchanged.  The timeout becomes a watchdog
+    thread, because `Popen.wait(timeout=)` cannot be used while a reader holds the pipe; if it fires, the rc is
+    124 like `subprocess.run`'s, so a caller cannot tell the two paths apart by exit code.
+    """
+    import threading
+
+    chunks: list[str] = []
+    expired = threading.Event()
+
+    def _kill() -> None:
+        expired.set()
+        try:
+            process.kill()
+        except OSError:
+            pass  # already gone: the watcher raced the watchdog, and the rc below says what happened
+
+    try:
+        process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                   bufsize=1, env=env,
+                                   stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL)
+    except OSError as error:
+        return {"argv": argv, "rc": 127, "output": f"could not start: {error}", "started": started,
+                "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    if stdin is not None and process.stdin:
+        try:
+            process.stdin.write(stdin)
+            process.stdin.close()
+        except OSError:
+            pass  # the command closed its stdin before taking the password; its own rc will say what happened
+    watchdog = threading.Timer(timeout, _kill)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        for line in process.stdout or []:
+            chunks.append(line)
+            try:
+                on_line(line.rstrip("\n"))
+            except Exception as error:  # a sink that cannot write must not lose the output or the run
+                chunks.append(f"[live sink failed: {type(error).__name__}: {error}]\n")
+        rc = process.wait()
+    finally:
+        watchdog.cancel()
+    output = "".join(chunks)
+    if expired.is_set():
+        rc = 124
+        output += f"\ntimed out after {timeout}s"
+    return {"argv": argv, "rc": rc, "output": output, "started": started,
+            "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
 
 
 def version_evidence(host: str, user: str, *, packages: tuple[str, ...] | None = None,
@@ -1184,7 +1249,11 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     meta["dut_config"] = push_dut_config(target, store.load_config(), host=host, env=env, options=options,
                                          link=link)
 
-    driver = run_command(["bash", "scripts/lab-run.sh", target, run_name, tests], env=env, timeout=7200)
+    # Streaming, deliberately: everything `lab-run.sh` prints after the launch is `watch_run.sh` polling the box
+    # and saying what it saw, and that is the only live view of a suite in flight.  Buffering it until the run
+    # finished is why the hub could not answer "what is running, and is it going anywhere".
+    driver = run_command(["bash", "scripts/lab-run.sh", target, run_name, tests], env=env, timeout=7200,
+                         on_line=lambda line: store.append_live(job["id"], line))
     meta["steps"].append({"step": "driver", "rc": driver["rc"], "tail": driver["output"][-1500:]})
     meta["driver_tail"] = driver["output"][-4000:]
     run_id = new_run_id(driver["output"], pointer_before)

@@ -4,6 +4,45 @@ from workflows.system76_power import System76PowerCLIWorkflow
 from workflows.system76_power.graphics_transitions import get_graphics_chain
 from workflows.system76_power.transitions import get_perf_profile_chain
 
+#: Which lines of upstream `TESTING.md` this file is evidence for, written as the upstream text verbatim.
+#:
+#: `scripts/checklist_join.py` joins coverage to a checkbox only through a declaration like this one, or a verbatim
+#: quote in the module docstring - never by row position.  A positional join is what once attached coverage to the
+#: wrong system76-power lines: the old parse dropped upstream's two `- [ ] Laptop with switchable graphics:` parent
+#: lines, so every line after them was off by one or more.
+#:
+#: `CHECKLIST` means the listed ids' verdicts settle the line.  `CHECKLIST_OBSERVED` means they looked at the area
+#: and settle nothing - querying `switchable` tells you the machine has switchable graphics, not that a transition
+#: worked - and only `CHECKLIST` entries can mark a checkbox proven in the QA export.
+#:
+#: Where the harness records one verdict for a whole walk (the twelve GUI graphics transitions share the id
+#: `gui.graphics_transitions`), that one id is declared against all twelve lines, because one result genuinely
+#: settles all twelve and pretending otherwise would invent twelve ids no bundle emits.
+CHECKLIST = {
+    "Power profiles can be queried and set": ["cli.power_profiles_can_be_queried_and_set"],
+    "Switchable graphics can be queried": ["cli.laptop_switchable_graphics_can_be_queried"],
+        ("CLI", "Switching from Integrated to NVIDIA"): ["cli.graphics_transition.integrated_to_nvidia"],
+        ("CLI", "Switching from Integrated to Hybrid"): ["cli.graphics_transition.integrated_to_hybrid"],
+        ("CLI", "Switching from Integrated to Compute"): ["cli.graphics_transition.integrated_to_compute"],
+        ("CLI", "Switching from NVIDIA to Integrated"): ["cli.graphics_transition.nvidia_to_integrated"],
+        ("CLI", "Switching from NVIDIA to Hybrid"): ["cli.graphics_transition.nvidia_to_hybrid"],
+        ("CLI", "Switching from NVIDIA to Compute"): ["cli.graphics_transition.nvidia_to_compute"],
+        ("CLI", "Switching from Hybrid to Integrated"): ["cli.graphics_transition.hybrid_to_integrated"],
+        ("CLI", "Switching from Hybrid to NVIDIA"): ["cli.graphics_transition.hybrid_to_nvidia"],
+        ("CLI", "Switching from Hybrid to Compute"): ["cli.graphics_transition.hybrid_to_compute"],
+        ("CLI", "Switching from Compute to Integrated"): ["cli.graphics_transition.compute_to_integrated"],
+        ("CLI", "Switching from Compute to NVIDIA"): ["cli.graphics_transition.compute_to_nvidia"],
+        ("CLI", "Switching from Compute to Hybrid"): ["cli.graphics_transition.compute_to_hybrid"],
+    "Discrete graphics power state can be queried and set": ["cli.graphics_power"],
+    "Test that any power profile change from the CLI is reflected in the extension": ["cli.profile_reflected"],
+    "Test that switchable graphics changes from the CLI are reflected in the extension": ["cli.graphics_transition"],
+}
+
+CHECKLIST_OBSERVED = {
+        ("CLI", "Laptop with switchable graphics:"): ["cli.laptop_switchable_graphics_can_be_queried"],
+        ("CLI", "Laptop with switchable graphics:"): ["cli.graphics_transition"],
+}
+
 
 def _detected_os_id() -> str:
     """Return the detected platform id; TEST_OS_ID overrides for simulation."""

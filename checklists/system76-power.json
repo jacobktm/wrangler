@@ -1,570 +1,1192 @@
 {
   "suite": "system76-power",
-  "source": "https://github.com/pop-os/system76-power/blob/master/TESTING.md",
-  "parsed_from": "docs/checklist-coverage.md (the item -> test -> id tables)",
-  "join_gaps": [],
+  "source": "https://raw.githubusercontent.com/pop-os/system76-power/master/TESTING.md",
+  "copy": "docs/upstream/system76-power-TESTING.md",
+  "document_sha256": "a112cf9b27801a0f",
+  "join_rule": "an id joins a line only when a test quotes that line verbatim or declares it in CHECKLIST",
   "items": [
     {
       "n": 1,
-      "section": "CLI checklist",
+      "slug": "power-profiles-can-be-queried-and-set",
       "checkbox": "Power profiles can be queried and set",
-      "friendly": "Reading and setting the power profile from the command line.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
         "cli.power_profiles_can_be_queried_and_set"
       ],
-      "test": "test_cli_full.py::test_power_profiles_can_be_queried_and_set",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.power_profiles_can_be_queried_and_set": [
+          "tests/system76-power/test_cli_full.py",
+          "tests/system76-power/test_perf_profile.py"
+        ]
+      },
+      "test": "",
+      "tests": [
+        "tests/system76-power/test_cli_full.py",
+        "tests/system76-power/test_perf_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Reading and setting the power profile from the command line.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 2,
-      "section": "CLI checklist",
-      "checkbox": "Switchable graphics can be queried (switchable / not switchable)",
-      "friendly": "Asking the command line whether this machine has switchable graphics.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "laptop-with-switchable-graphics",
+      "checkbox": "Laptop with switchable graphics:",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "cli.laptop_switchable_graphics_can_be_queried"
+        "cli.graphics_transition"
       ],
-      "test": "test_cli_full.py::test_laptop_switchable_graphics_can_be_queried",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_transition": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "The switchable-graphics checks, on a laptop that has switchable graphics.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 3,
-      "section": "CLI checklist",
-      "checkbox": "Discrete graphics power state can be queried and set",
-      "friendly": "Reading and setting whether the discrete graphics chip is powered.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switchable-graphics-can-be-queried",
+      "checkbox": "Switchable graphics can be queried",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
-        "cli.graphics_power"
+        "cli.laptop_switchable_graphics_can_be_queried"
       ],
-      "test": "test_cli_full.py::test_graphics_power_query_set",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.laptop_switchable_graphics_can_be_queried": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Asking the command line whether this machine has switchable graphics.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 4,
-      "section": "CLI checklist",
-      "checkbox": "Integrated \u2192 NVIDIA",
-      "friendly": "Pointing the machine at NVIDIA graphics from Integrated, from the command line, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-integrated-to-nvidia",
+      "checkbox": "Switching from Integrated to NVIDIA",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "cli.graphics_transition.integrated_to_nvidia"
       ],
-      "test": "test_graphics_transition[integrated_to_nvidia]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_transition.integrated_to_nvidia": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at NVIDIA graphics from Integrated, from the command line, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 5,
-      "section": "CLI checklist",
-      "checkbox": "Integrated \u2192 Hybrid",
-      "friendly": "Pointing the machine at Hybrid graphics from Integrated, from the command line, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-integrated-to-hybrid",
+      "checkbox": "Switching from Integrated to Hybrid",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "cli.graphics_transition.integrated_to_hybrid"
       ],
-      "test": "test_graphics_transition[integrated_to_hybrid]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_transition.integrated_to_hybrid": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Hybrid graphics from Integrated, from the command line, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 6,
-      "section": "CLI checklist",
-      "checkbox": "Integrated \u2192 Compute",
-      "friendly": "Pointing the machine at Compute graphics from Integrated, from the command line, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-integrated-to-compute",
+      "checkbox": "Switching from Integrated to Compute",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "cli.graphics_transition.integrated_to_compute"
       ],
-      "test": "test_graphics_transition[integrated_to_compute]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_transition.integrated_to_compute": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Compute graphics from Integrated, from the command line, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 7,
-      "section": "CLI checklist",
-      "checkbox": "NVIDIA \u2192 Integrated",
-      "friendly": "Pointing the machine at Integrated graphics from NVIDIA, from the command line, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-nvidia-to-integrated",
+      "checkbox": "Switching from NVIDIA to Integrated",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "cli.graphics_transition.nvidia_to_integrated"
       ],
-      "test": "test_graphics_transition[nvidia_to_integrated]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_transition.nvidia_to_integrated": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Integrated graphics from NVIDIA, from the command line, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 8,
-      "section": "CLI checklist",
-      "checkbox": "NVIDIA \u2192 Hybrid",
-      "friendly": "Pointing the machine at Hybrid graphics from NVIDIA, from the command line, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-nvidia-to-hybrid",
+      "checkbox": "Switching from NVIDIA to Hybrid",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "cli.graphics_transition.nvidia_to_hybrid"
       ],
-      "test": "test_graphics_transition[nvidia_to_hybrid]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_transition.nvidia_to_hybrid": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Hybrid graphics from NVIDIA, from the command line, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 9,
-      "section": "CLI checklist",
-      "checkbox": "NVIDIA \u2192 Compute",
-      "friendly": "Pointing the machine at Compute graphics from NVIDIA, from the command line, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-nvidia-to-compute",
+      "checkbox": "Switching from NVIDIA to Compute",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "cli.graphics_transition.nvidia_to_compute"
       ],
-      "test": "test_graphics_transition[nvidia_to_compute]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_transition.nvidia_to_compute": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Compute graphics from NVIDIA, from the command line, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 10,
-      "section": "CLI checklist",
-      "checkbox": "Hybrid \u2192 Integrated",
-      "friendly": "Pointing the machine at Integrated graphics from Hybrid, from the command line, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-hybrid-to-integrated",
+      "checkbox": "Switching from Hybrid to Integrated",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "cli.graphics_transition.hybrid_to_integrated"
       ],
-      "test": "test_graphics_transition[hybrid_to_integrated]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_transition.hybrid_to_integrated": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Integrated graphics from Hybrid, from the command line, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 11,
-      "section": "CLI checklist",
-      "checkbox": "Hybrid \u2192 NVIDIA",
-      "friendly": "Pointing the machine at NVIDIA graphics from Hybrid, from the command line, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-hybrid-to-nvidia",
+      "checkbox": "Switching from Hybrid to NVIDIA",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "cli.graphics_transition.hybrid_to_nvidia"
       ],
-      "test": "test_graphics_transition[hybrid_to_nvidia]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_transition.hybrid_to_nvidia": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at NVIDIA graphics from Hybrid, from the command line, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 12,
-      "section": "CLI checklist",
-      "checkbox": "Hybrid \u2192 Compute",
-      "friendly": "Pointing the machine at Compute graphics from Hybrid, from the command line, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-hybrid-to-compute",
+      "checkbox": "Switching from Hybrid to Compute",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "cli.graphics_transition.hybrid_to_compute"
       ],
-      "test": "test_graphics_transition[hybrid_to_compute]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_transition.hybrid_to_compute": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Compute graphics from Hybrid, from the command line, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 13,
-      "section": "CLI checklist",
-      "checkbox": "Compute \u2192 Integrated",
-      "friendly": "Pointing the machine at Integrated graphics from Compute, from the command line, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-compute-to-integrated",
+      "checkbox": "Switching from Compute to Integrated",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "cli.graphics_transition.compute_to_integrated"
       ],
-      "test": "test_graphics_transition[compute_to_integrated]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_transition.compute_to_integrated": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Integrated graphics from Compute, from the command line, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 14,
-      "section": "CLI checklist",
-      "checkbox": "Compute \u2192 NVIDIA",
-      "friendly": "Pointing the machine at NVIDIA graphics from Compute, from the command line, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-compute-to-nvidia",
+      "checkbox": "Switching from Compute to NVIDIA",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "cli.graphics_transition.compute_to_nvidia"
       ],
-      "test": "test_graphics_transition[compute_to_nvidia]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_transition.compute_to_nvidia": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at NVIDIA graphics from Compute, from the command line, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 15,
-      "section": "CLI checklist",
-      "checkbox": "Compute \u2192 Hybrid",
-      "friendly": "Pointing the machine at Hybrid graphics from Compute, from the command line, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-compute-to-hybrid",
+      "checkbox": "Switching from Compute to Hybrid",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "cli.graphics_transition.compute_to_hybrid"
       ],
-      "test": "test_graphics_transition[compute_to_hybrid]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_transition.compute_to_hybrid": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Hybrid graphics from Compute, from the command line, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 16,
-      "section": "GNOME Shell checklist",
-      "checkbox": "Power profile can be switched, and the dots are correct",
-      "friendly": "Switching a power profile in the desktop shell and seeing the right dots lit.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "discrete-graphics-power-state-can-be-queried-and-set",
+      "checkbox": "Discrete graphics power state can be queried and set",
+      "section": "CLI",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
-        "gui.power_profile_detect"
+        "cli.graphics_power"
       ],
-      "test": "test_gui_perf_profile_transition[\u2026]` \u00d7 6 (every ordered pair of the three profiles, `PERF_PROFILE_CIRCUIT`) + `test_detect_power_profile`, `test_open_power_settings",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_power": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Reading and setting whether the discrete graphics chip is powered.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 17,
-      "section": "GNOME Shell checklist",
-      "checkbox": "A power profile change from the CLI is reflected in the extension",
-      "friendly": "A profile change made on the command line showing up in the shell's applet.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "test-that-the-power-profile-can-be-switched-and-that-the-dots-are-correct-7a236412",
+      "checkbox": "Test that the power profile can be switched, and that the dots are correct",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "cli.profile_reflected"
+        "gui.power_profile_transition.balanced_to_battery",
+        "gui.power_profile_transition.balanced_to_performance",
+        "gui.power_profile_transition.battery_to_balanced",
+        "gui.power_profile_transition.battery_to_performance",
+        "gui.power_profile_transition.performance_to_balanced",
+        "gui.power_profile_transition.performance_to_battery"
       ],
-      "test": "test_cli_profile_reflected[\u2026]` \u00d7 6, aggregated by `test_cli_profile_reflected_in_extension` and `test_cli_profile_change_reflected_in_extension",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "gui.power_profile_transition.balanced_to_battery": [
+          "tests/system76-power/test_gui_profile.py"
+        ],
+        "gui.power_profile_transition.balanced_to_performance": [
+          "tests/system76-power/test_gui_profile.py"
+        ],
+        "gui.power_profile_transition.battery_to_balanced": [
+          "tests/system76-power/test_gui_profile.py"
+        ],
+        "gui.power_profile_transition.battery_to_performance": [
+          "tests/system76-power/test_gui_profile.py"
+        ],
+        "gui.power_profile_transition.performance_to_balanced": [
+          "tests/system76-power/test_gui_profile.py"
+        ],
+        "gui.power_profile_transition.performance_to_battery": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "tests/system76-power/test_gui_profile.py",
+      "tests": [
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Switching a power profile in the desktop shell and seeing the right dots lit.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 18,
-      "section": "GNOME Shell checklist",
-      "checkbox": "Switching to balanced with brightness maxed drops brightness to 50%",
-      "friendly": "Switching to balanced at full brightness, and brightness dropping to 50%.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "test-that-any-power-profile-change-from-the-cli-is-reflected-in-the-extension-a780ab98",
+      "checkbox": "Test that any power profile change from the CLI is reflected in the extension",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "brightness.balanced_max"
+        "cli.profile_reflected",
+        "gui.applet_reflect.cli_change"
       ],
-      "test": "test_brightness_balanced_max",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.profile_reflected": [
+          "tests/system76-power/test_cli_full.py"
+        ],
+        "gui.applet_reflect.cli_change": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "",
+      "tests": [
+        "tests/system76-power/test_cli_full.py",
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "A profile change made on the command line showing up in the shell's applet.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 19,
-      "section": "GNOME Shell checklist",
-      "checkbox": "Switching to battery with brightness maxed drops brightness to 10%",
-      "friendly": "Switching to battery saver at full brightness, and brightness dropping to 10%.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "when-switching-to-balanced-with-screen-brightness-maxed-screen-brightness-drops--9384ea53",
+      "checkbox": "When switching to balanced, with screen brightness maxed, screen brightness drops to 50%",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "brightness.battery_max"
+        "brightness.balanced_max"
       ],
-      "test": "test_brightness_battery_max",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "brightness.balanced_max": [
+          "tests/system76-power/test_brightness.py"
+        ]
+      },
+      "test": "tests/system76-power/test_brightness.py",
+      "tests": [
+        "tests/system76-power/test_brightness.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Switching to balanced at full brightness, and brightness dropping to 50%.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 20,
-      "section": "GNOME Shell checklist",
-      "checkbox": "Switching to balanced with brightness minimized leaves it alone",
-      "friendly": "Switching to balanced at minimum brightness, and brightness being left alone.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "when-switching-to-battery-with-screen-brightness-maxed-screen-brightness-drops-t-3daa9ce8",
+      "checkbox": "When switching to battery, with screen brightness maxed, screen brightness drops to 10%",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "brightness.balanced_min"
+        "brightness.battery_max"
       ],
-      "test": "test_brightness_balanced_min",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "brightness.battery_max": [
+          "tests/system76-power/test_brightness.py"
+        ]
+      },
+      "test": "tests/system76-power/test_brightness.py",
+      "tests": [
+        "tests/system76-power/test_brightness.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Switching to battery saver at full brightness, and brightness dropping to 10%.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 21,
-      "section": "GNOME Shell checklist",
-      "checkbox": "Restarting the daemon with a balanced default leaves brightness alone",
-      "friendly": "Restarting the daemon with a balanced default, and brightness being left alone.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "when-switching-to-balanced-with-screen-brightness-minimized-screen-brightness-do-2abab6ee",
+      "checkbox": "When switching to balanced, with screen brightness minimized, screen brightness does not change",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "brightness.daemon_restart"
+        "brightness.balanced_min"
       ],
-      "test": "test_brightness_daemon_restart",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "brightness.balanced_min": [
+          "tests/system76-power/test_brightness.py"
+        ]
+      },
+      "test": "tests/system76-power/test_brightness.py",
+      "tests": [
+        "tests/system76-power/test_brightness.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Switching to balanced at minimum brightness, and brightness being left alone.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 22,
-      "section": "GNOME Shell checklist",
-      "checkbox": "After a reboot, brightness is what it was",
-      "friendly": "Brightness being exactly what it was after a reboot.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "when-restarting-the-daemon-and-the-daemon-defaults-to-a-balanced-profile-the-bri-ccb90f5f",
+      "checkbox": "When restarting the daemon, and the daemon defaults to a balanced profile, the brightness should not change",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "cli.brightness_restart",
-        "kept"
+        "brightness.daemon_restart"
       ],
-      "test": "test_brightness_preserved_across_reboot",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "brightness.daemon_restart": [
+          "tests/system76-power/test_brightness.py"
+        ]
+      },
+      "test": "tests/system76-power/test_brightness.py",
+      "tests": [
+        "tests/system76-power/test_brightness.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Restarting the daemon with a balanced default, and brightness being left alone.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 23,
-      "section": "GNOME Shell checklist",
-      "checkbox": "Integrated \u2192 NVIDIA, GUI",
-      "friendly": "Pointing the machine at NVIDIA graphics from Integrated in the desktop app, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "when-restarting-the-system-screen-brightness-should-be-the-same-as-before",
+      "checkbox": "When restarting the system, screen brightness should be the same as before",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
-        "gui.graphics_transitions"
+        "cli.brightness_restart"
       ],
-      "test": "test_gui_graphics_transition[integrated_to_nvidia]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "cli.brightness_restart": [
+          "tests/system76-power/test_brightness.py"
+        ]
+      },
+      "test": "tests/system76-power/test_brightness.py",
+      "tests": [
+        "tests/system76-power/test_brightness.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Brightness being exactly what it was after a reboot.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 24,
-      "section": "GNOME Shell checklist",
-      "checkbox": "Integrated \u2192 Hybrid, GUI",
-      "friendly": "Pointing the machine at Hybrid graphics from Integrated in the desktop app, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "laptop-with-switchable-graphics",
+      "checkbox": "Laptop with switchable graphics:",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "",
+      "depth": 0,
       "items": [
         "gui.graphics_transitions"
       ],
-      "test": "test_gui_graphics_transition[integrated_to_hybrid]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "gui.graphics_transitions": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "tests/system76-power/test_gui_profile.py",
+      "tests": [
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "The switchable-graphics checks in the shell, on a laptop that has switchable graphics.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 25,
-      "section": "GNOME Shell checklist",
-      "checkbox": "Integrated \u2192 Compute, GUI",
-      "friendly": "Pointing the machine at Compute graphics from Integrated in the desktop app, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-integrated-to-nvidia",
+      "checkbox": "Switching from Integrated to NVIDIA",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "gui.graphics_transitions"
       ],
-      "test": "test_gui_graphics_transition[integrated_to_compute]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "gui.graphics_transitions": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "tests/system76-power/test_gui_profile.py",
+      "tests": [
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at NVIDIA graphics from Integrated in the desktop app, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 26,
-      "section": "GNOME Shell checklist",
-      "checkbox": "NVIDIA \u2192 Integrated, GUI",
-      "friendly": "Pointing the machine at Integrated graphics from NVIDIA in the desktop app, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-integrated-to-hybrid",
+      "checkbox": "Switching from Integrated to Hybrid",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "gui.graphics_transitions"
       ],
-      "test": "test_gui_graphics_transition[nvidia_to_integrated]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "gui.graphics_transitions": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "tests/system76-power/test_gui_profile.py",
+      "tests": [
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Hybrid graphics from Integrated in the desktop app, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 27,
-      "section": "GNOME Shell checklist",
-      "checkbox": "NVIDIA \u2192 Hybrid, GUI",
-      "friendly": "Pointing the machine at Hybrid graphics from NVIDIA in the desktop app, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-integrated-to-compute",
+      "checkbox": "Switching from Integrated to Compute",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "gui.graphics_transitions"
       ],
-      "test": "test_gui_graphics_transition[nvidia_to_hybrid]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "gui.graphics_transitions": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "tests/system76-power/test_gui_profile.py",
+      "tests": [
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Compute graphics from Integrated in the desktop app, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 28,
-      "section": "GNOME Shell checklist",
-      "checkbox": "NVIDIA \u2192 Compute, GUI",
-      "friendly": "Pointing the machine at Compute graphics from NVIDIA in the desktop app, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-nvidia-to-integrated",
+      "checkbox": "Switching from NVIDIA to Integrated",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "gui.graphics_transitions"
       ],
-      "test": "test_gui_graphics_transition[nvidia_to_compute]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "gui.graphics_transitions": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "tests/system76-power/test_gui_profile.py",
+      "tests": [
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Integrated graphics from NVIDIA in the desktop app, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 29,
-      "section": "GNOME Shell checklist",
-      "checkbox": "Hybrid \u2192 Integrated, GUI",
-      "friendly": "Pointing the machine at Integrated graphics from Hybrid in the desktop app, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-nvidia-to-hybrid",
+      "checkbox": "Switching from NVIDIA to Hybrid",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "gui.graphics_transitions"
       ],
-      "test": "test_gui_graphics_transition[hybrid_to_integrated]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "gui.graphics_transitions": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "tests/system76-power/test_gui_profile.py",
+      "tests": [
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Hybrid graphics from NVIDIA in the desktop app, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 30,
-      "section": "GNOME Shell checklist",
-      "checkbox": "Hybrid \u2192 NVIDIA, GUI",
-      "friendly": "Pointing the machine at NVIDIA graphics from Hybrid in the desktop app, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-nvidia-to-compute",
+      "checkbox": "Switching from NVIDIA to Compute",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "gui.graphics_transitions"
       ],
-      "test": "test_gui_graphics_transition[hybrid_to_nvidia]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "gui.graphics_transitions": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "tests/system76-power/test_gui_profile.py",
+      "tests": [
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Compute graphics from NVIDIA in the desktop app, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 31,
-      "section": "GNOME Shell checklist",
-      "checkbox": "Hybrid \u2192 Compute, GUI",
-      "friendly": "Pointing the machine at Compute graphics from Hybrid in the desktop app, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-hybrid-to-integrated",
+      "checkbox": "Switching from Hybrid to Integrated",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "gui.graphics_transitions"
       ],
-      "test": "test_gui_graphics_transition[hybrid_to_compute]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "gui.graphics_transitions": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "tests/system76-power/test_gui_profile.py",
+      "tests": [
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Integrated graphics from Hybrid in the desktop app, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 32,
-      "section": "GNOME Shell checklist",
-      "checkbox": "Compute \u2192 Integrated, GUI",
-      "friendly": "Pointing the machine at Integrated graphics from Compute in the desktop app, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-hybrid-to-nvidia",
+      "checkbox": "Switching from Hybrid to NVIDIA",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "gui.graphics_transitions"
       ],
-      "test": "test_gui_graphics_transition[compute_to_integrated]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "gui.graphics_transitions": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "tests/system76-power/test_gui_profile.py",
+      "tests": [
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at NVIDIA graphics from Hybrid in the desktop app, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 33,
-      "section": "GNOME Shell checklist",
-      "checkbox": "Compute \u2192 NVIDIA, GUI",
-      "friendly": "Pointing the machine at NVIDIA graphics from Compute in the desktop app, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-hybrid-to-compute",
+      "checkbox": "Switching from Hybrid to Compute",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "gui.graphics_transitions"
       ],
-      "test": "test_gui_graphics_transition[compute_to_nvidia]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "gui.graphics_transitions": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "tests/system76-power/test_gui_profile.py",
+      "tests": [
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Compute graphics from Hybrid in the desktop app, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 34,
-      "section": "GNOME Shell checklist",
-      "checkbox": "Compute \u2192 Hybrid, GUI",
-      "friendly": "Pointing the machine at Hybrid graphics from Compute in the desktop app, and it boots that way.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-compute-to-integrated",
+      "checkbox": "Switching from Compute to Integrated",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
         "gui.graphics_transitions"
       ],
-      "test": "test_gui_graphics_transition[compute_to_hybrid]",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "gui.graphics_transitions": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "tests/system76-power/test_gui_profile.py",
+      "tests": [
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at Integrated graphics from Compute in the desktop app, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
     },
     {
       "n": 35,
-      "section": "GNOME Shell checklist",
-      "checkbox": "A switchable-graphics change from the CLI is reflected in the extension",
-      "friendly": "A graphics change made on the command line showing up in the shell's applet.",
-      "coverage_friendly": "",
-      "mode": "automated",
+      "slug": "switching-from-compute-to-nvidia",
+      "checkbox": "Switching from Compute to NVIDIA",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
       "items": [
-        "cli.graphics_transition",
-        "gui.graphics_mode_detect"
+        "gui.graphics_transitions"
       ],
-      "test": "test_cli_graphics_reflected_in_extension` + `test_detect_graphics_mode",
-      "manual_ids": [],
+      "observed": [],
+      "join_by": {
+        "gui.graphics_transitions": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "tests/system76-power/test_gui_profile.py",
+      "tests": [
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
       "decision": "",
       "decided": "",
-      "needs": ""
+      "needs": "",
+      "friendly": "Pointing the machine at NVIDIA graphics from Compute in the desktop app, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
+    },
+    {
+      "n": 36,
+      "slug": "switching-from-compute-to-hybrid",
+      "checkbox": "Switching from Compute to Hybrid",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
+      "items": [
+        "gui.graphics_transitions"
+      ],
+      "observed": [],
+      "join_by": {
+        "gui.graphics_transitions": [
+          "tests/system76-power/test_gui_profile.py"
+        ]
+      },
+      "test": "tests/system76-power/test_gui_profile.py",
+      "tests": [
+        "tests/system76-power/test_gui_profile.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
+      "decision": "",
+      "decided": "",
+      "needs": "",
+      "friendly": "Pointing the machine at Hybrid graphics from Compute in the desktop app, and it boots that way.",
+      "coverage_friendly": "",
+      "manual_ids": []
+    },
+    {
+      "n": 37,
+      "slug": "test-that-switchable-graphics-changes-from-the-cli-are-reflected-in-the-extensio-a3018962",
+      "checkbox": "Test that switchable graphics changes from the CLI are reflected in the extension",
+      "section": "GNOME Shell",
+      "subsection": "",
+      "parent": "Laptop with switchable graphics:",
+      "depth": 1,
+      "items": [
+        "cli.graphics_transition"
+      ],
+      "observed": [],
+      "join_by": {
+        "cli.graphics_transition": [
+          "tests/system76-power/test_cli_full.py"
+        ]
+      },
+      "test": "tests/system76-power/test_cli_full.py",
+      "tests": [
+        "tests/system76-power/test_cli_full.py"
+      ],
+      "join_method": "declared",
+      "mode": "automated",
+      "mode_source": "derived from coverage",
+      "decision": "",
+      "decided": "",
+      "needs": "",
+      "friendly": "A graphics change made on the command line showing up in the shell's applet.",
+      "coverage_friendly": "",
+      "manual_ids": []
     }
-  ]
+  ],
+  "join_gaps": {
+    "lines_without_coverage": [],
+    "ids_not_attributed": [],
+    "ambiguous": [],
+    "lines_without_decision": [],
+    "unexplained": [],
+    "observed_only": [],
+    "tests_joining_nothing": []
+  }
 }

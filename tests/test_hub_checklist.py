@@ -23,17 +23,25 @@ MANIFESTS = REPO / "checklists"
 def test_the_manifests_still_match_the_documents_they_came_from():
     """The drift guard.
 
-    `checklists/*.json` is generated from the docs and then reviewed.  If somebody edits a checklist row in the
-    document and nobody regenerates the manifest - or edits the manifest by hand - the dashboard would report a
-    checklist that no longer exists.  This test compares the item texts, in order, so that drift fails a test
-    instead of becoming a wrong claim in front of a reviewer.
+    `checklists/*.json` is generated from `docs/upstream/<suite>-TESTING.md` and then reviewed.  If somebody edits
+    the vendored copy, or edits a manifest by hand, the dashboard and the QA export would report a checklist that
+    does not exist upstream - which is worse than reporting nothing, because the export is pasted into a review.
+    This compares the checkbox texts **verbatim and in order**, and the counts upstream is known to have.
+
+    Measured on 2026-12-29, before this guard existed: 3 of 36 COSMIC checkboxes and 2 of 35 system76-power ones
+    matched upstream's wording, invented headings like `Desktop - Panel (2) and Dock` had crept in, and upstream's
+    two `- [ ] Laptop with switchable graphics:` parent lines were missing altogether.
     """
-    manifest = checklist.load_manifest(MANIFESTS, "cosmic-settings")
-    assert not manifest.get("_unreadable"), manifest
-    documented = [item["checkbox"] for item in checklist.parse_item_map(REPO / "docs"
-                                                                       / "cosmic-settings-checklist.md")]
-    assert [item["checkbox"] for item in manifest["items"]] == documented
-    assert len(documented) == 36, "upstream cosmic-settings/TESTING.md is 36 checkboxes; the map must match"
+    from hub import checklist_doc
+
+    for suite, expected in (("cosmic-settings", 36), ("system76-power", 37)):
+        manifest = checklist.load_manifest(MANIFESTS, suite)
+        assert not manifest.get("_unreadable"), manifest
+        document, lines = checklist_doc.load(suite, REPO)
+        assert len(lines) == expected, f"{suite}: upstream has {len(lines)} checkbox lines, expected {expected}"
+        assert [item["checkbox"] for item in manifest["items"]] == [line.text for line in lines], suite
+        assert manifest["document_sha256"] == checklist_doc.digest(document), \
+            f"{suite}: the manifest was generated from a different revision of the document than the copy in the tree"
 
 
 def test_every_manifest_declares_a_mode_the_hub_knows():
@@ -107,23 +115,48 @@ def test_the_counts_add_up_and_name_what_they_counted():
     assert tally["failed"] == 1 and tally["with a verdict"] == 1
 
 
-def test_a_manifest_whose_join_has_drifted_says_so_on_the_coverage_page(tmp_path):
-    """The checkbox-to-item-id join is hand-kept, and the tallies are only as honest as it is.
+def test_a_manifest_whose_join_cannot_be_accounted_for_says_so_on_the_coverage_page(tmp_path):
+    """The join is only as honest as a check that reads both sides, and the page has to say when it cannot.
 
-    A join that has drifted is wrong in a direction the page cannot see by itself: a wired checkbox sitting in
-    the "no test covers this item" column, or an id that no test file contains being counted as coverage.  The
-    generator refuses to write such a manifest, so the page's job is to refuse to present the numbers as
-    settled when one arrives anyway - hand-written, or from an older checkout.
+    A join that has drifted is wrong in a direction the page cannot see by itself: a wired checkbox sitting in the
+    "no test covers this" column, or an id that no test file contains being counted as coverage.  The generator
+    refuses to write such a manifest, so the page's job is to refuse to present the numbers as settled when one
+    arrives anyway - hand-written, or from an older checkout.
     """
     (tmp_path / "suite.json").write_text(json.dumps({
-        "suite": "suite", "source": "example/TESTING.md", "parsed_from": "docs/test.md",
-        "join_gaps": ["suite #27: input.touchpad_click_settings_write is not a string in tests/t.py"],
+        "suite": "suite", "source": "https://github.com/pop-os/suite/blob/master/TESTING.md",
+        "join_gaps": {"unexplained": [{"n": 27, "checkbox": "all scrolling settings work as expected",
+                                        "mode": "not-automated"}],
+                      "ids_not_attributed": ["input.touchpad_click_settings_write"],
+                      "tests_joining_nothing": ["tests/cosmic-settings/test_touchpad_settings.py"],
+                      "lines_without_coverage": [], "observed_only": [], "lines_without_decision": []},
         "items": [{"n": 1, "checkbox": "a", "mode": "automated", "items": ["x.one"], "test": "tests/t.py"},
                   {"n": 2, "checkbox": "b", "mode": "manual", "items": ["x.two"], "test": "tests/t.py"}]}),
         encoding="utf-8")
     html = coverage(Store(tmp_path / "store"), checklists=tmp_path)
-    assert "coverage join is broken" in html, "the page has to name the broken join, not just print counts"
-    assert "input.touchpad_click_settings_write" in html, "and name the specific row, so it is fixable"
+    assert "coverage join is not accountable" in html, "the page has to name the join it cannot vouch for"
+    assert "input.touchpad_click_settings_write" in html, "and name the specific id, so it is fixable"
+    assert "test_touchpad_settings.py" in html, "and the test whose verdicts reach no checkbox"
+
+
+def test_an_honest_gap_is_work_to_do_rather_than_a_broken_join(tmp_path):
+    """A manifest where every uncovered line is explained must not be dressed up as a fault.
+
+    15 of cosmic-settings' 36 checkboxes have no test yet, each with a reason.  Crying "broken join" about those
+    would teach a reader to ignore the banner that matters - and hiding them would understate the work.
+    """
+    (tmp_path / "suite.json").write_text(json.dumps({
+        "suite": "suite", "source": "https://github.com/pop-os/suite/blob/master/TESTING.md",
+        "join_gaps": {"unexplained": [], "ids_not_attributed": [], "tests_joining_nothing": [],
+                      "observed_only": ["bluetooth.affordances"], "lines_without_decision": [],
+                      "lines_without_coverage": [{"n": 3, "checkbox": "paired device can be reconnected",
+                                                  "section": "Bluetooth", "observed": ["bluetooth.affordances"]}]},
+        "items": [{"n": 1, "checkbox": "a", "mode": "automated", "items": ["x.one"], "test": "tests/t.py"},
+                  {"n": 2, "checkbox": "b", "mode": "not-automated", "items": [], "test": "",
+                   "needs": "a second box to cut its own network from"}]}), encoding="utf-8")
+    html = coverage(Store(tmp_path / "store"), checklists=tmp_path)
+    assert "coverage join is not accountable" not in html, "nothing here is unaccounted for"
+    assert "Not on the harness yet" in html, "and the honest gap is still stated, as coverage to write"
 
 
 def test_an_unreadable_manifest_is_reported_rather_than_emptied(tmp_path):
@@ -137,16 +170,16 @@ def test_an_unreadable_manifest_is_reported_rather_than_emptied(tmp_path):
 
 
 def test_a_generated_manifest_is_up_to_date_with_its_documents():
-    """The generator, run in check mode: the committed manifests match the documents right now.
+    """The generator, run in check mode: the committed manifests match the upstream documents right now.
 
     Run as a subprocess rather than by importing the script, so this pins the same command a person would run -
-    `python3 scripts/checklist_map.py --check` - and a green test means that command would be green.
+    `python3 scripts/checklist_join.py --check` - and a green test means that command would be green.
     """
     import subprocess
     import sys
 
-    done = subprocess.run([sys.executable, str(REPO / "scripts" / "checklist_map.py"), "--check"],
-                          capture_output=True, text=True, timeout=120)
+    done = subprocess.run([sys.executable, str(REPO / "scripts" / "checklist_join.py"), "--check"],
+                          capture_output=True, text=True, timeout=180)
     assert done.returncode == 0, done.stdout + done.stderr
 
 

@@ -46,6 +46,7 @@ ROUTES: dict[str, str] = {
     "index": "/",
     "coverage": "/coverage",
     "history": "/history",
+    "running": "/running",
     "items": "/items",
     "jobs": "/jobs",
     "settings": "/settings",
@@ -55,6 +56,10 @@ ROUTES: dict[str, str] = {
     "item24": "/checklist/cosmic-settings/24",
     "item23": "/checklist/system76-power/23",
     "noitem": "/checklist/system76-power/999",
+    # The QA export: the release-call screen, and one suite's marked checklist.  Its copy is the part worth
+    # holding - the sentences that explain what an empty box means, and what the two build columns name.
+    "export": "/export",
+    "export-suite": "/export/cosmic-settings",
     "box": "/box/10.17.90.120",
 }
 
@@ -88,8 +93,19 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
     {"needle": "What our test does", "routes": ("item24",), "source": "hub/render.py"},
     {"needle": "Verdicts the harness recorded for it", "routes": ("item24",), "source": "hub/render.py"},
     {"needle": "No item 999", "routes": ("noitem",), "source": "hub/render.py", "stem": "No item "},
-    {"needle": "when, what, which build", "routes": ("jobs", "history"), "source": "hub/render.py"},
-    {"needle": "started (claimed)", "routes": ("jobs", "history"), "source": "hub/render.py"},
+    # The jobs table's own column headers.  They are claimed against `/jobs` only: `/history` used to carry a copy
+    # of the jobs table and no longer does, which is the change that made these two claims fail rather than a
+    # sentence being dropped - `/history` has its own headers, asserted below.
+    {"needle": "when, what, which build", "routes": ("jobs",), "source": "hub/render.py"},
+    {"needle": "started (claimed)", "routes": ("jobs",), "source": "hub/render.py"},
+    {"needle": "verdicts counted by the harness", "routes": ("history",), "source": "hub/render.py"},
+    {"needle": "A row is a run", "routes": ("history",), "source": "hub/render.py"},
+    {"needle": "Nothing is in flight", "routes": ("running",), "source": "hub/render.py"},
+    # The sentence is wrapped across two string literals in render.py, so the grounding probe is the first half and
+    # the page still gets the whole sentence checked.
+    {"needle": "a suite someone started by hand on a box is invisible here", "routes": ("running",),
+     "source": "hub/render.py", "stem": "a suite someone started by hand on a box is"},
+    {"needle": "Other questions have their own page", "routes": ("history",), "source": "hub/render.py"},
     {"needle": "does not name a build the Settings page never promised", "routes": ("jobs",),
      "source": "hub/render.py"},
     {"needle": "Builds under test (A/B)", "routes": ("settings",), "source": "hub/render.py"},
@@ -98,6 +114,20 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
     {"needle": "baseline cosmic-settings branch", "routes": ("settings", "boxsettings"),
      "source": "hub/config.py"},
     {"needle": "The builds this box is expected to run", "routes": ("boxsettings",), "source": "hub/render.py"},
+    # The QA export's own sentences: what the counts mean, what an empty box means, and what the build columns name.
+    # These are the sentences a release decision is made on, so they are the ones least allowed to go quiet.
+    {"needle": "checkboxes are proven on this pair", "routes": ("export-suite",), "source": "hub/render.py"},
+    {"needle": "An empty box always says why", "routes": ("export-suite",), "source": "hub/render.py"},
+    {"needle": "A parent line is marked from its sub-items, and the", "routes": ("export-suite",),
+     "source": "hub/render.py"},
+    {"needle": "carries no build attribution", "routes": ("export-suite",), "source": "hub/render.py"},
+    {"needle": "uses absolute links, because a pull request is not", "routes": ("export-suite",),
+     "source": "hub/render.py"},
+    {"needle": "version the box reported", "routes": ("export",), "source": "hub/render.py"},
+    # Wrapped across two string literals in render.py, so the probe is the first part and the page gets the whole
+    # sentence checked.
+    {"needle": "an unchecked box is not necessarily a failure", "routes": ("export",), "source": "hub/render.py",
+     "stem": "an unchecked box is not necessarily a"},
 ]
 
 #: Copy this project owns, but on a page whose content depends on what the store knows about a machine.  Checked
@@ -124,6 +154,11 @@ STATIC_ABSENT: list[dict[str, str]] = [
     {"needle": "how it checks it", "route": "checklist",
      "why": "/checklist is the list of checklists; the lines are one click away"},
     {"needle": "Start a run", "route": "history", "why": "/history is the record, not the switch"},
+    # The export cites the checklist at the page a person can read, not the endpoint a script fetched, and its
+    # index stays in the reader's vocabulary: suites and builds, not the harness's join keys.
+    {"needle": "raw.githubusercontent.com", "route": "export-suite",
+     "why": "the fetch URL; a reader gets the blob page with line numbers and history"},
+    {"needle": "bluetooth.pairing", "route": "export", "why": "an item id, which belongs on a line or an item page"},
 ]
 
 #: What the deployed store happens to make true today.  Checked live only, and never offline, because a pin that
@@ -227,17 +262,28 @@ def offline_pages() -> dict[str, str]:
                     "selection": '-k "power"', "started": "2026-12-29T15:06:57+0000", "run_status": "unknown"})
     checklists = ROOT / "checklists"
     document = store.load_config()
+    # A declared pair, because the export's build columns and its count claims only exist when the hub has been
+    # told what the two sides are; without this the page renders its "not declared" sentence and the claims below
+    # would be checked against an absence.
+    store.save_config({"defaults": {"targets": {
+        "cosmic-settings": {
+            "baseline": {"package": "cosmic-settings", "version": "1.12.0~1798041764~26.04~93fdf5e"},
+            "candidate": {"package": "cosmic-settings", "version": "1.12.0~1798469446~26.04~081599f",
+                          "branch": "testing-cosmic-settings-pr2378"}}}}})
     return {
         "index": render.index(store, checklists=checklists),
+        "running": render.running(store),
         "history": render.history(store),
         "jobs": render.jobs(store),
-        "settings": render.config_page(store, document),
-        "boxsettings": render.config_page(store, document, editing="10.17.90.120"),
+        "settings": render.config_page(store, store.load_config()),
+        "boxsettings": render.config_page(store, store.load_config(), editing="10.17.90.120"),
         "checklist": render.checklist_page(store, checklists=checklists),
         "checklist-suite": render.checklist_page(store, checklists=checklists, suite="cosmic-settings"),
         "item24": render.checklist_item(store, "cosmic-settings", "24", checklists=checklists),
         "item23": render.checklist_item(store, "system76-power", "23", checklists=checklists),
         "noitem": render.checklist_item(store, "system76-power", "999", checklists=checklists),
+        "export": render.export_index(store, checklists=checklists),
+        "export-suite": render.export_page(store, "cosmic-settings", checklists=checklists),
         "box": render.box(store, "10.17.90.120"),
     }
 

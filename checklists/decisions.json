@@ -1,13 +1,20 @@
 {
   "_comment": [
-    "Mode decisions a person made, with the reason and the date. Generated manifests inherit these; the parser",
-    "never infers a mode from prose. Wording in 'why' is quoted or condensed from docs/checklist-coverage.md so",
-    "the dashboard can show the reason next to the item rather than a bare category.",
-    "Keys: suite -> list of {n or checklist, mode, decided, why, needs}"
+    "Mode decisions and plain-language lines a person made, with the reason and the date.  The generated manifests",
+    "inherit them; the parser never infers a mode from prose.",
+    "",
+    "Key: `checkbox` is the upstream TESTING.md line **verbatim**, and `n` is that line's position in the faithful",
+    "parse of the same document.  Both, because a transition line appears twice upstream (once under `### CLI`,",
+    "once under `### GNOME Shell`) so `n` alone cannot say which one a decision is about, and because a decision",
+    "whose text lands on a different line than its `n` is a stale join - `scripts/checklist_join.py` refuses that",
+    "combination rather than picking one.  Wording in `why` is quoted or condensed from docs/checklist-coverage.md",
+    "so the dashboard can show the reason next to the item rather than a bare category."
   ],
   "cosmic-settings": [
     {
       "n": 1,
+      "section": "Network & Wireless",
+      "checkbox": "Able to disconnect from and connect to a network.",
       "mode": "not-automated",
       "decided": "2026-12-28",
       "why": "the Wi-Fi connect/disconnect item would take the hub's own network away mid-run: no runner that survives its own network being switched off.",
@@ -16,79 +23,125 @@
     },
     {
       "n": 2,
+      "section": "Network & Wireless",
+      "checkbox": "Bluetooth device connects.",
       "friendly": "Pairing and connecting a real Bluetooth device from the Bluetooth page."
     },
     {
       "n": 3,
+      "section": "Network & Wireless",
+      "checkbox": "Paired device can be disconnected & reconnected.",
       "friendly": "Disconnecting and reconnecting a Bluetooth device that is already paired."
     },
     {
       "n": 4,
+      "section": "Network & Wireless",
+      "checkbox": "Paired device can be forgotten & connecting again works.",
       "friendly": "Forgetting a paired Bluetooth device and pairing it again."
     },
     {
       "n": 5,
-      "friendly": "Picking a different wallpaper and seeing the desktop change straight away."
+      "section": "Desktop",
+      "checkbox": "Clicking a different wallpaper switches to it immediately",
+      "friendly": "Picking a different wallpaper and seeing the desktop change straight away.",
+      "needs": "no test yet. The map's plan: desktop page -> wallpaper picker -> a thumbnail, witnessed by `CosmicBackground*/v1/*`, the `wallpapers` state file and a full-desktop pixel diff."
     },
     {
       "n": 6,
-      "friendly": "The wallpaper staying put when you leave the Settings page and come back."
+      "section": "Desktop",
+      "checkbox": "Leaving the page and coming back does not change the wallpaper",
+      "friendly": "The wallpaper staying put when you leave the Settings page and come back.",
+      "needs": "no test yet. The map's plan: wallpaper -> another page -> back, with the same witnesses byte-identical before and after."
     },
     {
       "n": 7,
+      "section": "Desktop",
+      "checkbox": "Open a COSMIC app and a GNOME app. When switching between Dark and Light mode, the COSMIC app switches immediately, and the GNOME app switches after restarting.",
       "friendly": "Dark and light mode: COSMIC apps switch at once, other apps after they restart."
     },
     {
       "n": 8,
-      "friendly": "Choosing an accent colour and seeing it applied across the theme."
+      "section": "Desktop",
+      "checkbox": "Changing the accent color works.",
+      "friendly": "Choosing an accent colour and seeing it applied across the theme.",
+      "needs": "no test yet. The map's plan: appearance page -> accent control, witnessed by the config key that appears (the namespace was inferred as `CosmicTk` and the key was not located) plus a pixel diff of a window's accent."
     },
     {
       "n": 9,
-      "friendly": "Window roundness changing shape without changing the colour mode."
+      "section": "Desktop",
+      "checkbox": "Changing the roundness style works and does not affect other aspects of the theme (e.g. color mode).",
+      "friendly": "Window roundness changing shape without changing the colour mode.",
+      "needs": "no test yet, and it is two claims: the key that appears, and the colour-mode and accent keys being unchanged - upstream's 'does not affect other aspects' is a second assertion, not a screenshot."
     },
     {
       "n": 10,
-      "friendly": "Interface density: larger or smaller controls, measured on the widgets themselves."
+      "section": "Desktop",
+      "checkbox": "Changing the interface density works.",
+      "friendly": "Interface density: larger or smaller controls, measured on the widgets themselves.",
+      "needs": "no test yet. The map's plan: appearance page -> density control, witnessed by the key that appears plus measured widget sizes before and after."
     },
     {
       "n": 11,
+      "section": "Desktop",
+      "checkbox": "Enable tiling. \"Automatically hide panel\" takes effect immediately.",
       "friendly": "Turning tiling on, and 'automatically hide panel' taking effect immediately."
     },
     {
       "n": 12,
+      "section": "Desktop",
+      "checkbox": "Disable tiling; maximize a window. \"Automatically hide panel\" takes effect immediately.",
       "friendly": "Tiling off, a maximized window, and the panel still auto-hiding."
     },
     {
       "n": 13,
+      "section": "Desktop",
+      "checkbox": "Enable tiling. \"Automatically hide dock\" takes effect immediately.",
       "friendly": "Turning tiling on, and 'automatically hide dock' taking effect immediately."
     },
     {
       "n": 14,
+      "section": "Desktop",
+      "checkbox": "Disable tiling; maximize a window. \"Automatically hide dock\" takes effect immediately.",
       "friendly": "Tiling off, a maximized window, and the dock still auto-hiding."
     },
     {
       "n": 15,
-      "friendly": "Moving the dock to another edge of the screen and having it land there."
+      "section": "Desktop",
+      "checkbox": "Changing position on screen works.",
+      "friendly": "Moving the dock to another edge of the screen and having it land there.",
+      "needs": "no test yet. The key was measured while writing the dock auto-hide test (the page reads `Position  Bottom on screen`, `com.system76.CosmicPanel.Dock/v1/*`); what is missing is a test that changes it and measures the strip arrive at that edge."
     },
     {
       "n": 16,
-      "friendly": "Every dock style control taking effect the way its label says."
+      "section": "Desktop",
+      "checkbox": "All Style settings take effect as expected.",
+      "friendly": "Every dock style control taking effect the way its label says.",
+      "needs": "no test yet, and it is *N* assertions, not one: the harness has to enumerate the style controls it found on the page and give each its own witness, rather than assume the list the page shipped with."
     },
     {
       "n": 17,
+      "section": "Displays",
+      "checkbox": "Plug in a second display. Displays can be rearranged via dragging.",
       "friendly": "Adding a second display and rearranging the two by dragging them."
     },
     {
       "n": 18,
-      "friendly": "Mirroring one display onto another."
+      "section": "Displays",
+      "checkbox": "Display mirroring works.",
+      "friendly": "Mirroring one display onto another.",
+      "needs": "no test yet. The map's plan: displays page -> `Mirroring`, witnessed by `cosmic-randr list`'s mirror state plus identical content in both output halves of a frame."
     },
     {
       "n": 19,
+      "section": "Sound",
+      "checkbox": "Output & Input volume sliders work independently",
       "friendly": "Output and input volume sliders working independently of each other.",
       "coverage_friendly": "Our test presses each volume row where its printed number belongs, then compares that number with the sound server's own per-channel percentage, and presses the other row to check the first device's level is left alone - independence proved in both directions. Where a row's printed number cannot be read plausibly, the test skips and says so rather than guessing: one direction was skipped on 2026-12-29 for exactly that reason."
     },
     {
       "n": 20,
+      "section": "Sound",
+      "checkbox": "Output balance slider works & doesn't get reset by volume slider",
       "mode": "automated",
       "decided": "2026-12-29",
       "why": "output balance - covered by `added.sound_balance_works` and `added.sound_balance_after_volume` (`tests/cosmic-settings/test_sound_balance.py`): the row is pressed by fraction of its own track because it prints no number, and the witness is `pactl`'s two channel percents and its `Balance:`, with the channel ratio required to survive a volume press.  Recorded by hand because the item map cell still says `not automated yet` in plain prose, which the parser will not read as a mode.",
@@ -98,20 +151,29 @@
     },
     {
       "n": 21,
+      "section": "Sound",
+      "checkbox": "Amplification toggles work as expected",
       "friendly": "The amplification (over-volume) toggles working.",
       "coverage_friendly": "Our test switches the over-volume allowance for one device and reads the setting the settings daemon writes, then raises that device's volume to its new ceiling and requires the page's number and the sound server's own ceiling to agree - 100% off, 150% on. The toggle for the other device is checked to stay untouched, and both are restored afterwards. The witness the checklist predicted, a change in the server's base volume, was measured not to move, so this test does not claim it."
     },
     {
       "n": 22,
-      "friendly": "Changing a sound device's profile and the Sound page agreeing with the sound server."
+      "section": "Sound",
+      "checkbox": "Device profiles can be changed & reflect as expected on the main Sound page",
+      "friendly": "Changing a sound device's profile and the Sound page agreeing with the sound server.",
+      "needs": "no test yet. The map's plan: profile control -> another profile, witnessed by `pactl list cards`' active profile and the page's own text after re-OCR."
     },
     {
       "n": 23,
+      "section": "Sound",
+      "checkbox": "Applications using sound appear on the Applications sub-page",
       "friendly": "Apps that are playing sound appearing on the Applications sub-page.",
       "coverage_friendly": "Our test starts two named streams and requires both names to appear on the Applications sub-page, with the server's own stream list as the second witness."
     },
     {
       "n": 24,
+      "section": "Sound",
+      "checkbox": "Application volume and mute controls only affect the selected playback stream",
       "mode": "automated",
       "decided": "2026-12-29",
       "why": "application volume affects only the selected stream - covered by `added.sound_app_volume_only_selected`, which moves one stream's slider and re-reads the other stream's row and the sound server, so the direction is witnessed rather than assumed. Recorded by hand because the checkbox ALSO names mute, and the mute control is unmeasured: the coverage is half the checkbox, and a bare `automated` would read as the whole line.",
@@ -121,15 +183,21 @@
     },
     {
       "n": 25,
+      "section": "Sound",
+      "checkbox": "Closing an playback stream removes it from the Applications sub-page",
       "friendly": "A stream that stops playing disappearing from the Applications sub-page.",
       "coverage_friendly": "Our test stops a stream and requires its row to leave the sub-page, with the server's stream list re-read to show it really closed."
     },
     {
       "n": 26,
+      "section": "Power & Battery",
+      "checkbox": "Changing power mode takes effect and is reflected by top panel applet.",
       "friendly": "Changing the power mode, and the top-panel applet showing the new one."
     },
     {
       "n": 27,
+      "section": "Input Devices",
+      "checkbox": "All click behavior settings work as expected.",
       "mode": "manual",
       "decided": "2026-12-28",
       "why": "finger/touchpad events - manual by decision (2026-12-28, on instruction): dotool injects keyboard and virtual-mouse events, and a virtual mouse is not a touch device; click/scroll behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing these proves a claim about a path no hand ever takes. A uinput multi-touch device was considered and rejected: it would exercise libinput, never the sensor. The effect stays a human check. Measured 2026-12-29 and corrected here: the settings half this entry once described as automated does not exist in this tree - no `test_touchpad_settings.py`, no `input.touchpad_*` id anywhere in `tests/` - so the honest mode for the checkbox today is manual, with an automated settings half still to be written.  Updated 2026-12-29 by measurement: the settings half now EXISTS - probes/touchpad_page.py act-then-diff found the page writes ONE key, com.system76.CosmicComp/v1/input_touchpad (a Rust Debug struct), with click_method Some(ButtonAreas)/Some(Clickfinger), tap_config enabled true/false, scroll_config method Some(TwoFinger); tests/cosmic-settings/test_touchpad_settings.py asserts the radio and the tap switch against those bytes, and the checkbox's mode stays manual because the 'as expected' half is a human check.",
@@ -141,6 +209,8 @@
     },
     {
       "n": 28,
+      "section": "Input Devices",
+      "checkbox": "All scrolling settings work as expected.",
       "mode": "manual",
       "decided": "2026-12-28",
       "why": "two-finger/natural scrolling behaviour - manual by decision (2026-12-28, on instruction), for the same measured reason as item 27: dotool injects keyboard and virtual-mouse events, and scrolling behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing this proves a claim about a path no hand ever takes. The 'as expected' half is a person's judgement about the hardware stack.  Measured 2026-12-29 and corrected here: the settings half this entry once described as automated does not exist in this tree - no `test_touchpad_settings.py`, no `input.touchpad_*` id anywhere in `tests/` - so the honest mode for the checkbox today is manual, with an automated settings half still to be written.  Updated 2026-12-29 by measurement: the settings half now EXISTS - probes/touchpad_page.py act-then-diff found the page writes ONE key, com.system76.CosmicComp/v1/input_touchpad (a Rust Debug struct), with click_method Some(ButtonAreas)/Some(Clickfinger), tap_config enabled true/false, scroll_config method Some(TwoFinger); tests/cosmic-settings/test_touchpad_settings.py asserts the radio and the tap switch against those bytes, and the checkbox's mode stays manual because the 'as expected' half is a human check.  Measured honestly for scrolling: the click WRITES the struct but left `method: Some(TwoFinger)` unchanged on the first probe attempt, so the scroll test skips unless two aimed clicks move the field - a reach limit said in words, never a product claim.",
@@ -152,10 +222,14 @@
     },
     {
       "n": 29,
+      "section": "Applications",
+      "checkbox": "Changing the default terminal affects Super-T shortcut.",
       "friendly": "Setting the default terminal, and Super-T opening that terminal."
     },
     {
       "n": 30,
+      "section": "Applications",
+      "checkbox": "Global Shortcuts in X11 Applications work (in e.g. Discord).",
       "mode": "user-stand-in",
       "decided": "2026-12-28",
       "why": "the global-shortcut item names an application (Discord). The harness's own Xlib grabber (probes/x11_grab_witness.py, chord Super+Ctrl+Alt+F10, chosen to dodge the wlroots VT-switch family) proves the compositor delivers the chord; the application-shaped version the box's owner uses by hand is OBS Studio start/stop recording, recorded as a substitute and never reported as the checklist's example app.",
@@ -164,10 +238,15 @@
     },
     {
       "n": 31,
-      "friendly": "Changing the time zone, and the system following it."
+      "section": "Time & Language",
+      "checkbox": "Changing time zone works.",
+      "friendly": "Changing the time zone, and the system following it.",
+      "needs": "no test yet. The map's plan: date & time page -> time zone, witnessed by `timedatectl show -p Timezone --value`."
     },
     {
       "n": 32,
+      "section": "Time & Language",
+      "checkbox": "Toggling 24-hour time takes effect in Settings preview, on top panel, and on the lock screen.",
       "mode": "automated",
       "decided": "2026-12-28",
       "why": "two of the three halves are asserted (Settings preview and top panel); the lock-screen half stays recorded as not witnessed, so the bundle cannot be read as more than it is.",
@@ -176,161 +255,253 @@
     },
     {
       "n": 33,
+      "section": "Time & Language",
+      "checkbox": "Toggling seconds takes effect in Settings preview and on top panel.",
       "friendly": "Clock seconds appearing in the preview and on the panel."
     },
     {
       "n": 34,
-      "friendly": "First day of week changing what the Calendar applet shows."
+      "section": "Time & Language",
+      "checkbox": "Changing first day of week takes effect in Calendar applet.",
+      "friendly": "First day of week changing what the Calendar applet shows.",
+      "needs": "no test yet. The key exists (`CosmicAppletTime/v1/first_day_of_week`, 1 byte), and the map records a reach problem to solve first: the `First day of week` row is **not** a switch - the nearest toggle-shaped control is 196 px away (measured) - so it is a dropdown, like `Device profiles` on the sound page. The witness is OCR of the opened calendar popover, which the harness has never read."
     },
     {
       "n": 35,
-      "friendly": "Turning the clock applet's date display on and off."
+      "section": "Time & Language",
+      "checkbox": "Turning date on/off for applet works.",
+      "friendly": "Turning the clock applet's date display on and off.",
+      "needs": "no test yet. Measured 2026-12-29: the key `CosmicAppletTime/v1/show_weekday` is **absent** by default, one click stores `'true'`, a second stores `'false'`, and only removing the file restores the absence the box was found in - so a test has to restore by removing it. The witness is the panel clock's own text showing or hiding the date."
     },
     {
       "n": 36,
+      "section": "System & Accounts",
+      "checkbox": "Changing hostname works (check terminal prompt).",
       "friendly": "Changing the hostname, and the terminal prompt following it."
     }
   ],
   "system76-power": [
     {
-      "checklist": "A power profile change from the CLI is reflected in the extension",
-      "friendly": "A profile change made on the command line showing up in the shell's applet."
-    },
-    {
-      "checklist": "A switchable-graphics change from the CLI is reflected in the extension",
-      "friendly": "A graphics change made on the command line showing up in the shell's applet."
-    },
-    {
-      "checklist": "After a reboot, brightness is what it was",
-      "friendly": "Brightness being exactly what it was after a reboot."
-    },
-    {
-      "checklist": "Compute \u2192 Hybrid",
-      "friendly": "Pointing the machine at Hybrid graphics from Compute, from the command line, and it boots that way."
-    },
-    {
-      "checklist": "Compute \u2192 Hybrid, GUI",
-      "friendly": "Pointing the machine at Hybrid graphics from Compute in the desktop app, and it boots that way."
-    },
-    {
-      "checklist": "Compute \u2192 Integrated",
-      "friendly": "Pointing the machine at Integrated graphics from Compute, from the command line, and it boots that way."
-    },
-    {
-      "checklist": "Compute \u2192 Integrated, GUI",
-      "friendly": "Pointing the machine at Integrated graphics from Compute in the desktop app, and it boots that way."
-    },
-    {
-      "checklist": "Compute \u2192 NVIDIA",
-      "friendly": "Pointing the machine at NVIDIA graphics from Compute, from the command line, and it boots that way."
-    },
-    {
-      "checklist": "Compute \u2192 NVIDIA, GUI",
-      "friendly": "Pointing the machine at NVIDIA graphics from Compute in the desktop app, and it boots that way."
-    },
-    {
-      "checklist": "Discrete graphics power state can be queried and set",
-      "friendly": "Reading and setting whether the discrete graphics chip is powered."
-    },
-    {
-      "checklist": "Hybrid \u2192 Compute",
-      "friendly": "Pointing the machine at Compute graphics from Hybrid, from the command line, and it boots that way."
-    },
-    {
-      "checklist": "Hybrid \u2192 Compute, GUI",
-      "friendly": "Pointing the machine at Compute graphics from Hybrid in the desktop app, and it boots that way."
-    },
-    {
-      "checklist": "Hybrid \u2192 Integrated",
-      "friendly": "Pointing the machine at Integrated graphics from Hybrid, from the command line, and it boots that way."
-    },
-    {
-      "checklist": "Hybrid \u2192 Integrated, GUI",
-      "friendly": "Pointing the machine at Integrated graphics from Hybrid in the desktop app, and it boots that way."
-    },
-    {
-      "checklist": "Hybrid \u2192 NVIDIA",
-      "friendly": "Pointing the machine at NVIDIA graphics from Hybrid, from the command line, and it boots that way."
-    },
-    {
-      "checklist": "Hybrid \u2192 NVIDIA, GUI",
-      "friendly": "Pointing the machine at NVIDIA graphics from Hybrid in the desktop app, and it boots that way."
-    },
-    {
-      "checklist": "Integrated \u2192 Compute",
-      "friendly": "Pointing the machine at Compute graphics from Integrated, from the command line, and it boots that way."
-    },
-    {
-      "checklist": "Integrated \u2192 Compute, GUI",
-      "friendly": "Pointing the machine at Compute graphics from Integrated in the desktop app, and it boots that way."
-    },
-    {
-      "checklist": "Integrated \u2192 Hybrid",
-      "friendly": "Pointing the machine at Hybrid graphics from Integrated, from the command line, and it boots that way."
-    },
-    {
-      "checklist": "Integrated \u2192 Hybrid, GUI",
-      "friendly": "Pointing the machine at Hybrid graphics from Integrated in the desktop app, and it boots that way."
-    },
-    {
-      "checklist": "Integrated \u2192 NVIDIA",
-      "friendly": "Pointing the machine at NVIDIA graphics from Integrated, from the command line, and it boots that way."
-    },
-    {
-      "checklist": "Integrated \u2192 NVIDIA, GUI",
-      "friendly": "Pointing the machine at NVIDIA graphics from Integrated in the desktop app, and it boots that way."
-    },
-    {
-      "checklist": "NVIDIA \u2192 Compute",
-      "friendly": "Pointing the machine at Compute graphics from NVIDIA, from the command line, and it boots that way."
-    },
-    {
-      "checklist": "NVIDIA \u2192 Compute, GUI",
-      "friendly": "Pointing the machine at Compute graphics from NVIDIA in the desktop app, and it boots that way."
-    },
-    {
-      "checklist": "NVIDIA \u2192 Hybrid",
-      "friendly": "Pointing the machine at Hybrid graphics from NVIDIA, from the command line, and it boots that way."
-    },
-    {
-      "checklist": "NVIDIA \u2192 Hybrid, GUI",
-      "friendly": "Pointing the machine at Hybrid graphics from NVIDIA in the desktop app, and it boots that way."
-    },
-    {
-      "checklist": "NVIDIA \u2192 Integrated",
-      "friendly": "Pointing the machine at Integrated graphics from NVIDIA, from the command line, and it boots that way."
-    },
-    {
-      "checklist": "NVIDIA \u2192 Integrated, GUI",
-      "friendly": "Pointing the machine at Integrated graphics from NVIDIA in the desktop app, and it boots that way."
-    },
-    {
-      "checklist": "Power profile can be switched, and the dots are correct",
-      "friendly": "Switching a power profile in the desktop shell and seeing the right dots lit."
-    },
-    {
-      "checklist": "Power profiles can be queried and set",
+      "n": 1,
+      "section": "CLI",
+      "checkbox": "Power profiles can be queried and set",
       "friendly": "Reading and setting the power profile from the command line."
     },
     {
-      "checklist": "Restarting the daemon with a balanced default leaves brightness alone",
-      "friendly": "Restarting the daemon with a balanced default, and brightness being left alone."
+      "n": 2,
+      "section": "CLI",
+      "checkbox": "Laptop with switchable graphics:",
+      "friendly": "The switchable-graphics checks, on a laptop that has switchable graphics."
     },
     {
-      "checklist": "Switchable graphics can be queried (switchable / not switchable)",
+      "n": 3,
+      "section": "CLI",
+      "checkbox": "Switchable graphics can be queried",
       "friendly": "Asking the command line whether this machine has switchable graphics."
     },
     {
-      "checklist": "Switching to balanced with brightness maxed drops brightness to 50%",
+      "n": 4,
+      "section": "CLI",
+      "checkbox": "Switching from Integrated to NVIDIA",
+      "friendly": "Pointing the machine at NVIDIA graphics from Integrated, from the command line, and it boots that way."
+    },
+    {
+      "n": 5,
+      "section": "CLI",
+      "checkbox": "Switching from Integrated to Hybrid",
+      "friendly": "Pointing the machine at Hybrid graphics from Integrated, from the command line, and it boots that way."
+    },
+    {
+      "n": 6,
+      "section": "CLI",
+      "checkbox": "Switching from Integrated to Compute",
+      "friendly": "Pointing the machine at Compute graphics from Integrated, from the command line, and it boots that way."
+    },
+    {
+      "n": 7,
+      "section": "CLI",
+      "checkbox": "Switching from NVIDIA to Integrated",
+      "friendly": "Pointing the machine at Integrated graphics from NVIDIA, from the command line, and it boots that way."
+    },
+    {
+      "n": 8,
+      "section": "CLI",
+      "checkbox": "Switching from NVIDIA to Hybrid",
+      "friendly": "Pointing the machine at Hybrid graphics from NVIDIA, from the command line, and it boots that way."
+    },
+    {
+      "n": 9,
+      "section": "CLI",
+      "checkbox": "Switching from NVIDIA to Compute",
+      "friendly": "Pointing the machine at Compute graphics from NVIDIA, from the command line, and it boots that way."
+    },
+    {
+      "n": 10,
+      "section": "CLI",
+      "checkbox": "Switching from Hybrid to Integrated",
+      "friendly": "Pointing the machine at Integrated graphics from Hybrid, from the command line, and it boots that way."
+    },
+    {
+      "n": 11,
+      "section": "CLI",
+      "checkbox": "Switching from Hybrid to NVIDIA",
+      "friendly": "Pointing the machine at NVIDIA graphics from Hybrid, from the command line, and it boots that way."
+    },
+    {
+      "n": 12,
+      "section": "CLI",
+      "checkbox": "Switching from Hybrid to Compute",
+      "friendly": "Pointing the machine at Compute graphics from Hybrid, from the command line, and it boots that way."
+    },
+    {
+      "n": 13,
+      "section": "CLI",
+      "checkbox": "Switching from Compute to Integrated",
+      "friendly": "Pointing the machine at Integrated graphics from Compute, from the command line, and it boots that way."
+    },
+    {
+      "n": 14,
+      "section": "CLI",
+      "checkbox": "Switching from Compute to NVIDIA",
+      "friendly": "Pointing the machine at NVIDIA graphics from Compute, from the command line, and it boots that way."
+    },
+    {
+      "n": 15,
+      "section": "CLI",
+      "checkbox": "Switching from Compute to Hybrid",
+      "friendly": "Pointing the machine at Hybrid graphics from Compute, from the command line, and it boots that way."
+    },
+    {
+      "n": 16,
+      "section": "CLI",
+      "checkbox": "Discrete graphics power state can be queried and set",
+      "friendly": "Reading and setting whether the discrete graphics chip is powered."
+    },
+    {
+      "n": 17,
+      "section": "GNOME Shell",
+      "checkbox": "Test that the power profile can be switched, and that the dots are correct",
+      "friendly": "Switching a power profile in the desktop shell and seeing the right dots lit."
+    },
+    {
+      "n": 18,
+      "section": "GNOME Shell",
+      "checkbox": "Test that any power profile change from the CLI is reflected in the extension",
+      "friendly": "A profile change made on the command line showing up in the shell's applet."
+    },
+    {
+      "n": 19,
+      "section": "GNOME Shell",
+      "checkbox": "When switching to balanced, with screen brightness maxed, screen brightness drops to 50%",
       "friendly": "Switching to balanced at full brightness, and brightness dropping to 50%."
     },
     {
-      "checklist": "Switching to balanced with brightness minimized leaves it alone",
+      "n": 20,
+      "section": "GNOME Shell",
+      "checkbox": "When switching to battery, with screen brightness maxed, screen brightness drops to 10%",
+      "friendly": "Switching to battery saver at full brightness, and brightness dropping to 10%."
+    },
+    {
+      "n": 21,
+      "section": "GNOME Shell",
+      "checkbox": "When switching to balanced, with screen brightness minimized, screen brightness does not change",
       "friendly": "Switching to balanced at minimum brightness, and brightness being left alone."
     },
     {
-      "checklist": "Switching to battery with brightness maxed drops brightness to 10%",
-      "friendly": "Switching to battery saver at full brightness, and brightness dropping to 10%."
+      "n": 22,
+      "section": "GNOME Shell",
+      "checkbox": "When restarting the daemon, and the daemon defaults to a balanced profile, the brightness should not change",
+      "friendly": "Restarting the daemon with a balanced default, and brightness being left alone."
+    },
+    {
+      "n": 23,
+      "section": "GNOME Shell",
+      "checkbox": "When restarting the system, screen brightness should be the same as before",
+      "friendly": "Brightness being exactly what it was after a reboot."
+    },
+    {
+      "n": 24,
+      "section": "GNOME Shell",
+      "checkbox": "Laptop with switchable graphics:",
+      "friendly": "The switchable-graphics checks in the shell, on a laptop that has switchable graphics."
+    },
+    {
+      "n": 25,
+      "section": "GNOME Shell",
+      "checkbox": "Switching from Integrated to NVIDIA",
+      "friendly": "Pointing the machine at NVIDIA graphics from Integrated in the desktop app, and it boots that way."
+    },
+    {
+      "n": 26,
+      "section": "GNOME Shell",
+      "checkbox": "Switching from Integrated to Hybrid",
+      "friendly": "Pointing the machine at Hybrid graphics from Integrated in the desktop app, and it boots that way."
+    },
+    {
+      "n": 27,
+      "section": "GNOME Shell",
+      "checkbox": "Switching from Integrated to Compute",
+      "friendly": "Pointing the machine at Compute graphics from Integrated in the desktop app, and it boots that way."
+    },
+    {
+      "n": 28,
+      "section": "GNOME Shell",
+      "checkbox": "Switching from NVIDIA to Integrated",
+      "friendly": "Pointing the machine at Integrated graphics from NVIDIA in the desktop app, and it boots that way."
+    },
+    {
+      "n": 29,
+      "section": "GNOME Shell",
+      "checkbox": "Switching from NVIDIA to Hybrid",
+      "friendly": "Pointing the machine at Hybrid graphics from NVIDIA in the desktop app, and it boots that way."
+    },
+    {
+      "n": 30,
+      "section": "GNOME Shell",
+      "checkbox": "Switching from NVIDIA to Compute",
+      "friendly": "Pointing the machine at Compute graphics from NVIDIA in the desktop app, and it boots that way."
+    },
+    {
+      "n": 31,
+      "section": "GNOME Shell",
+      "checkbox": "Switching from Hybrid to Integrated",
+      "friendly": "Pointing the machine at Integrated graphics from Hybrid in the desktop app, and it boots that way."
+    },
+    {
+      "n": 32,
+      "section": "GNOME Shell",
+      "checkbox": "Switching from Hybrid to NVIDIA",
+      "friendly": "Pointing the machine at NVIDIA graphics from Hybrid in the desktop app, and it boots that way."
+    },
+    {
+      "n": 33,
+      "section": "GNOME Shell",
+      "checkbox": "Switching from Hybrid to Compute",
+      "friendly": "Pointing the machine at Compute graphics from Hybrid in the desktop app, and it boots that way."
+    },
+    {
+      "n": 34,
+      "section": "GNOME Shell",
+      "checkbox": "Switching from Compute to Integrated",
+      "friendly": "Pointing the machine at Integrated graphics from Compute in the desktop app, and it boots that way."
+    },
+    {
+      "n": 35,
+      "section": "GNOME Shell",
+      "checkbox": "Switching from Compute to NVIDIA",
+      "friendly": "Pointing the machine at NVIDIA graphics from Compute in the desktop app, and it boots that way."
+    },
+    {
+      "n": 36,
+      "section": "GNOME Shell",
+      "checkbox": "Switching from Compute to Hybrid",
+      "friendly": "Pointing the machine at Hybrid graphics from Compute in the desktop app, and it boots that way."
+    },
+    {
+      "n": 37,
+      "section": "GNOME Shell",
+      "checkbox": "Test that switchable graphics changes from the CLI are reflected in the extension",
+      "friendly": "A graphics change made on the command line showing up in the shell's applet."
     }
   ]
 }

@@ -54,6 +54,17 @@ nav.main { display: flex; gap: 2px; flex-wrap: wrap; }
 nav.main a { padding: 6px 11px; border-radius: 999px; color: var(--ink-dim); font-size: 14px; }
 nav.main a:hover { background: var(--panel-2); color: var(--ink); text-decoration: none; }
 nav.main a[aria-current=page] { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+/* The nav's three questions, each labelled, so the nav itself teaches the hierarchy instead of assuming it. */
+nav.main .ngroup { display: flex; gap: 2px; align-items: center; flex-wrap: wrap;
+                   border-left: 1px solid var(--line); padding-left: 10px; margin-left: 4px; }
+nav.main .nlabel { color: var(--ink-faint); font-size: 11px; text-transform: uppercase;
+                   letter-spacing: .07em; margin-right: 4px; }
+nav.crumbs { color: var(--ink-faint); font-size: 13px; margin: 0 0 8px; }
+nav.crumbs a { color: var(--ink-dim); }
+nav.crumbs b { color: var(--ink); font-weight: 600; }
+/* A drill-down level: a heading that is also the page's own description of what one row of it means. */
+.ladder { color: var(--ink-dim); font-size: 13px; }
+.ladder b { color: var(--ink); }
 main { padding: 20px 22px 60px; max-width: 1180px; }
 h1 { font-size: 25px; margin: 0 0 4px; }
 h2 { font-size: 15px; margin: 26px 0 8px; color: var(--ink); text-transform: uppercase;
@@ -99,6 +110,15 @@ table td code { overflow-wrap: anywhere; word-break: break-all; }
           border-radius: 0 var(--radius) var(--radius) 0; margin: 0 0 var(--gap); }
 .banner.ok { border-left-color: var(--passed); background: #101a13; }
 .banner.info { border-left-color: var(--accent); background: #101720; }
+/* The QA export: upstream's checklist, marked, with its nesting kept.  The marks are text, not colour, so a
+   printed or copied export still says which lines were proven. */
+ul.qa-list { list-style: none; margin: 0 0 14px; padding: 0; }
+ul.qa-list li.qa { padding: 3px 0; border-bottom: 1px solid #191d23; }
+ul.qa-list li.qasub { color: var(--ink-dim); font-size: 12px; text-transform: uppercase;
+                      letter-spacing: .05em; padding: 12px 0 3px; border: 0; }
+.qamark { font-size: 15px; margin-right: 4px; color: var(--unknown); }
+.qachecked .qamark { color: var(--passed); }
+.qachecked { color: var(--ink); }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0 0 10px;
          font-size: 14px; }
 .facts dt { color: var(--ink-dim); }
@@ -160,42 +180,69 @@ document.addEventListener('input', function (e) {
 });
 """
 
-NAV = (
-    ("/", "Dashboard"),
-    ("/checklist", "Checklist"),
-    ("/history", "Runs"),
-    ("/coverage", "Coverage"),
-    ("/items", "Items"),
-    ("/boxes", "Boxes"),
-    ("/jobs", "Jobs"),
-    ("/manual", "Manual"),
-    ("/resources", "Resources"),
-    ("/settings", "Settings"),
+#: The nav, in three groups, because a flat list of ten equal words tells a reader nothing about where to start.
+#:
+#: Asked on 2026-12-29 - "the way the data is organized is garbage ... we need a more organized presentation and
+#: organizational hierarchy" - and the nav was part of that: `Checklist`, `Coverage`, `Items`, `Runs`, `Boxes`,
+#: `Jobs`, `Manual` on one line, all the same size, as if they were seven views of one thing rather than three
+#: questions.  They aren't: *what does the project claim*, *what happened on the machines*, and *how is the hub
+#: set up*.  The groups name the question, and everything on the hub hangs off one of them.
+#:
+#: `NAV` stays as the flat sequence the groups are built from: `/` is separate because it is the top of the ladder
+#: rather than one rung, and pins and the claims gate read it as the set of reachable pages.
+NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    ("results", (("/checklist", "Checklists"), ("/export", "QA exports"), ("/coverage", "Coverage"),
+                 ("/items", "Items"), ("/manual", "Manual checks"))),
+    ("the lab", (("/running", "Running now"), ("/history", "Runs"), ("/boxes", "Boxes"), ("/jobs", "Jobs"))),
+    ("the hub", (("/resources", "Resources"), ("/settings", "Settings"))),
 )
+
+NAV: tuple[tuple[str, str], ...] = (("/", "Dashboard"),) + tuple(
+    entry for _group, entries in NAV_GROUPS for entry in entries)
+
+
+def _crumbs_html(crumbs: tuple[tuple[str | None, str], ...]) -> str:
+    """Where this page sits in the ladder, with every step above it clickable.
+
+    A hierarchy you cannot see is not a hierarchy.  Each page names its own parents, so the page that took four
+    clicks to reach also says how to get back - and a reader who arrived by a bookmark can still climb out.
+    """
+    if not crumbs:
+        return ""
+    parts = []
+    for href, label in crumbs:
+        parts.append(f'<a href="{esc(href)}">{esc(label)}</a>' if href else f'<b>{esc(label)}</b>')
+    return '<nav class=crumbs aria-label="where you are">' + " <span aria-hidden=true>›</span> ".join(parts) + "</nav>"
 
 
 def page(title: str, body: str, *, subtitle: str = "", current: str = "",
+         crumbs: tuple[tuple[str | None, str], ...] = (),
          stamp: str | None = None, refresh: int | None = None) -> str:
     """One full document.
 
-    `current` marks the nav item so a reader always knows which page they are on; `stamp` states when the data
-    behind the page was read, which is the honest version of "live" - a page built from files on disk is a
-    snapshot, and saying the time makes it a dated snapshot rather than an implied live feed.  `refresh` is only
-    used while something is genuinely in flight.
+    `current` marks the nav item so a reader always knows which page they are on; `crumbs` names the pages above
+    this one; `stamp` states when the data behind the page was read, which is the honest version of "live" - a
+    page built from files on disk is a snapshot, and saying the time makes it a dated snapshot rather than an
+    implied live feed.  `refresh` is only used while something is genuinely in flight.
     """
     stamp = stamp or time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    links = "".join(
-        f'<a href="{href}"{" aria-current=page" if href == current else ""}>{label}</a>'
-        for href, label in NAV)
+    groups = []
+    for label, entries in NAV_GROUPS:
+        links = "".join(
+            f'<a href="{href}"{" aria-current=page" if href == current else ""}>{esc(name)}</a>'
+            for href, name in entries)
+        groups.append(f'<span class=ngroup><span class=nlabel>{esc(label)}</span>{links}</span>')
+    brand = '<a class=brand href="/" aria-current="page" >Dashboard</a>' if current == "/" else \
+            '<a class=brand href="/">Dashboard</a>'
     head = f"<meta http-equiv=refresh content='{refresh}'>" if refresh else ""
     return f"""<!doctype html>
 <html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
 <title>{esc(title)} · System76 GUI testing hub</title><style>{CSS}</style>{head}
 <body>
 <header class=top><div class=bar>
-  <a class=brand href=/>GUI testing hub</a><nav class=main>{links}</nav>
+  {brand}<nav class=main>{"".join(groups)}</nav>
 </div></header>
-<main><h1>{esc(title)}</h1>{f'<p class=sub>{esc(subtitle)}</p>' if subtitle else ''}
+<main>{_crumbs_html(crumbs)}<h1>{esc(title)}</h1>{f'<p class=sub>{esc(subtitle)}</p>' if subtitle else ''}
 {body}
 </main>
 <footer>State as of <span class=nowrap>{esc(stamp)}</span> · every verdict on this page was read from a file on

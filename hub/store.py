@@ -405,6 +405,54 @@ class Store:
     def running_jobs(self) -> list[dict[str, Any]]:
         return [job for job in self.jobs() if job.get("state") == "running"]
 
+    # ---------- the watcher's lines, kept as they arrive ----------
+    #
+    # `scripts/lab-run.sh` ends in `scripts/watch_run.sh`, which polls the box about every 30 seconds and prints
+    # what each poll found: a pytest process count, the resume unit's state, whether the run's pointer has moved,
+    # whether the report exists.  Those lines are the only live picture a suite in flight has, and until now the
+    # hub held them in a pipe until the run ended, so a person watching the hub could not tell a suite that was
+    # still working from one that had died an hour ago.  Appending each line as it arrives costs nothing on the
+    # wire - the lines already exist - and makes "what is running, and how is it going" answerable.
+    #
+    # It stays a log of one command's own words: the hub adds no interpretation to a watcher line, and no page
+    # turns one into a verdict.  A suite whose last line is old is not a suite that failed; it is a suite whose
+    # watcher has not spoken recently, and the pages say that.
+
+    def live_log(self, job_id: str) -> Path:
+        """One job's streaming output, appended line by line while its command runs."""
+        return self.root / "jobs" / f"{_slug(job_id)}.live.log"
+
+    def append_live(self, job_id: str, text: str, *, keep: int = 200_000) -> None:
+        """Add one line of a running command's output, keeping the file bounded.
+
+        The cap keeps a two-hour watcher from growing without limit; the cut is written into the file as its own
+        line, so a reader who scrolls to the top of the output is told the earlier part is gone rather than being
+        shown a file that quietly starts mid-run.
+        """
+        path = self.live_log(job_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(text if text.endswith("\n") else text + "\n")
+        os.chmod(path, 0o600)  # same file mode as the job record: this lives beside a record that can hold a password
+        if path.stat().st_size > keep:
+            tail = path.read_text(encoding="utf-8", errors="replace")[-keep // 2:]
+            path.write_text(f"… earlier lines dropped: this file keeps its last {keep // 2} bytes …\n{tail}",
+                            encoding="utf-8")
+            os.chmod(path, 0o600)
+
+    def read_live(self, job_id: str, *, tail: int = 80) -> dict[str, Any]:
+        """What the watcher has said about one job so far, and when it last said anything.
+
+        `updated` is the file's own mtime, not the hub's belief about the run: "the last line arrived at 18:04:11"
+        is the fact a reader uses to decide whether a run is healthy or the watcher lost the box.
+        """
+        path = self.live_log(job_id)
+        if not path.is_file():
+            return {"lines": [], "count": 0, "updated": "", "note": "this job's command has written no output yet"}
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return {"lines": lines[-tail:], "count": len(lines),
+                "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(path.stat().st_mtime)), "note": ""}
+
     def claim_next_job(self) -> dict[str, Any] | None:
         """Take the oldest queued job, **only if nothing else is running**.
 

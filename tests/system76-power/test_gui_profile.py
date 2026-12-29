@@ -6,6 +6,41 @@ from workflows.system76_power import System76PowerGUIWorkflow
 from workflows.system76_power.graphics_transitions import get_graphics_chain
 from workflows.system76_power.transitions import get_perf_profile_chain
 
+#: Which lines of upstream `TESTING.md` this file is evidence for, written as the upstream text verbatim.
+#:
+#: `scripts/checklist_join.py` joins coverage to a checkbox only through a declaration like this one, or a verbatim
+#: quote in the module docstring - never by row position.  A positional join is what once attached coverage to the
+#: wrong system76-power lines: the old parse dropped upstream's two `- [ ] Laptop with switchable graphics:` parent
+#: lines, so every line after them was off by one or more.
+#:
+#: `CHECKLIST` means the listed ids' verdicts settle the line.  `CHECKLIST_OBSERVED` means they looked at the area
+#: and settle nothing - querying `switchable` tells you the machine has switchable graphics, not that a transition
+#: worked - and only `CHECKLIST` entries can mark a checkbox proven in the QA export.
+#:
+#: Where the harness records one verdict for a whole walk (the twelve GUI graphics transitions share the id
+#: `gui.graphics_transitions`), that one id is declared against all twelve lines, because one result genuinely
+#: settles all twelve and pretending otherwise would invent twelve ids no bundle emits.
+CHECKLIST = {
+    "Test that the power profile can be switched, and that the dots are correct": ["gui.power_profile_transition.performance_to_balanced", "gui.power_profile_transition.balanced_to_battery", "gui.power_profile_transition.battery_to_performance", "gui.power_profile_transition.performance_to_battery", "gui.power_profile_transition.battery_to_balanced", "gui.power_profile_transition.balanced_to_performance"],
+    "Test that any power profile change from the CLI is reflected in the extension": ["gui.applet_reflect.cli_change"],
+        ("GNOME Shell", "Switching from Integrated to NVIDIA"): ["gui.graphics_transitions"],
+        ("GNOME Shell", "Switching from Integrated to Hybrid"): ["gui.graphics_transitions"],
+        ("GNOME Shell", "Switching from Integrated to Compute"): ["gui.graphics_transitions"],
+        ("GNOME Shell", "Switching from NVIDIA to Integrated"): ["gui.graphics_transitions"],
+        ("GNOME Shell", "Switching from NVIDIA to Hybrid"): ["gui.graphics_transitions"],
+        ("GNOME Shell", "Switching from NVIDIA to Compute"): ["gui.graphics_transitions"],
+        ("GNOME Shell", "Switching from Hybrid to Integrated"): ["gui.graphics_transitions"],
+        ("GNOME Shell", "Switching from Hybrid to NVIDIA"): ["gui.graphics_transitions"],
+        ("GNOME Shell", "Switching from Hybrid to Compute"): ["gui.graphics_transitions"],
+        ("GNOME Shell", "Switching from Compute to Integrated"): ["gui.graphics_transitions"],
+        ("GNOME Shell", "Switching from Compute to NVIDIA"): ["gui.graphics_transitions"],
+        ("GNOME Shell", "Switching from Compute to Hybrid"): ["gui.graphics_transitions"],
+}
+
+CHECKLIST_OBSERVED = {
+        ("GNOME Shell", "Laptop with switchable graphics:"): ["gui.graphics_transitions"],
+}
+
 
 def _os_id():
     """Return the detected platform id; TEST_OS_ID overrides for simulation."""

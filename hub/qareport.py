@@ -1,0 +1,314 @@
+"""The QA export: the upstream checklist, marked as the hub's evidence marks it, every line linked to that evidence.
+
+This is the artifact the rest of the system exists to produce.  The shape was given on 2026-12-29 as the upstream
+`TESTING.md` itself - headings, wording and nesting unchanged - with the boxes filled in and *"hyperlinks by each
+item to the evidence"*, so a reviewer can paste it into a pull request and read the checklist they already know,
+with a link behind every claim.
+
+What names a build
+------------------
+The version string, and inside it the commit tail - not the branch.  Asked the same day which identity to show, the
+answer was that a branch name is a moving label (`testing-cosmic-settings-pr2378` gets repushed, retired or reused)
+while `1.12.0~1798041764~26.04~93fdf5e`, and the `93fdf5e` inside it, names one set of bytes forever.  So a side is
+labelled with the **version the box itself reported**, its commit tail spelled out, and the branch appears only as
+provenance: where that build was expected to come from.
+
+A side is named at all only when a verified run saw it.  `hub.builds.pair_state` joins a verdict to a side only when
+the run's own `apt-cache policy` answer matched what the hub declared, and this export inherits that rule: a side
+nobody measured is reported as not measured, never as "the branch build".
+
+When a box gets `[x]`
+---------------------
+The rule is the user's, stated 2026-12-29, and it is exactly `hub.campaigns.pair_result`:
+
+* passed on A and passed on B             -> `[x]`
+* failed on A, passed on B                -> `[x]`, noted as improving on the candidate
+* passed on A, failed on B                -> `[ ]`, noted as **a regression**
+* failed on A, failed on B                -> `[ ]`, noted as failing on both and **not** a regression
+* one side only, not comparable, neither  -> `[ ]`, with the reason in words
+
+Two situations in the upstream document need a rule of their own, and the export says which rule it used:
+
+* a parent line (`- [ ] Laptop with switchable graphics:`) is a heading that upstream also made a checkbox.  No
+  test settles a heading, so it is marked from its children - checked when every child is, otherwise counted in
+  words;
+* a line whose only evidence is a person's manual verdict stays `[ ]` and says so.  A manual record in this store
+  carries no build attribution, so the hub cannot say which build it proves: the verdict is linked as evidence, and
+  the reason the box is still empty is printed next to it.
+
+No verdict is invented or softened here.  A line with no test, a line with no recorded verdict, and a line whose
+harness run faulted are three different states and get three different sentences - and a line whose coverage only
+*observed* the area says that too, because an affordance being present is not a device reconnecting.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+from hub import builds, campaigns, checklist, checklist_doc
+from hub.store import Store
+
+ROOT = Path(__file__).resolve().parent.parent
+
+#: The upstream repository for a suite, read out of the `source` URL of its own manifest - the same URL the
+#: checklist text came from, so a commit link cannot point at a repo nobody declared.  Both spellings appear in
+#: this repo's manifests: the blob page a person reads, and the raw URL a script fetches.
+_REPO = re.compile(r"(?:https://github\.com|https://raw\.githubusercontent\.com)/([^/]+)/([^/]+)/")
+
+#: The mark and the sentence for each pair state, given the two sides' verdicts.  `""` means the rule settled the
+#: line cleanly and no caveat is owed; `campaigns.pair_result`'s own reason fills that gap.
+RULE = {
+    "same": lambda a, b: ("x" if a == "passed" else " ",
+                          "" if a == "passed" else "failing on both builds - not a regression"),
+    "better on B": lambda a, b: ("x", "failed on A, passes on B"),
+    "worse on B": lambda a, b: (" ", "**REGRESSION**: passed on A, failed on B"),
+    "not comparable": lambda a, b: (" ", f"not comparable: A recorded `{a or 'nothing'}`, B recorded "
+                                         f"`{b or 'nothing'}`"),
+    "one side only": lambda a, b: (" ", "measured on one build only"),
+    "neither side": lambda a, b: (" ", "no build-verified verdict on either build"),
+}
+
+
+def repository(manifest: dict[str, Any]) -> str:
+    """`pop-os/cosmic-settings`, read out of the manifest's own upstream URL."""
+    match = _REPO.search(str(manifest.get("source") or ""))
+    return f"{match.group(1)}/{match.group(2)}" if match else ""
+
+
+def blob(manifest: dict[str, Any]) -> str:
+    """The manifest's upstream URL, in the form a person clicks.
+
+    The manifest stores the URL the checklist was *fetched* from, which is the raw one - and that is the right thing
+    to store, because it is what a script can read.  A report's reader wants the blob page, where the same text has
+    line numbers and history.  This only rewrites the host and path shape; anything unrecognised is returned exactly
+    as the manifest wrote it, so a source this function cannot parse is still cited truthfully.
+    """
+    source = str(manifest.get("source") or "")
+    match = re.match(r"https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.*)", source)
+    if not match:
+        return source
+    org, repo, branch, path = match.groups()
+    return f"https://github.com/{org}/{repo}/blob/{branch}/{path}"
+
+
+def commit_of(version: str) -> str:
+    """The commit tail of a Pop!_OS version: the part of a build name that stays true.
+
+    `1.12.0~1798469446~26.04~081599f` -> `081599f`.  A version with no commit-shaped tail returns `""` and the
+    caller says there is none, rather than substituting a shorter guess.
+    """
+    parts = [part for part in re.split(r"[~+]", str(version or "").strip()) if part]
+    if len(parts) >= 2 and re.fullmatch(r"[0-9a-f]{7,12}", parts[-1]):
+        return parts[-1]
+    return ""
+
+
+def rows_for(store: Store, suite: str, manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    """The checklist's rows, each carrying the verdicts recorded on both sides of the pair."""
+    index = store.item_index()
+    return checklist.paired(checklist.rows(manifest, index, store.manuals()), index, suite=suite)
+
+
+def campaign_side_facts(store: Store, suite: str) -> dict[str, dict[str, Any]]:
+    """Both sides of a suite's pair, measured or not, in the store's own words.
+
+    Only this suite's runs are offered: a build that proved a `system76-power` run says nothing about which
+    `cosmic-settings` build a verdict belongs to.
+    """
+    return campaigns.side_facts(store, suite, [meta for meta in store.runs()
+                                               if str(meta.get("suite") or "") == suite])
+
+
+def line_state(row: dict[str, Any]) -> tuple[str, str]:
+    """`[x]`/`[ ]` and the sentence beside it, for one checkbox, from its own two sides."""
+    if not row.get("item_ids"):
+        observed = row.get("observed") or []
+        if observed:
+            return " ", ("no test settles this line; these ids only looked at the area and settle nothing: "
+                         + ", ".join(f"`{name}`" for name in observed))
+        return " ", "no test covers this line"
+    sides_of_row = row.get("sides") or {}
+    state, why = campaigns.pair_result(sides_of_row)
+    if state == "neither side" and row.get("manual"):
+        # A person checked this and the hub has their record, and the box still cannot be filled: a manual entry
+        # in this store names no run and no build, so it proves no build.  Saying only "no verdict" would throw
+        # away real evidence; checking the box would invent a build attribution that was never recorded.
+        who = ", ".join(sorted({str(record.get("operator") or "a person") for record in row["manual"]}))
+        return " ", (f"a verdict from {who} is linked below, and carries no build attribution: a manual record "
+                     "names no run, so no build is proven")
+    mark, note = RULE[state](campaigns.verdict_of(sides_of_row.get("baseline")),
+                             campaigns.verdict_of(sides_of_row.get("candidate")))
+    return mark, (note or why)
+
+
+def children_of(rows: list[dict[str, Any]]) -> dict[int, list[int]]:
+    """`{parent row n: [child row n, …]}`, recovered from the parse's depth.
+
+    Upstream nests children under a parent checkbox and the faithful parser records `depth`; the nearest preceding
+    row one level up is that row's parent.  Text is not used, because the same parent text (`Laptop with switchable
+    graphics:`) heads two different lists in one document and text would merge them.
+    """
+    out: dict[int, list[int]] = {}
+    stack: list[tuple[int, int]] = []
+    for row in rows:
+        depth = int(row.get("depth") or 0)
+        while stack and stack[-1][0] >= depth:
+            stack.pop()
+        if stack:
+            out.setdefault(stack[-1][1], []).append(int(row["n"]))
+        stack.append((depth, int(row["n"])))
+    return out
+
+
+def decide(rows: list[dict[str, Any]]) -> dict[int, tuple[str, str, str]]:
+    """One answer per checkbox: the mark, the sentence, and **which rule** produced it.
+
+    Which-rule matters as much as the mark: a reader comparing two exports needs to know that a parent line was
+    settled by its sub-items and every other line by the pair rule.
+    """
+    kids = children_of(rows)
+    marks = {int(row["n"]): line_state(row) for row in rows}
+    out: dict[int, tuple[str, str, str]] = {}
+    for row in rows:
+        n = int(row["n"])
+        if n in kids:
+            child_marks = [marks[child][0] for child in kids[n]]
+            proven = sum(1 for mark in child_marks if mark == "x")
+            mark = "x" if child_marks and proven == len(child_marks) else " "
+            out[n] = (mark, f"{proven} of {len(child_marks)} sub-items proven",
+                      "a parent line, decided by its sub-items")
+        else:
+            mark, note = marks[n]
+            out[n] = (mark, note, "pair rule" if row.get("item_ids") else "no coverage")
+    return out
+
+
+def evidence_links(row: dict[str, Any], suite: str, *, base: str = "") -> list[str]:
+    """The links behind one checkbox, in the order a reviewer opens them.
+
+    Three kinds, kept distinct because they answer different questions: the checkbox's own page (what is asked, and
+    how this project checks it), one link per bundle id whose verdict settles it, and the run that recorded each
+    side's verdict - which is where the witnesses and screenshots live.  A person's manual verdict is linked too,
+    and labelled as theirs.
+    """
+    links = [f"[this checkbox]({base}/checklist/{suite}/{row['n']})"]
+    for name in row.get("item_ids") or []:
+        links.append(f"[`{name}`]({base}/item?name={name})")
+    for side in builds.SIDES:
+        entry = (row.get("sides") or {}).get(side) or {}
+        if entry.get("run_id") and entry.get("host"):
+            short = builds.SIDE_LABEL[side].split(" · ")[0]
+            links.append(f"[{short} run `{entry['run_id']}`]({base}/run/{entry['host']}/{entry['run_id']})")
+    for record in row.get("manual") or []:
+        links.append(f"[manual verdict by {record.get('operator') or 'a person'}]"
+                     f"({base}/manual/{record.get('entry')})")
+    return links
+
+
+def side_label(facts: dict[str, Any], suite: str) -> str:
+    """One side of the pair, in the store's own words: package, version, commit tail.
+
+    Several verified versions on one side is a real state - two runs, two builds - and it is printed as a list
+    rather than collapsed to one, because collapsing would be a guess about which run the reader means.  With
+    nothing verified, the side says what was *declared* instead, which is a plan and not a measurement.
+    """
+    seen = facts.get("seen") or {}
+    if not seen:
+        declared = facts.get("declared") or {}
+        if declared:
+            version = declared.get("version") or "no version declared"
+            branch = f", from branch {declared['branch']}" if declared.get("branch") else ""
+            return f"not measured (declared as {version}{branch})"
+        return "not declared, not measured"
+    subject = builds.subject_for(suite)
+    parts = []
+    for version in sorted(seen):
+        commit = commit_of(version)
+        parts.append(f"{subject} {version} (commit {commit})" if commit
+                     else f"{subject} {version} (no commit tail in this version)")
+    return "; ".join(parts)
+
+
+def header(store: Store, suite: str, manifest: dict[str, Any], rows: list[dict[str, Any]],
+           states_map: dict[int, tuple[str, str, str]], *, base: str = "") -> list[str]:
+    """What a reader needs before believing a single box: which two builds, which runs, the count, and any regression."""
+    facts = campaign_side_facts(store, suite)
+    proven = sum(1 for mark, _note, _rule in states_map.values() if mark == "x")
+    regressions = [row for row in rows if campaigns.pair_result(row.get("sides") or {})[0] == "worse on B"]
+    out = [
+        "# Regression checklist",
+        "",
+        f"Checklist: <{blob(manifest)}> (document sha256 `{manifest.get('document_sha256')}`).",
+        "",
+        "A box is marked when the pair rule settles it: passed on both builds, or failed on the baseline and "
+        "passing on the candidate. Everything else is left unchecked with its reason beside the line.",
+        "",
+        "| side | build it was measured on | runs |",
+        "| --- | --- | --- |",
+    ]
+    for side in builds.SIDES:
+        entry = facts[side]
+        runs = sorted({run for info in (entry.get("seen") or {}).values() for run in info["runs"]})
+        out.append(f"| {builds.SIDE_LABEL[side]} | {side_label(entry, suite)} | "
+                   + (", ".join(f"`{run}`" for run in runs) if runs else "none") + " |")
+    out += ["", f"Result: {proven} of {len(rows)} checkboxes proven on this pair; {len(regressions)} regression(s).",
+            ""]
+    if regressions:
+        out += ["**Regressions** - passed on the baseline, failed on the candidate:", ""]
+        out += [f"- line {row['n']}: {row['checkbox']} ([evidence]({base}/checklist/{suite}/{row['n']}))"
+                for row in regressions]
+        out.append("")
+    repo = repository(manifest)
+    if repo:
+        out += [f"Commit tails name builds in <https://github.com/{repo}>.", ""]
+    if not base:
+        out += ["*Links are hub-relative. Set **Resources → base URL** in the hub's settings for absolute links a "
+                "pull request can resolve.*", ""]
+    return out
+
+
+def export(store: Store, suite: str, manifest: dict[str, Any], *, base: str = "", root: Path | None = None) -> str:
+    """The upstream document, marked and linked: the text meant for a pull request or a QA review."""
+    document = checklist_doc.load(suite, root or ROOT)[0]
+    lines = checklist_doc.parse(document)
+    rows = rows_for(store, suite, manifest)
+    states_map = decide(rows)
+
+    states: dict[str, tuple[str, str]] = {}
+    for line in lines:
+        state = states_map.get(line.n)
+        if not state:
+            continue
+        mark, note, rule = state
+        row = next((item for item in rows if int(item["n"]) == line.n), None)
+        links = evidence_links(row, suite, base=base) if row else []
+        pieces = [note] if note else []
+        if rule not in ("pair rule", "no coverage"):
+            pieces.append(f"*{rule}*")
+        suffix = ("  — " + "; ".join(pieces)) if pieces else ""
+        states[line.slug] = (mark, suffix + (" · " + " · ".join(links) if links else ""))
+    marked = checklist_doc.reemit(document, states)
+    return "\n".join(header(store, suite, manifest, rows, states_map, base=base)) + "\n" + marked + "\n"
+
+
+def summary(store: Store, suite: str, manifest: dict[str, Any]) -> dict[str, Any]:
+    """The same facts as `export`, as data, for the hub's own pages - so a page and an export cannot disagree."""
+    rows = rows_for(store, suite, manifest)
+    states_map = decide(rows)
+    facts = campaigns.side_facts(store, suite, [meta for meta in store.runs()
+                                                if str(meta.get("suite") or "") == suite])
+    return {
+        "suite": suite,
+        "rows": rows,
+        "states": states_map,
+        "proven": sum(1 for mark, _note, _rule in states_map.values() if mark == "x"),
+        "total": len(rows),
+        "regressions": [row for row in rows if campaigns.pair_result(row.get("sides") or {})[0] == "worse on B"],
+        "no_coverage": [row for row in rows if not row.get("item_ids")],
+        "sides": facts,
+        "document_sha256": manifest.get("document_sha256") or "",
+        "source": manifest.get("source") or "",
+        "blob": blob(manifest),
+    }
