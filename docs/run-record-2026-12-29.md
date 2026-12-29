@@ -444,6 +444,29 @@ long claimed `CosmicAppletTime/v1/first_day_of_week` and friends, but this harne
 page, never written a toggle and diffed the tree — and the rule here is that a key goes into an assertion
 only after a probe has watched it change.
 
+## The gate refused my gate: a needle that fired on prose
+
+The redeploy after the surveys stopped at its own first step: `1 failed, 258 passed`, and the failure was
+the `list(x.size)` pin I had written an hour earlier - reporting as offenders **the probe's explanatory
+comment, the pin's own docstring, and its own assertion message**:
+
+    probes/sound_apps_rows.py:68: # `list(frame.size)` raised `TypeError: 'int' object is not iterable` ...
+    tests/test_static_hygiene.py:70: from `list(frame.size)` - after it had opened the Sound page ...
+
+A needle that fires on English is worse than no needle: it spends the box's time and trains people to
+distrust the gate.  Both new checks now walk the AST - a `list()` call whose single argument is an attribute
+named `size`, and a subscript of a `_slider_band(...)` call with the constant `"band"` - and each is pinned
+from both directions, the way the shadowing gate in that same file already is: the crash shape planted and
+caught (method form *and* bare-function form), and the legal idioms (`if not crop.size`,
+`row.get("band")`) left alone.  Before shipping I ran the two helpers over the whole tree by hand: no
+offenders, both planted shapes caught.
+
+Two facts about the runs that followed, because the store keeps them and so must this record: the regression
+job that went out under the refused deploy ran against **the previously deployed tree** and came back 33/33
+passed (`sound_applications`, `time_format`, `touchpad` items, all `candidate/matched`, `[residue] none`) -
+which validates that tree, not the new one.  The job after the successful redeploy is the one that counts as
+today's regression.
+
 ## Hub state at end of day
 
 
