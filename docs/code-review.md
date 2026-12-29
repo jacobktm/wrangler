@@ -826,6 +826,19 @@ were caught by reading the collected log of a real run (`20261229T042757Z-686942
     while four real tests were unlisted. Now gated: `join_gaps()` fails the checklist
     generator when the join contradicts the tree, and `/coverage` banners such a manifest
     instead of printing its tally. See `docs/hub-design.md`.
+- [x] **The audio run's own gate refused a healthy box.**  The new "no audio device → refuse" gate grepped
+    `wpctl status` for `alsa_card`; this box's wpctl 1.6.8 prints the device class as `[alsa]`, so the gate
+    printed "NO ALSA CARD" for a box that listed `48. HDA NVidia [alsa]` and `49. HDA Intel PCH [alsa]` on
+    the very lines it grepped.  A gate that refuses good runs is not a safe gate, it is just a gate - the
+    fixed pattern (`alsa_card|\[alsa\]`) was tested against **both captured outputs**, the healthy one and
+    the `Dummy Output` one, before it was trusted again.  Same lesson in mirror as the entries above: read
+    the output, then write the pattern.
+- [x] **A hub-driven run leaves the box unarmed, by design - and rebooting such a box is a procedure error.**
+    `pytest.sh` cleanup restores autologin and removes the sudoers rule; a reboot outside the arming flow
+    then lands the box at the greeter with no session, and the next thing that fails is anything expecting
+    a desktop (an audio run among them: PipeWire with no session has no card to show).  The state is one
+    grep - `[initial_session]` in the greeter config - and `scripts/arm_gui_session.sh` is the documented
+    way back up, refusing while a run is live.
 
 ---
 
