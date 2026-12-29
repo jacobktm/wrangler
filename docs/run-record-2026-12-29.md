@@ -467,6 +467,13 @@ passed (`sound_applications`, `time_format`, `touchpad` items, all `candidate/ma
 which validates that tree, not the new one.  The job after the successful redeploy is the one that counts as
 today's regression.
 
+And the reason it kept happening is worth writing down because it is a shell habit, not a lab event: my chains
+were written `bash hub-selftest-and-deploy.sh | tail -8 && curl … /submit`, and a pipeline's exit status is
+**the last command's** - `tail` said 0 even when the gate said 1.  Three submissions today therefore went out
+under a refused deploy, each producing a real run of the tree that was already live.  Each is recorded here as
+validating *that* tree, and the wrapper now carries the instruction to call it as
+`bash hub-selftest-and-deploy.sh > log 2>&1; rc=$?` and branch on `rc`.
+
 ## Item 33 was covered all along, and the coverage page said it wasn't
 
 The regression run's bundle recorded `time.seconds_in_preview_and_panel.preview-on` and `.panel-on` as
@@ -499,6 +506,12 @@ not a click.
 switch, print the config key it writes, click it back, report whether the box is where it was found.  Until a
 probe has watched a key change, that key does not go into an assertion — which is why the docs' long-standing
 claim about `CosmicAppletTime/v1/*` has not been used as a witness yet.
+
+The offline gate caught one defect in that work the same afternoon, and the direction of the fix matters: my pin
+insisted the aim report carry the shape's x (`3302`) and the report only carried the *label's* box and the aim,
+so the reader could not see which shape had been chosen.  The report was made to carry all three — label box,
+shape box with OCR's spelling, aim — rather than the assertion being relaxed to fit a thinner claim:
+`'Seconds' read at [3062, 419, 53, 10], switch shape [3302, 413, 36, 22] (OCR read that picture as 'Ol'), aim [3320, 424]`.
 
 ## Item 22's control, and the box's audio fade re-measured
 

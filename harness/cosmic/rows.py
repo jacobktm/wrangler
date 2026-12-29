@@ -147,8 +147,9 @@ def switch_aim_for(box: Sequence[int], words: Sequence[Any], label: str, *,
         centre_y = word_box[1] + word_box[3] // 2
         near = [row for row in shapes if abs(row["aim"][1] - centre_y) <= tolerance]
         if near:
-            return near[0]["aim"], (f"{text!r} read at {word_box}, switch aim {near[0]['aim']} "
-                                    f"(shape OCR read as {near[0]['word']!r})")
+            shape = near[0]
+            return shape["aim"], (f"{text!r} read at {word_box}, switch shape {shape['box']} "
+                                  f"(OCR read that picture as {shape['word']!r}), aim {shape['aim']}")
     hit_boxes = [word_box for word_box, _ in hits]
     extra = f" (+{len(hit_boxes) - 1} more)" if len(hit_boxes) > 1 else ""
     return None, (f"{label!r} read at {hit_boxes[0]}{extra} with no switch shape on that band - the row "
