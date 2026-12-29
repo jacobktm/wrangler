@@ -242,6 +242,32 @@ one attempt.  Three touchpad entries now sit in the index with real, evidenced `
 named reasons; that is what a run that didn't happen is supposed to look like in the store, and it beats the
 alternative - a green nobody earned.
 
+## Items 27/28 closed on the settings half, and item 29 measured through
+
+The third touchpad job finally ran the fixed tree (`20261229T085751Z-9abf52`): **6/6 bundle items passed**,
+all attributed `candidate/matched`, `[residue] none` self-report.  Along the way the store wrote me two more
+lessons I had refused to learn from its tables:
+
+* `active_page='input-devices' expected 'Input devices', 0 px changed` — I navigated by the **drawn label**
+  where the measured tables (`SIDEBAR_LABELS`/`PAGE_IDS`, written from measurement months of runs ago)
+  address pages by key.  The settings had opened on that very page, so even the pixel witness read zero:
+  a page sitting in front of the harness, declared unreachable.
+* `the 'Touchpad' page no longer draws 'Tap to click'` — it did; OCR had interleaved the columns
+  (`click Tap to Tap and drag lock Drag` for `Tap to click / Tap and drag / Drag lock`).  The probe that
+  measured these rows grouped words by y-coordinate and read them clean; `content_words` does not group,
+  and contiguous-phrase assertions through it are this suite's recurring reading trap.  Vocabulary presence
+  is now per-word; the controls' existence is carried by the phrase-located act tests.
+
+Then the Super-T witness probe, on an armed-but-jobless box: **`cosmic-term 0 -> 1` within two seconds of
+one injected chord** — the binding is real, and the probe's own `save_screenshot` misuse (the same call-shape
+mistake I made in the audio driver) died after producing the measurement.  Combined with the picker's
+`system_actions = {"Terminal": "gnome-terminal"}` write, that made item 29 automatable honestly:
+`tests/cosmic-settings/test_default_terminal.py` carries the settings half (byte-for-byte) and the behavior
+half with its measured trap named — gnome-terminal's server is already resident, so a window changes no
+process count; the honest signals are the transient client process, the `cosmic-term` delta that must not
+grow, and a restored-key control press that makes the mechanism nameable.  Coverage counts:
+**19 automated / 14 not-automated / 2 manual / 1 user-stand-in**.
+
 ## Hub state at end of day
 
 
