@@ -340,15 +340,42 @@ class TestTheRestOfTheHub:
 
 
 class TestAnInterruptedJobHasAWayBack:
-    def test_a_job_that_reached_the_launch_offers_to_collect(self, store):
+    def test_a_job_that_reached_the_launch_offers_the_real_recover_action(self, store):
+        """The control, not the word for it.
+
+        Measured on the deployed hub, job `job-20261229T150657Z` - abandoned 14 s after it was created because a
+        redeploy restarted the hub mid-job.  Its row's "run" column read `retry` as a link to `/jobs`, the page
+        it was already on: a dead self-link wearing the costume of an action, and an earlier version of this pin
+        demanded exactly that word.  The hub does have a recover action (`POST /jobs/<id>/recover`, which asks
+        the box for the bundle the job named), so the row now carries it.
+        """
         store.create_job({"id": "job-3", "host": "10.17.90.120", "state": "abandoned",
                           "run_name": "hub-1-10-17-90-120"})
-        assert "retry" in jobs(store)
+        html = jobs(store)
+        assert "/jobs/job-3/recover" in html, \
+            "the row must offer the action that actually asks the box for the run this job named"
+        assert "method=post" in html, "recover is a POST on the hub, so a GET link would do nothing"
+        assert "ask the box what this job launched" in html, \
+            "the label says what happens; a bare 'retry' says nothing about which side is retried"
 
-    def test_a_job_that_never_launched_offers_nothing(self, store):
+    def test_an_abandoned_job_carries_the_reason_the_store_wrote(self, store):
+        """The reason lives in `error`.  Reading only `note` left every abandoned job unexplained on the page."""
+        store.create_job({"id": "job-5", "host": "10.17.90.120", "state": "abandoned",
+                          "run_name": "hub-2-10-17-90-120",
+                          "error": "the hub process that claimed this job is no longer running; the suite it "
+                                   "launched may still be on the box - that box's bundle is the record"})
+        html = jobs(store)
+        assert "the hub process that claimed this job is no longer running" in html, \
+            "a reader must be able to see why the job stopped without going to the code that said it"
+        assert "abandoned" in html, "and the state stays labelled as lost track, never as a failed product run"
+
+    def test_a_job_that_never_launched_offers_nothing_and_says_why(self, store):
         store.create_job({"id": "job-4", "host": "10.17.90.120", "state": "abandoned"})
         html = jobs(store)
-        assert "no bundle yet" in html
+        assert "no bundle yet" in html, "no run was ever named, so there is nothing on the box to collect"
+        assert "/jobs/job-4/recover" not in html, "offering to collect a run that never started is a false offer"
+        assert "no reason recorded" in html, \
+            "an empty reason is stated as empty rather than shown as a blank a reader fills in"
 
 
 SCRIPT_TAG = "<script>alert(1)</script>"

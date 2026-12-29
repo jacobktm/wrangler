@@ -1295,15 +1295,26 @@ def _job_rows(jobs: list[dict[str, Any]]) -> str:
         if run_id:
             link = f'<a href="/run/{esc(host)}/{esc(run_id)}">the run</a>'
         elif job.get("run_name"):
-            # The job named a run on the box, so a bundle may exist there even though nothing was collected.
-            link = '<a href="/jobs">retry</a>'
+            # The job named a run on the box that this store never received, so a bundle may still be out there.
+            # Asking the box for it is the hub's recover action - a POST - so the row carries the real control.
+            # What this cell used to print was `<a href="/jobs">retry</a>`: the word "retry" pointing back at the
+            # page it was on, which does nothing.  Measured on the deployed hub reading job
+            # `job-20261229T150657Z` (abandoned when a redeploy restarted the hub mid-job): that fake word was
+            # the only thing in the row that looked like an explanation, and it explained nothing.
+            link = (f'<form method=post action="/jobs/{esc(job.get("id"))}/recover">'
+                    f'<button type=submit>ask the box what this job launched</button></form>')
         else:
             link = '<span class=note>no bundle yet</span>'
+        # Why this job is in the state it is.  `error` is where the store writes the reason - abandonment,
+        # a refused pair, a failed collect - and the note column used to read only `note`, so every abandoned
+        # job sat in the table with no reason beside it and a reader had to go find the code that said why.
+        reason = str(job.get("error") or "").strip() or str(job.get("note") or "").strip()
         rows.append([badge(state), f'<code>{esc(job.get("id"))}</code>', f'<code>{esc(host)}</code>',
                      esc(job.get("suite")), _job_build_cell(job),
                      f'<code>{esc(job.get("tests") or "")}</code>',
                      _when(job.get("started") or job.get("created")), link,
-                     f'<span class=note>{esc(str(job.get("note") or "")[:200])}</span>'])
+                     f'<span class=note>{esc(reason[:300])}</span>' if reason
+                     else '<span class=note>no reason recorded</span>'])
     return table(["state", "job", "box", "suite", "build", "selection", "started", "run", "note"], rows,
                  compact=True, empty="the hub has not been asked to run anything yet")
 
@@ -1330,9 +1341,10 @@ def jobs(store: Store) -> str:
     body.append(search_box(placeholder="filter by job, box or selection"))
     body.append(_job_rows(everything))
     body.append('<p class=note>A job is a request the hub was sent; a run is the evidence that came back. A job '
-                'with no run linked produced no bundle, and the note column says why. "abandoned" means the hub '
-                'lost track of it - usually because the hub was restarted - and the recovery button asks the box '
-                'what that job launched rather than guessing.</p>')
+                'with no run linked produced no bundle, and the reason column carries what the store wrote about '
+                'why - an abandonment, a refused pair, a collect that failed. "abandoned" means the hub lost '
+                'track of it, usually because the hub was restarted mid-job, and the button on such a row asks '
+                'the box what that job launched rather than guessing at a verdict.</p>')
     return page("Jobs", "\n".join(body), current="/jobs", refresh=15 if live else None,
                 subtitle="Deploy, launch, wait, collect - each step recorded with its exit code.")
 
