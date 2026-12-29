@@ -184,3 +184,30 @@ class TestManualRegistry:
         entry = store.manual("man-2")
         assert "versions" not in entry, ("the evidence collector fills versions in; the page must be able to "
                                          "tell 'not collected yet' from 'collected and empty'")
+
+
+class TestWitnessAnswers:
+    """The manual entry's machine evidence has to survive its own formatting.
+
+    Measured 2026-12-29 on 10.17.91.235: `session_type` came back as `"64 ## outputs 0 0"` because the
+    query ended in `tr '\\n' ' '` - no newline - and the next marker arrived mid-line.  One command corrupted
+    two answers, and the entry page displayed the muddle with full confidence.
+    """
+
+    def test_every_requested_key_returns_and_no_answer_eats_another_marker(self):
+        import subprocess
+
+        from hub.worker import WITNESS_QUERIES, parse_witness_answers, witness_script
+        done = subprocess.run(["bash", "-c", witness_script()], capture_output=True, text=True, timeout=120)
+        answers = parse_witness_answers(done.stdout)
+        assert set(answers) == set(WITNESS_QUERIES), (
+            f"a question lost an answer: {set(WITNESS_QUERIES) - set(answers)}")
+        for name, answer in answers.items():
+            assert "##" not in answer, f"{name} swallowed another marker: {answer!r}"
+        assert answers["kernel"], "kernel is answerable on any Linux box; an empty one means the split broke"
+
+    def test_a_leading_blank_before_a_marker_still_splits(self):
+        from hub.worker import parse_witness_answers
+        answers = parse_witness_answers("## kernel\n 6.17\n   ## outputs\n2\n")
+        assert answers.get("outputs") == "2", ("a marker indented by a value that ate its newline is still "
+                                               "a marker once stripped - the parser must not lose the key")

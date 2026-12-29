@@ -160,29 +160,59 @@ def version_evidence(host: str, user: str, *, packages: tuple[str, ...] | None =
     return done["output"], parse_apt_policy(done["output"])
 
 
+#: the witness questions, one line each.  Module-level so the pin can run the SAME assembled script the
+#: snapshot uses and demand that every marker starts a line - the corruption measured on 2026-12-29 on
+#: 10.17.91.235 was one query (`tr '\n' ' '` with no closing newline) welding the next marker into its own
+#: answer.
+WITNESS_QUERIES = {
+    "kernel": "uname -r",
+    "desktop": "echo $XDG_CURRENT_DESKTOP",
+    "compositor_running": "pgrep -c cosmic-comp || echo 0",
+    # The `; echo` is load-bearing: `tr '\n' ' '` strips the newline, and the NEXT marker (`## outputs`)
+    # then arrives mid-line - measured 2026-12-29 on 10.17.91.235, where session_type came back as
+    # `"64 ## outputs 0 0"` and the outputs answer was consumed into it.  A joiner that eats the
+    # delimiter between its own value and the next key corrupts two answers with one command.
+    "session_type": "loginctl show-user $(whoami) -p Display -p Type --value 2>/dev/null | tr '\\n' ' '; echo",
+    # Every command that talks to a daemon is wrapped in `timeout`: the whole snapshot runs as ONE ssh script
+    # with one outer budget, so a single client hanging on a bus would take the other seven answers with it.
+    "outputs": "timeout 10 wlr-randr 2>/dev/null | grep -c -- '--pos' || echo 0",
+    "audio_sinks": "timeout 10 pactl list short sinks 2>/dev/null | wc -l",
+    "bluetooth_devices": "timeout 10 bluetoothctl devices 2>/dev/null | wc -l",
+    "date": "date -Is",
+}
+
+
+def witness_script() -> str:
+    """The exact shell script `witness_snapshot` runs on the box."""
+    return "; ".join(f"echo '## {name}'; {command}" for name, command in WITNESS_QUERIES.items())
+
+
+def parse_witness_answers(output: str) -> dict[str, str]:
+    """Split the witness script's output by its own `## name` markers.
+
+    The marker test reads the STRIPPED line.  Measured 2026-12-29 on 10.17.91.235: `session_type` ends in
+    `tr '\\n' ' '` with no newline of its own, so the next marker arrived mid-line and the answer came back
+    as `"64 ## outputs 0 0"` - one command corrupted two answers, and the page displayed the muddle with
+    full confidence.  The query got its `; echo` back, and the parser got this function plus pins, because
+    an evidence field nobody parses is an evidence field nobody can trust.
+    """
+    answers: dict[str, str] = {}
+    current = None
+    for line in output.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            current = stripped[3:].strip()
+            answers[current] = ""
+        elif current:
+            answers[current] = (answers[current] + " " + stripped).strip()
+    return answers
+
+
 def witness_snapshot(host: str, user: str, *, options: list[str] | None = None) -> dict[str, str]:
     """A handful of system answers for a manual session: cheap, read-only, and the same kind of witness the
     automated items use.  A manual finding recorded against these is a finding against a described machine."""
-    queries = {
-        "kernel": "uname -r",
-        "desktop": "echo $XDG_CURRENT_DESKTOP",
-        "compositor_running": "pgrep -c cosmic-comp || echo 0",
-        "session_type": "loginctl show-user $(whoami) -p Display -p Type --value 2>/dev/null | tr '\\n' ' '",
-        "outputs": "wlr-randr 2>/dev/null | grep -c -- '--pos' || echo 0",
-        "audio_sinks": "pactl list short sinks 2>/dev/null | wc -l",
-        "bluetooth_devices": "bluetoothctl devices 2>/dev/null | wc -l",
-        "date": "date -Is",
-    }
-    script = "; ".join(f"echo '## {name}'; {command}" for name, command in queries.items())
-    done = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}", script], timeout=120)
-    answers: dict[str, str] = {}
-    current = None
-    for line in done["output"].splitlines():
-        if line.startswith("## "):
-            current = line[3:].strip()
-            answers[current] = ""
-        elif current:
-            answers[current] = (answers[current] + " " + line).strip()
+    done = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}", witness_script()], timeout=120)
+    answers = parse_witness_answers(done["output"])
     return answers
 
 
