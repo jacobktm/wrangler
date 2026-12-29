@@ -135,7 +135,38 @@ No manual session has been registered against a box yet; the walk-through script
 (`/tmp/opencode/hub-manual-e2e.sh`) records **notes only** - nobody has felt a touchpad gesture, so no verdict
 is filed, and a "cannot tell" would be as invented as a "passed".
 
+## The touchpad and Applications pages, measured at last
+
+`probes/touchpad_page.py` and `probes/applications_page.py` ran read-only surveys, then acts, on the armed
+24.04 box, and the page measurement this whole week had been owed came back:
+
+* **the Touchpad sub-page writes one key**: `com.system76.CosmicComp/v1/input_touchpad` under
+  `~/.config/cosmic` - a Rust `Debug` struct, not a flat TOML. Clicking the second click-behaviour radio
+  produced `click_method: Some(ButtonAreas)` where the untouched box had **no file at all**; the Tap switch
+  moved `tap_config: enabled` (default is on, the click wrote `false`); every control writes the whole
+  struct. `tests/cosmic-settings/test_touchpad_settings.py` now asserts exactly the witnessed halves -
+  the scrolling row's act wrote the struct but left `method: Some(TwoFinger)` unchanged, so that test tries
+  twice and otherwise **skips as this harness's reach limit**, never a product claim. Items 27/28 gained
+  `items`/`test` join entries while staying **manual** for the as-expected half.
+* **the Applications page is a list of rows**: the default-terminal control lives on `Default Applications`
+  (`active_page=default-apps`), and its Terminal picker writes
+  `com.system76.CosmicSettings.Shortcuts/v1/system_actions` = `{"Terminal": "gnome-terminal"}` - the
+  previously-missing Shortcuts/v1 setting half, found by act-then-diff. The picker's second item reads
+  `{$_] Terminal` to OCR, so the click was aimed by `below="Text Editor"` - the phrase a person would use -
+  not by a label the matcher could never see.
+* **`xdg-settings` is the wrong instrument on COSMIC**: `get default-terminal-emulator` answers usage text,
+  rc=1. The checklist's Super-T witness has to be process/window-based; `probes/super_t_witness.py` measures
+  that next, before item 29 asserts anything about the chord.
+
+And my own fault, recorded: **the workstation checkout's stale, gitignored `config.json` clobbered the
+hub-pushed resolved config twice** - `rsync -a` without `--delete` still overwrites files present in the
+source, and I had "learned" only the half-lesson (dropped `--delete`, kept the clobber).  The box then
+refused `pytest.sh` with `vision endpoint: host/port/model incomplete`.  Fixed at the root: the stale file
+left the checkout, every harness rsync now excludes `config.json`, and the authorized channel for that
+file is `push_dut_config` - which restored the box (resolved sections plus the box's own `ollama` kept).
+
 ## Hub state at end of day
+
 
 Deployed after the clean gate (`239 passed`, `PYTEST-RC=0`) from the tree at `977c368` - hub code identical to
 `58fe199`, since everything after it is documentation; the live pages carry the corrected
