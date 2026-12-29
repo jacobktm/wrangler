@@ -138,6 +138,24 @@ def main() -> int:
                 after_xdg = run_witness(WITNESSES[0])
                 print(f"    xdg now: rc={after_xdg['returncode']} {_brief(after_xdg)[:120]} | "
                       f"keys moved: {moved}", flush=True)
+                # Re-read the page after the click: on THIS page the controls are pickers (measured 2026-12-29:
+                # `Terminal  COSMIC Terminal` is a row whose value opens a list), so the honest next label for
+                # `--act` is whatever the click opened.  An act that opens a picker writes no key - the probe
+                # says so in words and shows the list rather than leaving the next click to imagination.
+                frame_after, _ = workflow._shoot(f"{ITEM}.after", "detect", f"after-{label[:24]}")
+                if frame_after is not None and workflow.window:
+                    try:
+                        words_after = words_in_region(frame_after, content_box(workflow.window)) or []
+                    except OcrUnavailable as error:
+                        print(f"    (page after the click unreadable: {error})", flush=True)
+                        words_after = []
+                    lines_after: dict[int, list] = {}
+                    for word in words_after:
+                        lines_after.setdefault(word.box[1] // 12, []).append(word)
+                    print(f"    page after clicking {label!r} ({len(words_after)} words):", flush=True)
+                    for key in sorted(lines_after):
+                        row = sorted(lines_after[key], key=lambda word: word.box[0])
+                        print(f"      y {row[0].box[1]:5}  {' '.join(word.word for word in row)}", flush=True)
         return 0
     finally:
         workflow.close_settings(item_id=ITEM)
