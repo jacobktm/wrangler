@@ -579,9 +579,36 @@ of a list someone has to remember, so a new test file polices itself the day it 
 `python3 -m hub.collect`; the real command is `python3 -m hub.cli collect`.  Small, but this project's rule is
 that what a file says a tool does has to be what it does.
 
+**4. A run-page field that could never be filled, so every run displayed a blank.**  While reading today's run
+pages I noticed `code on the box: not recorded` on all three of them — including runs whose own `meta.json`
+records the deploy step's comparison verbatim:
+
+    == system76@10.17.90.120
+      local code:  210 5d6c780364fbbba7
+      box code:    210 5d6c780364fbbba7
+      code matches
+
+The cell was reading `meta["versions"]`, which is parsed `apt-cache policy` output — the *packages* under test —
+looking for a `code_digest` key that no writer has ever produced.  So the one field that says which of this
+harness's code produced a verdict had been unreadable-by-construction since it was written, on a dashboard whose
+whole purpose is attributing verdicts to builds.  It now parses the deploy step's recorded tail (digest, file
+count, and whether the two ends agreed; a `MISMATCH` is named as one), and when there is no digest it says
+"these verdicts cannot be tied to a checkout" rather than borrowing a number from a file that measures something
+else.  The pins for it use the tails fetched over HTTP out of the hub's own store — the same discipline as
+everywhere else in this tree: a parser is written against what the system actually printed, never against what I
+expected it to print.
+
+**5. My own prose drifting from the measurements it cites.**  `switch_aim_for`'s docstring justified its 50 px
+pairing cap by quoting a `Date` word at `[3062, 321, 29, 10]`; the record for that page only ever measured the
+*row* at y 321, never that word's x or height, and the refusal distance the code reports for the dropdown row is
+196 px, not the 191 I had written.  Both corrected to what the survey printed, and the 50 px cap — which is the
+difference between "this row's toggle, drawn a little high" and "the row below's toggle" — now has pins of its
+own: a label one measured pitch (49 px) above its shape pairs and prints the distance, and a label 99 px from the
+nearest shape is refused with the distance named.
+
 The pattern is worth naming, because it is the same rule the checklist keeps teaching: state what you actually
-have.  A page that quotes a file list it does not hold, a gate whose coverage is a memory, and a docstring with
-a phantom command all fail the same way — someone acts on them.
+have.  A page that quotes a file list it does not hold, a gate whose coverage is a memory, a docstring with a
+phantom command and a dashboard field no writer can fill all fail the same way — someone acts on them.
 
 ## My own waiter broke an item that had been passing
 
