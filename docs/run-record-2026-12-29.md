@@ -531,11 +531,42 @@ empty, and its wrapper arms the box (a reboot) before running.  "Hours into a bo
 sink names, kernel card count and the codec's `runtime_status` — to turn that estimate into a knee the owner
 can act on, and to test the obvious candidate (the driver's one-second `power_save`) against the data.
 
-## Hub state at end of day
+## Hub state as the afternoon closes
 
+**Deployed and live:** the hub was redeployed at 10:21 after the offline gate passed on the lab box (the run
+that failed an hour earlier had refused my prose-matching pin; after the AST rewrite the gate went green), and
+both boxes answered the page checks on both addresses afterwards (`10.17.90.225=200 10.17.89.81=200` from
+each).  A hub job then ran the selection this afternoon's harness changes touch —
+`-k "sound_applications or time_format or touchpad"` — and came back `status passed`: `job-20261229T100542Z`,
+every artifact the watcher printed `passed/candidate/matched`, and its residue line
+`none: the config tree and the sound state are byte-for-byte and percent-for-percent where the run found them`.
 
-Deployed after the clean gate (`239 passed`, `PYTEST-RC=0`) from the tree at `977c368` - hub code identical to
-`58fe199`, since everything after it is documentation; the live pages carry the corrected
-checklist manifests, the A/B columns, and the reason column - the deploy's needle pass shows `why pytest said=1`
-and `int() argument must be a string=2` on `/run/10.17.90.120/20261229T042757Z-686942`, which is the hub quoting its
-own worst measurement about itself.
+**What the live pages do *not* yet show, said plainly:** `/coverage` still reads 19 automated / 14 not
+automated, because the deployed tree predates `b91cd9b` — the join fix that moves the seconds ids from item 32
+to item 33.  The next gated deploy publishes it (20/13, and item 33 rendering covered by the run above).
+Same for the afternoon's new code: `switch_shapes`, the applet act mode, `probe_streams`'s `muted`, the
+profiles probe and the AST pins are pushed and gated but not deployed.
+
+**Green in the store today:** `20261229T085751Z-9abf52` (touchpad settings, 6/6), `20261229T094749Z-653397`
+(item 29's default terminal, 5/5), `20261229T051302Z-2fb718` (audio, 115/115), and the 33-artifact regression
+run above — every one of them `candidate/matched`, every one with its residue line printed.  The stale-bundle
+incident (`job-20261229T072509Z` on `20261229T072116Z-1020c6`) is still in the store as an incident, because a
+store that quietly forgets its own bad readings is not evidence.
+
+## What still needs a person, and what is owed next
+
+* **Items 27/28's effect halves are manual, and stay manual until someone watches the touchpad.** The settings
+  half is green in the store; what is left is "click behaviour / two-finger scroll work **as expected**", which
+  is a human judgement about a trackpad, and a manual verdict is recorded only by the person who observed it.
+  The hub's `/manual` page takes it: box `10.17.90.120`, your name, items 27 and 28.  Nothing in this harness
+  will write those cells.
+* **Items 22, 33/34/35 and 24's mute half** are each one measurement away, and the measurements are written and
+  gated but not yet run: `probes/sound_device_profiles.py` (needs the card present, so arm-and-reboot first),
+  `probes/time_applet_settings.py --act Seconds --act Date` (needs the key diff, because a key enters a test
+  only after something watched it change), and `probes/sound_apps_rows.py --mute` (works even on a box whose
+  card has faded, since sink inputs live on whatever sink exists).
+* **The baseline side still cannot exist**: it needs an older `cosmic-settings`/`system76-power` `.deb` from
+  the owner, and until then every run is a `candidate` column with an honest blank beside it.
+* **Box audio is a lab problem, not a product finding**: `/tmp/opencode/box-audio-fade-sampler.sh` will produce
+  the curve; if the codec's `runtime_status` goes to `suspended` before the server's device list empties, the
+  `power_save=1` setting is the candidate to change, and that is the owner's call on their hardware.
