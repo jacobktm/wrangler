@@ -48,7 +48,12 @@ COSMIC_IDS: dict[int, list[str]] = {
     28: ["touchpad.settings_two_finger_scroll"],
     29: ["applications.default_terminal_writes_shortcuts", "applications.default_terminal_super_t"],
     30: ["shortcuts.global_x11"],
-    32: ["time.twenty_four_hour_everywhere", "time.seconds_in_preview_and_panel"],
+    32: ["time.twenty_four_hour_everywhere"],
+    #: the seconds halves belong to 33, not 32 - measured against the test file's own words
+    #: (`test_seconds_appear_in_the_settings_preview`: "First half of item 33"), and worth stating because
+    #: the old join over-credited 32 and left 33 rendering as "no test covers this item" **in the same run**
+    #: whose bundle recorded `time.seconds_in_preview_and_panel.panel-on` and `.preview-on` as passed.
+    33: ["time.seconds_in_preview_and_panel"],
     36: ["system.hostname_changes"],
 }
 
@@ -71,6 +76,7 @@ COSMIC_TESTS: dict[int, str] = {
     29: "tests/cosmic-settings/test_default_terminal.py",
     30: "tests/cosmic-settings/test_global_shortcuts_x11.py",
     32: "tests/cosmic-settings/test_time_format.py",
+    33: "tests/cosmic-settings/test_time_format.py",
     36: "tests/cosmic-settings/test_system_hostname.py",
 }
 

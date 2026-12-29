@@ -421,8 +421,7 @@
       "checkbox": "24-hour time takes effect in the Settings preview, the top panel and the lock screen",
       "mode": "automated",
       "items": [
-        "time.twenty_four_hour_everywhere",
-        "time.seconds_in_preview_and_panel"
+        "time.twenty_four_hour_everywhere"
       ],
       "test": "tests/cosmic-settings/test_time_format.py",
       "manual_ids": [],
@@ -434,9 +433,11 @@
       "n": 33,
       "section": "Time & Language - Date & Time",
       "checkbox": "seconds take effect in the preview and on the panel",
-      "mode": "not-automated",
-      "items": [],
-      "test": "",
+      "mode": "automated",
+      "items": [
+        "time.seconds_in_preview_and_panel"
+      ],
+      "test": "tests/cosmic-settings/test_time_format.py",
       "manual_ids": [],
       "decision": "",
       "decided": "",
