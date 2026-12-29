@@ -478,22 +478,29 @@ def _side_cell(entry: Any) -> str:
             f'{esc(_when(entry.get("started")))}</span>')
 
 
-def _targets_form(document: dict[str, Any]) -> str:
+def _targets_form(document: dict[str, Any], *, host: str = "") -> str:
     """The A/B declaration: the expected version and commit per suite, per side.
 
     These stay in the hub's document and are **not** delivered to a box: "which build do we believe this machine
     is on" is a claim about the lab, and writing it into a box's own config would let the box's file be read as
     the hub's belief.  A box that needs different values - a 24.04 machine and a 26.04 machine genuinely differ
-    - sets them in its own profile, which is why these fields are editable per host.
+    - sets them in its own profile, which is why this block is drawn for a host page too.
+
+    It is the only place these fields appear on a page.  Duplicating them in the form below would put two inputs
+    with the same name on one page, and because a blank submission **removes** a setting, the form submitted last
+    would silently decide which build the hub believes a box is on.
     """
     from hub import builds, config as hubconfig
 
-    effective = hubconfig.effective(document)
+    action = "/settings/host" if host else "/settings"
+    effective = hubconfig.effective(document, host) if host else hubconfig.effective(document)
     parts = ['<p class=note>The version and commit a box is expected to be running, per suite and per side.  A '
              'run on a side the box is not on is refused before the box is armed, and the record names both '
              'versions.  Left blank, runs still happen and record what they found, with nothing validating them '
              '- which the run page says out loud.</p>']
-    parts.append('<form method=post action=/settings>')
+    parts.append(f'<form method=post action={action}>')
+    if host:
+        parts.append(f'<input type=hidden name=host value="{esc(host)}">')
     for suite, subject in sorted(builds.SUITE_SUBJECT.items()):
         parts.append(f'<div class=row><b class=note>{esc(suite)}</b>'
                      f'<span class=note>judged package: <code>{esc(subject)}</code>'
@@ -504,8 +511,9 @@ def _targets_form(document: dict[str, Any]) -> str:
             spec = hubconfig.field(path) or {}
             parts.append(_input_for(spec, hubconfig.dig(effective, path)))
         parts.append('</div>')
-    parts.append('<div class=row><input type=submit value="Save the declared builds">'
-                 '<a class=quiet href=/settings>reload</a></div></form>')
+    label = "Save this box's declared builds" if host else "Save the declared builds"
+    parts.append(f'<div class=row><input type=submit value="{label}">'
+                 f'<a class=quiet href=/settings{"?host=" + esc(host) if host else ""}>reload</a></div></form>')
     parts.append('<p class=note>One version per suite and side, and it is the <b>subject</b> package that is '
                  'judged. A COSMIC build stamps each package from its own build - measured on the 24.04 lab box: '
                  '<code>cosmic-settings 1.12.0~1798041764~24.04~93fdf5e</code> beside '
@@ -1385,9 +1393,14 @@ def _form_body(document: dict[str, Any], *, per_host: bool, effective: dict[str,
     common: list[str] = []
     groups: dict[str, list[str]] = {name: [] for name in PROVIDER_SECTIONS}
     for spec in hubconfig.editable_fields(per_host=per_host):
+        if spec.get("scope") == "target":
+            # The declared builds have their own block on both the hub page and a box's page.  Rendering them
+            # here too would put two inputs with the same name on one page, and since a blank submission removes
+            # a setting, whichever form was submitted last would silently decide which build the hub believes a
+            # box is on.
+            continue
         if spec.get("scope") == "hub" and not per_host:
-            # The hub's own socket has its own form.  Rendering it here too would put two inputs with the same
-            # name on one page, and which form was submitted last would silently decide a networking setting.
+            # The hub's own socket has its own form, for the same reason.
             continue
         inherited = hubconfig.dig(defaults, spec["path"]) if per_host else None
         current = hubconfig.dig(effective, spec["path"])
@@ -1508,6 +1521,8 @@ touch a box it is not allowed to touch.</p>""")
                     '<div class=row><input type=submit value="Save this box">'
                     f'<a class=quiet href=/settings>back</a></div></form>')
         body.append(_effective_json(effective, defaults))
+        body.append("<h3>The builds this box is expected to run</h3>")
+        body.append(_targets_form(document, host=editing))
         body.append(f'<form class=inline method=post action=/settings/host/remove>'
                     f'<input type=hidden name=host value="{esc(editing)}">'
                     f'<input type=submit class=quiet value="Remove this box\'s settings"></form>')

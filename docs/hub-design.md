@@ -129,6 +129,31 @@ the page offered it and no code path honoured it, which is the kind of control t
 page. Fresh immutable overlays are still done on the box (`sudo immutable delete/create`, reboot, redeploy) before
 submitting.
 
+### What the lab can put on each side today (measured 2026-12-28)
+
+`apt-cache madison cosmic-settings` and `apt-cache madison system76-power` on `10.17.90.120` each list **exactly one
+version** - the one the box already has - because Pop's archive keeps only its current build.  The build the earlier
+suites ran against (`cosmic-settings 1.12.0~1795559883~24.04~33991c1`) is no longer downloadable from it.  So the
+honest state on that box is: candidate declared, **baseline not installable**, and `/coverage` says *candidate (B)
+only* for its items.  `scripts/switch_build.sh` will exit 12 and print what the archives do carry rather than
+installing something adjacent, and the job says so.
+
+Closing that gap is a lab task, not a code task: the older `.deb` has to be kept where a box can be told to take it
+(the Resources store already publishes inputs by sha256, so a held package there is the natural place, with
+`dpkg -i` as the install step).  Until that exists, an A/B pair in this lab can only be run across *two boxes*, or
+by rebuilding the older commit, and the dashboard saying "one build only" is the correct verdict, not a bug.
+
+### What the lab can and cannot put on each side today (measured 2026-12-28)
+
+`apt-cache madison cosmic-settings` on `10.17.90.120` lists exactly **one** version -
+`1.12.0~1798041764~24.04~93fdf5e`, the one that box has had since it was installed - and the build earlier suites
+ran against (`1.12.0~1795559883~24.04~33991c1`) is not in Pop's archive any more. So for that box the honest state
+is: candidate declared, **baseline not declared**, and `/coverage` says "candidate (B) only" for its items.
+Closing that gap needs the old `.deb` kept somewhere the hub can hand it to a box (the Resources store already
+publishes inputs by sha256, so a held package there is the natural place); `scripts/switch_build.sh` today only
+knows how to ask apt, and it will exit 12 with the list of what the archives *do* carry rather than installing
+something adjacent.
+
 ## Resources (wired 2026-12-28)
 
 

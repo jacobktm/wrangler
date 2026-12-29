@@ -247,6 +247,46 @@ class TestTheSettingsModelIsVisible:
         assert "boxes with their own settings" in html and "llm.timeout" in html
         assert "every box that never overrode it" in html
 
+    def test_no_setting_is_editable_from_two_forms_that_write_the_same_document(self, store):
+        """Two forms writing the same document must not share a name, because a blank submission **removes**.
+
+        This caught a real pair on 2026-12-29: the declared-build inputs appeared both in the A/B block and in the
+        defaults form, and both forms write the universal defaults.  Saving the defaults form - with those boxes
+        blank in the browser - deleted the builds the hub had been told, and nothing on the page would have shown
+        it happening.
+
+        The rule is per destination, not per page: a defaults field and the same field in a box's form share a
+        name legitimately, because one writes the defaults and the other writes `hosts.<box>`.
+        """
+        import re
+
+        from hub import config as hubconfig
+
+        store.save_config({"defaults": {"llm": {"provider": "strata", "strata": {"host": "10.17.89.90"}}},
+                           "hosts": {"10.17.90.120": {}}})
+        for html in (config_page(store, store.load_config()),
+                     config_page(store, store.load_config(), editing="10.17.90.120")):
+            seen: dict[str, int] = {}
+            for form in re.findall(r"<form\b.*?</form>", html, re.S):
+                action = re.search(r'action="?([^ >"]+)', form)
+                host = re.search(r'name=host value="?([^ >"]+)', form)
+                destination = f"{action.group(1) if action else '?'}::{host.group(1) if host else '-'}"
+                for name in set(re.findall(r'name="([^"]+)"', form)):
+                    if not hubconfig.field(name):
+                        continue  # `host` and the rest are form keys, not settings
+                    seen[f"{destination}::{name}"] = seen.get(f"{destination}::{name}", 0) + 1
+            shared = sorted(key for key, count in seen.items() if count > 1)
+            assert not shared, f"{shared} can be submitted twice into one document, last write silently wins"
+
+    def test_a_box_page_declares_its_own_builds(self, store):
+        store.save_config({"defaults": {"llm": {"provider": "strata", "strata": {"host": "10.17.89.90"}}},
+                           "hosts": {"10.17.91.235": {"targets": {"cosmic-settings": {
+                               "candidate": {"version": "2.0.0~1~26.04~abcdef1", "commit": "abcdef1"}}}}}})
+        html = config_page(store, store.load_config(), editing="10.17.91.235")
+        assert "The builds this box is expected to run" in html
+        assert 'value="2.0.0~1~26.04~abcdef1"' in html, "the box's own declaration is what the form offers"
+        assert 'action=/settings/host' in html and 'name=host value="10.17.91.235"' in html
+
 
 class TestTheRestOfTheHub:
     def test_jobs_never_render_a_password(self, store):
