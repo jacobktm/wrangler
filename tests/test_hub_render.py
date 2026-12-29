@@ -12,10 +12,13 @@ with the files behind each one.
 from __future__ import annotations
 
 import json
+import pathlib
 
 import pytest
 
-from hub.render import (box, boxes, config_page, directory_listing, history, index, item, items, jobs,
+from hub import render
+from hub.render import (box, boxes, checklist_item, checklist_page, config_page, directory_listing, history, index,
+                        item, items, jobs,
                         manual_entry, manual_list, resources, run)
 from hub.store import Store
 
@@ -196,8 +199,9 @@ class TestTheStoreIsBrowseable:
     def test_an_item_with_no_verdict_is_still_not_presented_as_a_problem(self, store):
         add_run(store, "10.17.91.235", "r2", manifest=FAILING)
         html = index(store)
-        assert "1 item(s) have a most recent verdict that is not a pass" in html, \
-            "the count is still on the dashboard, it just does not occupy a table"
+        assert "1 test item(s) have a most recent verdict that is not a pass" in html, \
+            "the count is still on the dashboard, it just does not occupy a table - and it now names these as " \
+            "test items, because the dashboard's own item count is the checklist's"
         assert "not a verdict of bad" in html, "and the wording still says what the count does not mean"
 
     def test_a_run_the_hub_only_half_pulled_labels_its_own_counts(self, store):
@@ -462,3 +466,213 @@ class TestAnInterruptedJobHasAWayBack:
 
 
 SCRIPT_TAG = "<script>alert(1)</script>"
+
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+
+
+class TestTheChecklistIsThePrimaryView:
+    """The front page opens on the checklist, in plain words, with the harness's vocabulary one click away.
+
+    The ask, from someone reading the live hub: the primary view for the tests is the checklist - friendly by
+    default, detail accessible.  These pins hold both halves: a checkbox line a person can read, and the item ids,
+    witnesses and evidence reachable but not in the way.
+    """
+
+    def manifests(self, tmp_path):
+        """A miniature `checklists/` directory, so each state word can be pinned exactly.
+
+        The shipped manifests are pinned too (next class), but a fixture is the only way to put an item in each
+        state - covered and passed, covered and failed, covered with no verdict, not covered, manual with a
+        person's record - and check which word the page chooses.  A helper rather than a pytest fixture so the
+        offline shim that pre-checks these pages can call it too.
+        """
+        directory = pathlib.Path(tmp_path) / "checklists"
+        directory.mkdir()
+        (directory / "cosmic-settings.json").write_text(json.dumps({
+            "suite": "cosmic-settings", "items": [
+                {"n": 1, "section": "Sound", "checkbox": "output balance works and not reset by the volume slider",
+                 "friendly": "Balance moving left and right, and surviving a volume change.",
+                 "mode": "automated", "items": ["sound.balance"], "test": "tests/test_sound_balance.py"},
+                {"n": 2, "section": "Sound", "checkbox": "device profiles change and reflect on the main page",
+                 "friendly": "Changing a sound device's profile and the page agreeing with the sound server.",
+                 "mode": "not-automated", "items": [], "test": "", "needs": "no second card on this box"},
+                {"n": 3, "section": "Input Devices - Touchpad", "checkbox": "all scrolling settings work as expected",
+                 "friendly": "Every scrolling setting behaving as labelled, judged by a person's fingers.",
+                 "mode": "manual", "items": [], "manual_ids": ["touchpad.two_finger_scroll"]},
+                {"n": 4, "section": "Sound", "checkbox": "applications using sound appear on the Applications page",
+                 "friendly": "Apps that are playing sound appearing on the Applications sub-page.",
+                 "mode": "automated", "items": ["added.sound_apps_streams_visible"],
+                 "coverage_friendly": "Our test starts two named streams and requires both names to appear on the "
+                                      "Applications sub-page, with the server's stream list as the second witness.",
+                 "test": "tests/test_sound_applications.py"},
+            ]}, indent=2), encoding="utf-8")
+        return directory
+
+    def test_the_front_page_opens_on_the_checklist_not_on_the_runs(self, store, tmp_path):
+        add_run(store, "h", "r1", manifest=FAILED_LATER)
+        html = index(store, checklists=self.manifests(tmp_path))
+        assert "The checklist" in html
+        assert "<h2>The checklist</h2>" in html and html.index("<h2>The checklist</h2>") < \
+            html.index("<h2>Runs</h2>"), \
+            "the checklist is the primary view, so it comes before the runs (the nav says 'Runs' too, which is " \
+            "why this compares the headings, not the words)"
+        assert "Balance moving left and right, and surviving a volume change." in html
+        assert "Apps that are playing sound appearing on the Applications sub-page." in html
+
+    def test_the_front_page_does_not_make_the_reader_learn_the_item_ids(self, store, tmp_path):
+        add_run(store, "h", "r1", manifest=FAILED_LATER)
+        html = index(store, checklists=self.manifests(tmp_path))
+        for vocabulary in ("added.sound_apps_streams_visible", "sound.balance", "touchpad.two_finger_scroll"):
+            assert vocabulary not in html, \
+                f"{vocabulary!r} is the harness's vocabulary; it belongs on the item's detail page, not in the " \
+                "default view"
+
+    def test_each_kind_of_absence_gets_its_own_word(self, store, tmp_path):
+        add_run(store, "h", "r1", manifest={"run_id": "r1", "created": "2026-12-29T09:00:00Z", "status": "failed",
+                                            "summary": {"failed": 1},
+                                            "tests": [{"id": "sound.balance", "status": "failed",
+                                                       "summary": "the ratio did not survive", "evidence": []}]})
+        html = index(store, checklists=self.manifests(tmp_path))
+        assert "no test yet" in html, "item 2 has no test: the page says that rather than showing a blank"
+        assert "no verdict recorded" in html, \
+            "item 4 has a test but this store holds no verdict for it - not a failure, and not a pass"
+        assert ">failed<" in html, "item 1 has a recorded failure and is coloured as one"
+
+    def test_a_persons_manual_record_is_labelled_as_a_persons(self, store, tmp_path):
+        store.create_manual({"id": "man-1", "box": "h", "operator": "rosa", "state": "open",
+                             "started": "2026-12-29T10:00:00+0000", "items": ["touchpad.two_finger_scroll"]})
+        store.update_manual("man-1", verdicts={"touchpad.two_finger_scroll": "works"})
+        html = index(store, checklists=self.manifests(tmp_path))
+        assert "by hand: works" in html
+        assert "a person recorded this; the harness cannot observe it" in html, \
+            "the record is shown, and shown as what it is"
+
+    def test_the_checklist_page_lists_every_item_and_links_its_detail(self, store, tmp_path):
+        html = checklist_page(store, checklists=self.manifests(tmp_path))
+        assert 'href="/checklist/cosmic-settings/1"' in html
+        assert 'href="/checklist/cosmic-settings/4"' in html
+        assert "Every scrolling setting behaving as labelled" in html
+        assert "checkboxes in this suite" in html
+
+    def test_an_item_page_shows_the_words_the_front_page_left_out(self, store, tmp_path):
+        add_run(store, "h", "r1", manifest={"run_id": "r1", "created": "2026-12-29T09:00:00Z", "status": "failed",
+                                            "summary": {"failed": 1},
+                                            "tests": [{"id": "sound.balance", "status": "failed",
+                                                       "summary": "the ratio did not survive",
+                                                       "evidence": [{"path": "items/sound.balance/channels.txt",
+                                                                    "kind": "text", "phase": "witness"}]}]})
+        html = checklist_item(store, "cosmic-settings", "1", checklists=self.manifests(tmp_path))
+        assert "output balance works and not reset by the volume slider" in html, "the checkbox's own words"
+        assert "/bundle/h/r1/items/sound.balance/channels.txt" in html, "the witness behind the verdict"
+        assert "recorded it from machine state" in html
+
+    def test_an_added_test_gets_its_own_written_up_description(self, store, tmp_path):
+        html = checklist_item(store, "cosmic-settings", "4", checklists=self.manifests(tmp_path))
+        assert "What our test does" in html
+        assert "requires both names to appear on the Applications sub-page" in html
+        assert "added.sound_apps_streams_visible" in html
+        assert "No bundle item id is wired" not in html, "this one is wired, so the page must not say it isn't"
+
+    def test_an_item_with_no_test_says_so_in_its_strongest_form(self, store, tmp_path):
+        html = checklist_item(store, "cosmic-settings", "2", checklists=self.manifests(tmp_path))
+        assert "No bundle item id is wired to this checkbox" in html
+        assert "no second card on this box" in html
+
+    def test_an_unknown_item_number_names_the_numbers_that_exist(self, store, tmp_path):
+        html = checklist_item(store, "cosmic-settings", "77", checklists=self.manifests(tmp_path))
+        assert "No item 77" in html and "1, 2, 3, 4" in html
+
+    def test_a_front_page_without_manifests_says_what_is_missing(self, store, tmp_path):
+        html = index(store, checklists=tmp_path / "nowhere")
+        assert "No checklist manifests" in html
+        assert "Runs" in html, "the run-level view survives, because a hub with no manifests still has a store"
+
+    def test_the_nav_offers_the_checklist_as_a_page_of_its_own(self, store, tmp_path):
+        html = index(store, checklists=self.manifests(tmp_path))
+        assert 'href=/checklist' in html or 'href="/checklist"' in html
+
+
+class TestTheShippedChecklistIsReadable:
+    """The real manifests: every checkbox has a sentence, and the tests this project added describe themselves."""
+
+    def test_the_shipped_front_page_reads_as_a_checklist(self, store):
+        html = index(store, checklists=REPO / "checklists")
+        assert "Balance moving left and right, and surviving a volume change." in html
+        assert "Changing the power mode, and the top-panel applet showing the new one." in html
+        assert "Pointing the machine at NVIDIA graphics from Integrated" in html, \
+            "the graphics transitions are 24 of the items, and their lines have to be readable too"
+
+    def test_the_shipped_item_pages_describe_the_tests_this_project_added(self, store):
+        for number in ("20", "23", "24", "25"):
+            html = checklist_item(store, "cosmic-settings", number, checklists=REPO / "checklists")
+            assert "What our test does" in html, f"item {number} is covered by an added test and says nothing"
+        html = checklist_item(store, "cosmic-settings", "24", checklists=REPO / "checklists")
+        assert "no aim on that page has been found" in html, \
+            "the honest half: the mute part of that checkbox is measured and came back negative, and the item " \
+            "page says so"
+
+
+class TestTheChecklistRowSaysWhyNotJustWhatIsMissing:
+    """A column that repeats one generic sentence twenty times gets skipped, so the row quotes the manifest.
+
+    Measured while writing this view: every uncovered item printed "the manifest says nothing covers this
+    checkbox", which told a reader nothing about item 2 (no Bluetooth device in range) versus item 17 (no second
+    display plugged in).  The manifest already holds the reason in `needs`, so the row quotes its first sentence.
+    """
+
+    def _html(self, store, tmp_path, needs):
+        directory = pathlib.Path(tmp_path) / "checklists"
+        directory.mkdir()
+        (directory / "cosmic-settings.json").write_text(json.dumps({"suite": "cosmic-settings", "items": [
+            {"n": 1, "section": "Bluetooth", "checkbox": "device connects",
+             "friendly": "Pairing and connecting a real Bluetooth device from the Bluetooth page.",
+             "mode": "not-automated", "items": [], "test": "", "needs": needs}]}, indent=2), encoding="utf-8")
+        return index(store, checklists=directory)
+
+    def test_the_manifests_own_reason_appears_on_the_row(self, store, tmp_path):
+        html = self._html(store, tmp_path, "**blocked**: adapter is powered but `bluetoothctl devices` is empty")
+        assert "adapter is powered" in html, "the row carries the reason, not a boilerplate sentence"
+        assert html.count("the manifest says no test covers this checkbox") == 0
+
+    def test_a_long_reason_is_cut_short_rather_than_becoming_a_paragraph(self, store, tmp_path):
+        html = self._html(store, tmp_path, "needs " + "a very long explanation " * 30)
+        assert "…" in html
+        assert "a very long explanation a very long explanation a very long explanation a very long explanation " \
+               "a very long explanation a very long explanation a very long explanation" not in html
+
+    def test_an_item_with_no_reason_at_all_still_gets_a_word(self, store, tmp_path):
+        html = self._html(store, tmp_path, "")
+        assert "no test yet" in html and "no test in this project claims this checkbox" in html, \
+            "an item with no reason recorded still gets a word rather than a blank"
+
+
+class TestTheFrontPageKeepsTheHarnessVocabularyOut:
+    """Every bundle id in the shipped manifests must be absent from the front page's checklist.
+
+    Not a style preference: the primary view is for someone who has not read this repository, and the ids are how
+    the harness names its claims.  Listing them here rather than naming three examples is what keeps the rule true
+    when a new item is wired - the day a checkbox gains `added.something_new`, this pin checks the front page still
+    does not print it.
+    """
+
+    def test_no_bundle_id_appears_between_the_checklist_heading_and_the_runs(self, store):
+        html = index(store, checklists=REPO / "checklists")
+        start = html.index("<h2>The checklist</h2>")
+        stop = html.index("<h2>Runs</h2>")
+        section = html[start:stop]
+        vocabulary = set()
+        for suite in ("cosmic-settings", "system76-power"):
+            manifest = json.loads((REPO / "checklists" / f"{suite}.json").read_text(encoding="utf-8"))
+            for entry in manifest["items"]:
+                vocabulary.update(str(name) for name in entry.get("items") or [])
+                vocabulary.update(str(name) for name in entry.get("manual_ids") or [])
+        assert len(vocabulary) >= 40, f"only {len(vocabulary)} ids found; the manifests are not being read"
+        leaked = sorted(name for name in vocabulary if name in section)
+        assert not leaked, f"these ids are the harness's vocabulary and belong on the item's page: {leaked}"
+
+    def test_the_detail_page_shows_what_the_front_page_left_out(self, store):
+        """The other half of the arrangement: the words are hidden, not lost."""
+        html = checklist_item(store, "cosmic-settings", "20", checklists=REPO / "checklists")
+        assert "added.sound_balance_works" in html, "the bundle ids, on the page a reader clicked through to"
+        assert "20261228T215233Z-2c45a6" in html, "the manifest's own reason, quoted here rather than hinted at"

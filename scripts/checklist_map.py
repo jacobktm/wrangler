@@ -39,7 +39,12 @@ COSMIC_IDS: dict[int, list[str]] = {
     12: ["desktop.dock_autohide_immediate"],
     15: ["displays.rearrange_by_dragging"],
     16: ["displays.rearrange_by_dragging"],
+    # The item map states these joins in prose ("**automated** as `added.sound_output_volume`, …", 2026-12-25 runs)
+    # and the join table had nothing for either checkbox, so the coverage page called items 19 and 21 uncovered while
+    # their tests sat green in `tests/cosmic-settings/`.  `join_gaps` now catches that direction too.
+    19: ["added.sound_output_volume", "added.sound_input_volume", "added.sound_volumes_independent"],
     20: ["added.sound_balance_works", "added.sound_balance_after_volume"],
+    21: ["added.sound_amplification_switch", "added.sound_amplification_ceiling"],
     23: ["added.sound_apps_streams_visible"],
     24: ["added.sound_app_volume_only_selected"],
     25: ["added.sound_apps_stream_removal"],
@@ -66,7 +71,9 @@ COSMIC_TESTS: dict[int, str] = {
     12: "tests/cosmic-settings/test_dock_autohide.py",
     15: "tests/cosmic-settings/test_display_rearrange.py",
     16: "tests/cosmic-settings/test_display_rearrange.py",
+    19: "tests/cosmic-settings/test_sound_volume.py",
     20: "tests/cosmic-settings/test_sound_balance.py",
+    21: "tests/cosmic-settings/test_sound_amplification.py",
     23: "tests/cosmic-settings/test_sound_applications.py",
     24: "tests/cosmic-settings/test_sound_applications.py",
     25: "tests/cosmic-settings/test_sound_applications.py",
@@ -109,9 +116,22 @@ def join_gaps(entries: list[dict[str, str]], ids_by_number: dict[int, list[str]]
         ids = ids_by_number.get(number, [])
         verdict = entry.get("doc_verdict", "")
         named = re.findall(r"`([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)`", verdict)
-        if "**wired**" in verdict.lower() and not ids:
-            gaps.append(f"#{number}: the document says **wired** as "
-                        f"{', '.join(named) or 'an id'} and the join table has nothing")
+        # A file named in the verdict (`test_sound_volume.py`) is not a bundle id, and treating it as one would make
+        # this gate cry wolf on every row that cites its test file.  A `setup.*` id names the harness's own
+        # preparation, not the product claim - measured 2026-12-29, item 20's row cites `setup.sound_page` because a
+        # setup failure cascade-failed the balance items - and joining it would credit the checkbox with coverage it
+        # does not have.
+        named = [name for name in named
+                 if not re.search(r"\.(py|md|json|txt|deb|ini|log)$", name) and not name.startswith("setup.")]
+        if "**wired**" in verdict.lower() and not ids and not named:
+            gaps.append(f"#{number}: the document says **wired** and names no id, and the join table has nothing")
+        # The other phrasing the documents use for the same claim - "**automated** as `added.sound_output_volume`" -
+        # was invisible to this gate, and measured 2026-12-29 it had left checkboxes 19 and 21 rendered as
+        # "no test covers this item" while both tests existed and had passed runs recorded in the coverage document.
+        for name in named:
+            if name not in ids:
+                gaps.append(f"#{number}: the document names {name} for this checkbox and the join table does not "
+                            "carry it, so the coverage page cannot join the verdict to the checkbox")
         for id_ in ids:
             test = tests_by_number.get(number, "")
             if not test or not (repo / test).is_file():
@@ -139,6 +159,39 @@ def manual_join_gaps(items: list[dict]) -> list[str]:
     return gaps
 
 
+def plain(text: str) -> str:
+    """Checkbox wording with code formatting removed, which is how a decision entry is keyed.
+
+    The generator keys a system76-power decision by the checkbox's *wording*, and the wording in the document wraps
+    words like `switchable` in backticks.  Treating the raw cell as the key made a decision entry that a person
+    copied straight out of the manifest - where backticks are already stripped - fail to match, silently dropping
+    that entry's mode and prose.  Backticks are formatting, not wording, so both sides are normalised here.
+    """
+    return re.sub(r"`", "", str(text or "")).strip()
+
+
+def unused_decision_gaps(entries: list[dict], consumed: set[str], *, key: str) -> list[str]:
+    """A reviewed decision in `decisions.json` that matched no checkbox, so its prose was dropped in silence.
+
+    Found the same way the other join gaps were: an entry keyed by an item number that no longer exists, or by
+    checklist wording whose text drifted (the generator matches wording exactly).  Nothing else notices - the
+    manifest is still valid JSON, the item still renders, and the mode, the `needs` reason and the friendly line
+    that a person wrote simply do not appear.  A reviewed sentence that lands nowhere is worse than a typo, because
+    a typo is at least visible.
+    """
+    gaps = []
+    for entry in entries:
+        raw = entry.get(key, "")
+        value = plain(raw) if key == "checklist" else str(raw).strip()
+        label = f"{key}={value}" if value else "decision entry with no " + repr(key) + " key: " + json.dumps(entry)[:120]
+        if not value:
+            gaps.append(label + " - nothing to match it against, so this decision is ignored")
+        elif value not in consumed:
+            gaps.append(f"{label} matches no checkbox - its mode, reason and friendly line are dropped "
+                        "(the wording or the numbering moved)")
+    return gaps
+
+
 def cosmic(decisions: dict[str, list[dict[str, str]]]) -> dict:
     """The 36 upstream COSMIC checkboxes, in the order the item map lists them."""
     items = []
@@ -157,14 +210,21 @@ def cosmic(decisions: dict[str, list[dict[str, str]]]) -> dict:
         else:
             mode = entry["map_mode"] if entry["map_mode"] in ("not-automated", "manual") else "unknown"
         items.append({
-            "n": number, "section": entry["section"], "checkbox": entry["checkbox"], "mode": mode,
+            "n": number, "section": entry["section"], "checkbox": entry["checkbox"],
+            # The plain-language line the hub's primary view is built from.  It lives in `decisions.json` with the
+            # mode argument because the manifests are generated: prose written only into a manifest is lost the next
+            # time anyone runs this script, and a checklist row nobody can read is a row nobody reviews.
+            "friendly": decision.get("friendly", ""), "coverage_friendly": decision.get("coverage_friendly", ""),
+            "mode": mode,
             "items": ids, "test": COSMIC_TESTS.get(number, ""),
             "manual_ids": list(decision.get("manual_ids") or []),
             "decision": decision.get("why", ""), "decided": decision.get("decided", ""),
             "needs": decision.get("needs", entry.get("doc_verdict", "")[:200]),
         })
     joins = ([f"cosmic-settings {gap}" for gap in join_gaps(entries, COSMIC_IDS, COSMIC_TESTS)]
-             + [f"cosmic-settings {gap}" for gap in manual_join_gaps(items)])
+             + [f"cosmic-settings {gap}" for gap in manual_join_gaps(items)]
+             + [f"cosmic-settings {gap}" for gap in unused_decision_gaps(
+                   decisions.get("cosmic-settings", []), {str(entry["n"]) for entry in entries}, key="n")])
     return {"suite": "cosmic-settings",
             "source": "https://github.com/pop-os/cosmic-settings/blob/master/TESTING.md",
             "parsed_from": "docs/cosmic-settings-checklist.md (## Item map)",
@@ -173,8 +233,8 @@ def cosmic(decisions: dict[str, list[dict[str, str]]]) -> dict:
 
 def power(decisions: dict[str, list[dict[str, str]]]) -> dict:
     """The system76-power checklist, from the coverage document's own item -> test -> id tables."""
-    by_text = {decision["checklist"]: decision for decision in decisions.get("system76-power", [])}
-    items, seen = [], set()
+    by_text = {plain(decision["checklist"]): decision for decision in decisions.get("system76-power", [])}
+    items, seen, consumed = [], set(), set()
     rows = parse_coverage_tables(DOCS / "checklist-coverage.md",
                                  sections=("CLI checklist", "GNOME Shell checklist"))
     for number, row in enumerate(rows, start=1):
@@ -182,6 +242,7 @@ def power(decisions: dict[str, list[dict[str, str]]]) -> dict:
         if not text or text in seen:
             continue
         seen.add(text)
+        consumed.add(plain(row["checklist"]))
         # The cell holds prose as well as ids: "`cli.graphics_power` (guarded item - see …)".  Backticks go first,
         # because an id wrapped in them is still an id, and anything that is not an id is dropped rather than
         # carried into a coverage row that would then claim a verdict for a name the bundle never records.
@@ -192,9 +253,12 @@ def power(decisions: dict[str, list[dict[str, str]]]) -> dict:
             if re.match(r"^[a-z][a-z0-9_.]*$", token):
                 ids.append(token)
         test = row["test"].strip().strip("`")
-        decision = by_text.get(row["checklist"].strip(), {})
+        decision = by_text.get(plain(row["checklist"]), {})
         items.append({
             "n": number, "section": row.get("section", ""), "checkbox": text,
+            # Reviewed in `checklists/decisions.json`, keyed by the checkbox's own wording, because these manifests
+            # are generated and the hub's primary view is built from this line.
+            "friendly": decision.get("friendly", ""), "coverage_friendly": decision.get("coverage_friendly", ""),
             "mode": decision.get("mode") or ("automated" if ids else "not-automated"),
             "items": ids, "test": test, "manual_ids": list(decision.get("manual_ids") or []),
             "decision": decision.get("why", ""),
@@ -203,7 +267,9 @@ def power(decisions: dict[str, list[dict[str, str]]]) -> dict:
     return {"suite": "system76-power",
             "source": "https://github.com/pop-os/system76-power/blob/master/TESTING.md",
             "parsed_from": "docs/checklist-coverage.md (the item -> test -> id tables)",
-            "join_gaps": [f"system76-power {gap}" for gap in manual_join_gaps(items)],
+            "join_gaps": ([f"system76-power {gap}" for gap in manual_join_gaps(items)]
+                          + [f"system76-power {gap}" for gap in unused_decision_gaps(
+                                decisions.get("system76-power", []), consumed, key="checklist")]),
             "items": items}
 
 

@@ -258,6 +258,11 @@ def rows(manifest: dict[str, Any], index: dict[str, list[dict[str, Any]]],
         hand = [record for name in keys for record in manual_items.get(name, [])]
         out.append({
             "n": item.get("n"), "section": item.get("section"), "checkbox": item.get("checkbox"),
+            # The plain-language line, and (for a checkbox this project covers with its own test) the sentence
+            # describing what that test does.  They travel with the row because the checklist is the hub's primary
+            # view of results: a reader who does not know this repo's vocabulary should be able to read the list,
+            # and `scripts/check_checklist_friendly.py` refuses a manifest whose items cannot be read.
+            "friendly": item.get("friendly") or "", "coverage_friendly": item.get("coverage_friendly") or "",
             "mode": item.get("mode") or "unknown", "test": item.get("test") or "",
             "item_ids": ids, "manual_ids": [str(name) for name in item.get("manual_ids") or []], "decision": item.get("decision") or "", "decided": item.get("decided") or "",
             "needs": item.get("needs") or "",

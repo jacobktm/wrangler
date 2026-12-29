@@ -36,9 +36,16 @@ def entry(number: int, verdict: str) -> dict[str, str]:
 
 class TestTheJoinGate:
     def test_a_wired_claim_the_join_table_has_not_kept_up_with_is_a_gap(self, tmp_path):
-        """The document says a test exists; the join table has nothing, so the page says none does."""
+        """The document says a test exists; the join table has nothing, so the page says none does.
+
+        Two shapes, both refused.  A row that names its id is caught by the rule that compares the document's ids
+        against the table; a row that says only "**wired**" without naming anything is caught here, because there is
+        then nothing to compare and the claim is still unsupported.
+        """
         gaps = checklist_map.join_gaps([entry(23, "**wired** as `added.sound_apps_streams_visible`")], {}, {})
         assert len(gaps) == 1 and "#23" in gaps[0], gaps
+        assert checklist_map.join_gaps([entry(24, "**wired**, first run pending")], {}, {}) == [
+            "#24: the document says **wired** and names no id, and the join table has nothing"]
         assert "added.sound_apps_streams_visible" in gaps[0], ("the message has to name the id the document "
                                                               "already names, or nobody can fix the row")
 
@@ -65,6 +72,58 @@ class TestTheJoinGate:
         assert checklist_map.join_gaps([entry(28, "settings write and read-back")],
                                        {28: ["input.touchpad_scroll_settings_write"]},
                                        {28: "tests/t.py"}, repo=tmp_path) == []
+
+    def test_an_id_the_document_names_for_a_checkbox_must_be_in_the_join_table(self, tmp_path):
+        """The same under-claim in the wording the documents actually use.
+
+        Found by the widened gate on 2026-12-29: checkboxes 19 and 21 say "**automated** as `added.sound_output_volume`"
+        and "… as `added.sound_amplification_switch`" in the item map, and the join table had no row for either, so
+        the coverage page called both uncovered while both tests existed with passed runs recorded in the coverage
+        document.  Only the word "**wired**" used to count as a coverage claim.
+        """
+        gaps = checklist_map.join_gaps([entry(19, "**automated** as `added.sound_output_volume` "
+                                                  "(`tests/cosmic-settings/test_sound_volume.py`)")], {}, {})
+        assert len(gaps) == 1 and "#19" in gaps[0], gaps
+        assert "added.sound_output_volume" in gaps[0]
+        assert "test_sound_volume.py" not in gaps[0], "a test file is not a bundle id, and calling it one would " \
+                                                     "make this gate fire on rows that cite their own test"
+
+    def test_a_setup_id_is_not_coverage_of_a_checkbox(self, tmp_path):
+        """`setup.*` ids name the harness's own preparation, so joining one would invent coverage.
+
+        Item 20's row cites `setup.sound_page` because a setup failure cascade-failed the balance items; that is the
+        reason no verdict stands, not a test that settles the checkbox.
+        """
+        test = tmp_path / "tests" / "t.py"
+        test.parent.mkdir(parents=True, exist_ok=True)
+        test.write_text('ITEM = "added.sound_balance_works"\n', encoding="utf-8")
+        assert checklist_map.join_gaps([entry(20, "no verdict stands: setup failed at `setup.sound_page`")],
+                                       {20: ["added.sound_balance_works"]},
+                                       {20: "tests/t.py"}, repo=tmp_path) == []
+
+
+class TestDecisionsThatMatchNothing:
+    """A reviewed decision whose key matches no checkbox, which drops its prose in silence."""
+
+    def test_a_decision_entry_for_a_number_that_does_not_exist_is_a_gap(self):
+        gaps = checklist_map.unused_decision_gaps([{"n": 77, "mode": "not-automated", "friendly": "x"}],
+                                                  {"1", "2"}, key="n")
+        assert len(gaps) == 1 and "n=77" in gaps[0] and "friendly line are dropped" in gaps[0], gaps
+
+    def test_an_entry_with_no_key_at_all_is_reported_rather_than_ignored(self):
+        gaps = checklist_map.unused_decision_gaps([{"mode": "manual"}], {"1"}, key="n")
+        assert len(gaps) == 1 and "no 'n' key" in gaps[0], gaps
+
+    def test_wording_keys_survive_the_backticks_the_document_wraps_words_in(self):
+        """The manifest stores wording with backticks stripped, so a key copied from it has to match.
+
+        This was not theoretical: a decision entry keyed `Switchable graphics can be queried (switchable / not
+        switchable)` matched no checkbox the first time the friendly gate ran, and the new check said so.
+        """
+        consumed = {checklist_map.plain("Switchable graphics can be queried (`switchable` / `not switchable`)")}
+        assert checklist_map.unused_decision_gaps(
+            [{"checklist": "Switchable graphics can be queried (switchable / not switchable)"}],
+            consumed, key="checklist") == []
 
 
 class TestThisRepositoryPassesItsOwnGate:

@@ -8,6 +8,8 @@
       "n": 1,
       "section": "Network & Wireless - Wi-Fi",
       "checkbox": "disconnect from and connect to a network",
+      "friendly": "Joining and leaving a Wi-Fi network from Settings, with the radio's own answer as the proof.",
+      "coverage_friendly": "",
       "mode": "not-automated",
       "items": [],
       "test": "",
@@ -20,6 +22,8 @@
       "n": 2,
       "section": "Bluetooth",
       "checkbox": "device connects",
+      "friendly": "Pairing and connecting a real Bluetooth device from the Bluetooth page.",
+      "coverage_friendly": "",
       "mode": "not-automated",
       "items": [],
       "test": "",
@@ -32,6 +36,8 @@
       "n": 3,
       "section": "Bluetooth",
       "checkbox": "paired device disconnect & reconnect",
+      "friendly": "Disconnecting and reconnecting a Bluetooth device that is already paired.",
+      "coverage_friendly": "",
       "mode": "not-automated",
       "items": [],
       "test": "",
@@ -44,6 +50,8 @@
       "n": 4,
       "section": "Bluetooth",
       "checkbox": "paired device forget & reconnect",
+      "friendly": "Forgetting a paired Bluetooth device and pairing it again.",
+      "coverage_friendly": "",
       "mode": "automated",
       "items": [
         "appearance.color_mode_applies_per_app_type"
@@ -58,6 +66,8 @@
       "n": 5,
       "section": "Desktop - Wallpaper",
       "checkbox": "clicking a different wallpaper switches to it immediately",
+      "friendly": "Picking a different wallpaper and seeing the desktop change straight away.",
+      "coverage_friendly": "",
       "mode": "not-automated",
       "items": [],
       "test": "",
@@ -70,6 +80,8 @@
       "n": 6,
       "section": "Desktop - Wallpaper",
       "checkbox": "leaving the page and coming back does not change the wallpaper",
+      "friendly": "The wallpaper staying put when you leave the Settings page and come back.",
+      "coverage_friendly": "",
       "mode": "not-automated",
       "items": [],
       "test": "",
@@ -82,6 +94,8 @@
       "n": 7,
       "section": "Desktop - Appearance",
       "checkbox": "dark/light: COSMIC app switches immediately, GNOME app after restart",
+      "friendly": "Dark and light mode: COSMIC apps switch at once, other apps after they restart.",
+      "coverage_friendly": "",
       "mode": "automated",
       "items": [
         "desktop.panel_autohide_immediate"
@@ -96,6 +110,8 @@
       "n": 8,
       "section": "Desktop - Appearance",
       "checkbox": "accent colour",
+      "friendly": "Choosing an accent colour and seeing it applied across the theme.",
+      "coverage_friendly": "",
       "mode": "automated",
       "items": [
         "desktop.panel_autohide_immediate"
@@ -110,6 +126,8 @@
       "n": 9,
       "section": "Desktop - Appearance",
       "checkbox": "roundness, and that it does not change colour mode",
+      "friendly": "Window roundness changing shape without changing the colour mode.",
+      "coverage_friendly": "",
       "mode": "not-automated",
       "items": [],
       "test": "",
@@ -122,6 +140,8 @@
       "n": 10,
       "section": "Desktop - Appearance",
       "checkbox": "interface density",
+      "friendly": "Interface density: larger or smaller controls, measured on the widgets themselves.",
+      "coverage_friendly": "",
       "mode": "not-automated",
       "items": [],
       "test": "",
@@ -134,6 +154,8 @@
       "n": 11,
       "section": "Desktop - Panel (2) and Dock",
       "checkbox": "enable tiling; \"automatically hide panel\" takes effect immediately",
+      "friendly": "Turning tiling on, and 'automatically hide panel' taking effect immediately.",
+      "coverage_friendly": "",
       "mode": "automated",
       "items": [
         "desktop.dock_autohide_immediate"
@@ -148,6 +170,8 @@
       "n": 12,
       "section": "Desktop - Panel (2) and Dock",
       "checkbox": "disable tiling; maximize a window; auto-hide still immediate",
+      "friendly": "Tiling off, a maximized window, and the panel still auto-hiding.",
+      "coverage_friendly": "",
       "mode": "automated",
       "items": [
         "desktop.dock_autohide_immediate"
@@ -162,6 +186,8 @@
       "n": 13,
       "section": "Desktop - Panel (2) and Dock",
       "checkbox": "enable tiling; \"automatically hide dock\" immediate",
+      "friendly": "Turning tiling on, and 'automatically hide dock' taking effect immediately.",
+      "coverage_friendly": "",
       "mode": "automated",
       "items": [],
       "test": "",
@@ -174,6 +200,8 @@
       "n": 14,
       "section": "Desktop - Panel (2) and Dock",
       "checkbox": "disable tiling; maximize; dock auto-hide immediate",
+      "friendly": "Tiling off, a maximized window, and the dock still auto-hiding.",
+      "coverage_friendly": "",
       "mode": "automated",
       "items": [],
       "test": "",
@@ -186,6 +214,8 @@
       "n": 15,
       "section": "Desktop - Panel (2) and Dock",
       "checkbox": "changing position on screen",
+      "friendly": "Moving the dock to another edge of the screen and having it land there.",
+      "coverage_friendly": "",
       "mode": "automated",
       "items": [
         "displays.rearrange_by_dragging"
@@ -200,6 +230,8 @@
       "n": 16,
       "section": "Desktop - Panel (2) and Dock",
       "checkbox": "all Style settings take effect as expected",
+      "friendly": "Every dock style control taking effect the way its label says.",
+      "coverage_friendly": "",
       "mode": "automated",
       "items": [
         "displays.rearrange_by_dragging"
@@ -214,6 +246,8 @@
       "n": 17,
       "section": "Displays",
       "checkbox": "plug in a second display; rearrange by dragging",
+      "friendly": "Adding a second display and rearranging the two by dragging them.",
+      "coverage_friendly": "",
       "mode": "not-automated",
       "items": [],
       "test": "",
@@ -226,6 +260,8 @@
       "n": 18,
       "section": "Displays",
       "checkbox": "display mirroring works",
+      "friendly": "Mirroring one display onto another.",
+      "coverage_friendly": "",
       "mode": "not-automated",
       "items": [],
       "test": "",
@@ -238,9 +274,15 @@
       "n": 19,
       "section": "Sound",
       "checkbox": "output and input volume sliders work independently",
+      "friendly": "Output and input volume sliders working independently of each other.",
+      "coverage_friendly": "Our test presses each volume row where its printed number belongs, then compares that number with the sound server's own per-channel percentage, and presses the other row to check the first device's level is left alone - independence proved in both directions. Where a row's printed number cannot be read plausibly, the test skips and says so rather than guessing: one direction was skipped on 2026-12-29 for exactly that reason.",
       "mode": "automated",
-      "items": [],
-      "test": "",
+      "items": [
+        "added.sound_output_volume",
+        "added.sound_input_volume",
+        "added.sound_volumes_independent"
+      ],
+      "test": "tests/cosmic-settings/test_sound_volume.py",
       "manual_ids": [],
       "decision": "",
       "decided": "",
@@ -250,6 +292,8 @@
       "n": 20,
       "section": "Sound",
       "checkbox": "output balance works and not reset by the volume slider",
+      "friendly": "Balance moving left and right, and surviving a volume change.",
+      "coverage_friendly": "Our test presses the balance row by a fraction of its own track - it prints no number to aim at - then reads the sound server's two channel percentages and its balance line, and requires that ratio to survive a volume press.",
       "mode": "automated",
       "items": [
         "added.sound_balance_works",
@@ -265,9 +309,14 @@
       "n": 21,
       "section": "Sound",
       "checkbox": "amplification toggles work",
+      "friendly": "The amplification (over-volume) toggles working.",
+      "coverage_friendly": "Our test switches the over-volume allowance for one device and reads the setting the settings daemon writes, then raises that device's volume to its new ceiling and requires the page's number and the sound server's own ceiling to agree - 100% off, 150% on. The toggle for the other device is checked to stay untouched, and both are restored afterwards. The witness the checklist predicted, a change in the server's base volume, was measured not to move, so this test does not claim it.",
       "mode": "automated",
-      "items": [],
-      "test": "",
+      "items": [
+        "added.sound_amplification_switch",
+        "added.sound_amplification_ceiling"
+      ],
+      "test": "tests/cosmic-settings/test_sound_amplification.py",
       "manual_ids": [],
       "decision": "",
       "decided": "",
@@ -277,6 +326,8 @@
       "n": 22,
       "section": "Sound",
       "checkbox": "device profiles change and reflect on the main Sound page",
+      "friendly": "Changing a sound device's profile and the Sound page agreeing with the sound server.",
+      "coverage_friendly": "",
       "mode": "not-automated",
       "items": [],
       "test": "",
@@ -289,6 +340,8 @@
       "n": 23,
       "section": "Sound",
       "checkbox": "applications using sound appear on the Applications sub-page",
+      "friendly": "Apps that are playing sound appearing on the Applications sub-page.",
+      "coverage_friendly": "Our test starts two named streams and requires both names to appear on the Applications sub-page, with the server's own stream list as the second witness.",
       "mode": "automated",
       "items": [
         "added.sound_apps_streams_visible"
@@ -303,6 +356,8 @@
       "n": 24,
       "section": "Sound",
       "checkbox": "application volume/mute affects only the selected stream",
+      "friendly": "One app's volume - and mute - affecting only that app's stream.",
+      "coverage_friendly": "Our test moves one stream's slider and re-reads both the other stream's row and the sound server, so 'only the selected stream' is proved in both directions. The mute half has no test yet: no aim on that page has been found that changes the server's mute state.",
       "mode": "automated",
       "items": [
         "added.sound_app_volume_only_selected"
@@ -317,6 +372,8 @@
       "n": 25,
       "section": "Sound",
       "checkbox": "closing a playback stream removes it from the sub-page",
+      "friendly": "A stream that stops playing disappearing from the Applications sub-page.",
+      "coverage_friendly": "Our test stops a stream and requires its row to leave the sub-page, with the server's stream list re-read to show it really closed.",
       "mode": "automated",
       "items": [
         "added.sound_apps_stream_removal"
@@ -331,6 +388,8 @@
       "n": 26,
       "section": "Power & Battery",
       "checkbox": "changing power mode takes effect and is reflected by the top panel applet",
+      "friendly": "Changing the power mode, and the top-panel applet showing the new one.",
+      "coverage_friendly": "",
       "mode": "automated",
       "items": [
         "power.mode_applies_and_shows_in_applet"
@@ -345,6 +404,8 @@
       "n": 27,
       "section": "Input Devices - Touchpad",
       "checkbox": "all click behaviour settings work as expected",
+      "friendly": "Every click-behaviour setting behaving as labelled, judged by a person's fingers.",
+      "coverage_friendly": "",
       "mode": "manual",
       "items": [
         "touchpad.settings_click_behaviour",
@@ -362,6 +423,8 @@
       "n": 28,
       "section": "Input Devices - Touchpad",
       "checkbox": "all scrolling settings work as expected",
+      "friendly": "Every scrolling setting behaving as labelled, judged by a person's fingers.",
+      "coverage_friendly": "",
       "mode": "manual",
       "items": [
         "touchpad.settings_two_finger_scroll"
@@ -378,6 +441,8 @@
       "n": 29,
       "section": "Applications",
       "checkbox": "changing the default terminal affects Super-T",
+      "friendly": "Setting the default terminal, and Super-T opening that terminal.",
+      "coverage_friendly": "",
       "mode": "automated",
       "items": [
         "applications.default_terminal_writes_shortcuts",
@@ -393,6 +458,8 @@
       "n": 30,
       "section": "Applications",
       "checkbox": "global shortcuts in X11 applications work (e.g. Discord)",
+      "friendly": "Global keyboard shortcuts still working inside X11 applications.",
+      "coverage_friendly": "",
       "mode": "user-stand-in",
       "items": [
         "shortcuts.global_x11"
@@ -407,6 +474,8 @@
       "n": 31,
       "section": "Time & Language - Date & Time",
       "checkbox": "changing time zone works",
+      "friendly": "Changing the time zone, and the system following it.",
+      "coverage_friendly": "",
       "mode": "not-automated",
       "items": [],
       "test": "",
@@ -419,6 +488,8 @@
       "n": 32,
       "section": "Time & Language - Date & Time",
       "checkbox": "24-hour time takes effect in the Settings preview, the top panel and the lock screen",
+      "friendly": "24-hour time showing in the Settings preview, the top panel and the lock screen.",
+      "coverage_friendly": "",
       "mode": "automated",
       "items": [
         "time.twenty_four_hour_everywhere"
@@ -433,6 +504,8 @@
       "n": 33,
       "section": "Time & Language - Date & Time",
       "checkbox": "seconds take effect in the preview and on the panel",
+      "friendly": "Clock seconds appearing in the preview and on the panel.",
+      "coverage_friendly": "",
       "mode": "automated",
       "items": [
         "time.seconds_in_preview_and_panel"
@@ -447,6 +520,8 @@
       "n": 34,
       "section": "Time & Language - Date & Time",
       "checkbox": "first day of week takes effect in the Calendar applet",
+      "friendly": "First day of week changing what the Calendar applet shows.",
+      "coverage_friendly": "",
       "mode": "not-automated",
       "items": [],
       "test": "",
@@ -459,6 +534,8 @@
       "n": 35,
       "section": "Time & Language - Date & Time",
       "checkbox": "turning date on/off for the applet works",
+      "friendly": "Turning the clock applet's date display on and off.",
+      "coverage_friendly": "",
       "mode": "not-automated",
       "items": [],
       "test": "",
@@ -471,6 +548,8 @@
       "n": 36,
       "section": "System & Accounts - About",
       "checkbox": "changing hostname works (check terminal prompt)",
+      "friendly": "Changing the hostname, and the terminal prompt following it.",
+      "coverage_friendly": "",
       "mode": "automated",
       "items": [
         "system.hostname_changes"

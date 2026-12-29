@@ -69,6 +69,30 @@ checklist itself, on `/coverage`:
 A run also records *which checklist revision* it is a claim against - the manifests' digest and each suite's item
 count at the time (`meta.checklist`) - because "the Sound items pass" means different things in different months.
 
+### The checklist is the default view, in plain words (changed 2026-12-29)
+
+Asked after reading the live hub: "the primary view for the tests should be the checklist ... we want a user
+friendlier default primary view of results, more details should be accessible." So:
+
+* **`/` opens on the checklist.** One line per checkbox, grouped by section: the item in a plain sentence, its
+  state, and a `detail` link. The harness's vocabulary - `added.sound_apps_streams_visible`, `sound.balance` - is
+  deliberately absent from that page; a pin fails if an item id appears there.
+* **`/checklist`** is the same list on its own, and **`/checklist/<suite>/<n>`** is one item's page: the checkbox's
+  own upstream wording, what our test does when the coverage is ours, the decision prose, what the item still
+  needs, the verdicts recorded under each bundle id, the runs they came from, and the evidence files.
+* **Every item carries a `friendly` line, and every item covered by a test this project added (`added.*`) also
+  carries `coverage_friendly`** - what that test actually checks, including the half of the checkbox it does not
+  settle. `scripts/check_checklist_friendly.py` (in `hooks/pre-commit`) refuses an item with no such line, a line
+  that is a fragment, a line that is the checkbox cell copied, a line that contains code identifiers, and an added
+  test with no description. Its 11 pins cover each of those shapes.
+* **The state column distinguishes its absences and quotes the reason.** `failed`/`passed`/`unknown` come from the
+  store; `no test yet`, `no verdict recorded`, `needs a person`, `needs a stand-in` and `by hand: <verdict>` come
+  from the manifest and the manual registry. Where the manifest holds a reason (`needs`), the row quotes its first
+  sentence - "nothing is paired or in range", "no second card on this box" - because the first version printed one
+  generic sentence under twenty rows, which is the kind of column readers stop reading.
+* **Runs moved below the checklist** (newest five, with the full page one link away). A run is how a checklist line
+  reaches its proof, so it stays on the front page - it is no longer the front page's organising idea.
+
 ## The A/B pair: which build a run is a claim about (wired 2026-12-28)
 
 A regression checklist is a comparison. "Passes" is meaningless until the same item has a verdict on the
@@ -144,6 +168,14 @@ answer. The hub stores that answer per box (dated), and only when it says *this 
 `/box/<host>` put the control there. `harness/provision` also builds the commands, reading each verb's `--help`
 off the box: the installed CLI on `10.17.90.120` is 0.1.0 and takes `create NAME [FROM]`, while the lab's
 reference man page describes 0.5.0's `create NAME --from SOURCE`, so grammar is parsed rather than remembered.
+
+**Today only the lab boxes that were set up that way run the scheme, and that is the reason for the design.** The
+hub never assumes an image layout: a plain install is classified `plain` and gets no overlay control at all, a box
+with the tool but not the scheme is `tool-without-overlay`, and a box the hub has never asked is offered nothing.
+So when another machine adopts the immutable overlay scheme, nothing in this project changes - the next question
+the hub asks it returns an overlay root and the verbs, and the control appears on that box's page. The same rule
+that keeps the harness portable across Pop!_OS releases is what keeps this feature from becoming a second,
+private lab.
 
 A reprovision job (`kind: reprovision`) is refused before it opens a connection unless: the address is a lab box,
 the hub is idle (it reboots the machine the next run would use), the plan is one the hub names, the stored record

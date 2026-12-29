@@ -158,7 +158,8 @@ document.addEventListener('input', function (e) {
 
 NAV = (
     ("/", "Dashboard"),
-    ("/history", "History"),
+    ("/checklist", "Checklist"),
+    ("/history", "Runs"),
     ("/coverage", "Coverage"),
     ("/items", "Items"),
     ("/boxes", "Boxes"),

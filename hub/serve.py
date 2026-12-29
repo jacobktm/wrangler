@@ -83,6 +83,12 @@ class Handler(BaseHTTPRequestHandler):
         store = self.hub.store
         if not parts:
             self._page(render.index(store, checklists=self.hub.repo / "checklists"))
+        elif parts[0] == "checklist" and len(parts) == 1:
+            self._page(render.checklist_page(store, checklists=self.hub.repo / "checklists"))
+        elif parts[0] == "checklist" and len(parts) == 2:
+            self._page(render.checklist_page(store, checklists=self.hub.repo / "checklists", suite=parts[1]))
+        elif parts[0] == "checklist" and len(parts) == 3:
+            self._page(render.checklist_item(store, parts[1], parts[2], checklists=self.hub.repo / "checklists"))
         elif parts[0] == "coverage":
             self._page(render.coverage(store, checklists=self.hub.repo / "checklists"))
         elif parts[0] == "box" and len(parts) == 2:

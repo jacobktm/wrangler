@@ -872,7 +872,7 @@ and the pointer sentence in their place.  A pin that demanded clutter now forbid
 ## A box can be freshened by the hub, if the box says so
 
 The ask: "if it detects an install with my immutable functionality, it should have the capability of
-reprovisioning the system for other tests."  The lab boxes already run that scheme - `10.17.90.120`'s root is
+reprovisioning the system for other tests."  The lab boxes that have been set up that way run the immutable BTRFS overlay scheme - `10.17.90.120`'s root is
 `/dev/nvme0n1p2[/@overlay-test]`, btrfs, `rootflags=subvol=@overlay-test` - and until today the hub's own page
 said a fresh overlay was "not something this hub does yet".  It is now, under the rule that kept the framework
 portable in the first place (recorded 2026-12-27): **ask the box, never assume the image design**.
@@ -938,3 +938,211 @@ caught four things I had written wrong, none of which was the product:
 
 The shim is not a test runner and does not replace the pytest run on the box; it is what makes that run mean
 something the first time.
+
+## The plan probe ran on the box, and the box corrected two of my rules
+
+Both fixes came from running `probes/provisioning_state.py --plan …` against the *installed* CLI, which is the only
+way either of them could have been found: every offline pin passed against fixtures copied out of this box's
+`--help`, and both bugs were in what I had concluded from those fixtures.
+
+**`create` takes its source *last*, and my planner put it first.** The box prints:
+
+    Usage: immutable create <NAME> [FROM]
+
+so a freshen of `@base` into `campaign-a` is `immutable create campaign-a @base`. The first planner appended the
+source and then the name, because the man page in the lab's reference material (a newer 0.5.0) writes the same
+intent as `create <NAME> --from <SOURCE>`; the plan the box printed back was
+
+    will run: immutable create @base campaign-a
+
+- an overlay *named* `@base`, snapshotted from a source that does not exist yet. Nothing ran, because the probe
+  only prints plans, and that is the whole reason the probe exists. The planner now fills positional **slots** by
+  meaning in the order the usage line prints them (`<NAME>` → the name, `[FROM]`/`<FROM>` → the source), refuses a
+  slot it has no value for (`[PARTITION]`) instead of skipping it, and refuses a required positional source that
+  was not named. Re-run on the box after the fix: `immutable create campaign-a @base`.
+
+**A refused plan still advertised a runnable step.** `--plan reset --name test` on a box standing in `test` was
+refused correctly, and the JSON said:
+
+    "argv": [], "runnable": true, "purpose": "delete and re-snapshot 'test' from @base"
+
+The blanking and the flag were computed in the wrong order, so a consumer that read `runnable` (which is exactly
+what a hub job would naturally read) would have acted on a refused plan. Now a refused plan marks **every** step
+`runnable: false`, keeps the command it declined to run under `withheld` so the page can show it, and the hub's
+job loop gates on `runnable` rather than re-deriving its own rule - two definitions of one rule is how the flag
+and the argv disagreed in the first place. The probe prints the three kinds of step apart (`will run`, `hub does:
+reboot`, `NOT RUN: <withheld command>`) because one word for all three blurs them.
+
+**Privilege is a route, not a gate, and one probe cannot find it.** This box answers both `sudo -n true` and
+`sudo -n immutable status` with `sudo: a password is required`. An *armed* box in this lab grants the harness's
+own helpers passwordlessly without granting `immutable` at all. So a single privilege probe answers a question
+nobody asked, and had been hiding the action on a box that genuinely has it: detection now asks **both** (a
+blanket grant and the verb itself) and records which of three routes applies - `passwordless`,
+`passwordless-for-other-commands`, or `passphrase-required`. The action is offered regardless, because the job
+carries a passphrase to `sudo -S` on **stdin** - the route `scripts/reboot_box.sh --pass-stdin` already uses - and
+a job that reaches a passphrase route without one stops before its first verb, with the box's own note in the
+reason. Nothing about a passphrase ever goes in a command line, where it would sit in the box's process list for
+the whole plan.
+
+103 pins pass offline (33 detection/grammar, 27 hub-side provisioning, 43 render/store); the grammar and the
+refusal were then re-checked against the box, which is where both bugs had actually been hiding.
+
+## Item 24's mute half: measured twice, negative, with the aims named
+
+`probes/sound_apps_rows.py --set 35 --mute` (and again with `--open`) ran twice on the corrected tree with both
+streams capped at 35%. The page draws two rows and the harness reads each row's slider value from the widget, not
+from OCR: `slider 'probe-stream-a' value 35 … band=[2727, 321, 635, 25]`. Every candidate aim left the server
+untouched:
+
+    'probe-stream-a' icon left of the name @ [2705, 333]: click sent; muted False -> False
+    'probe-stream-a' leftmost word on the row ('©') @ [2733, 332]: click sent; muted False -> False
+    'probe-stream-a' right edge of the row @ [3348, 333]: click sent; muted False -> False
+    (same three for 'probe-stream-b' at y 382)
+
+and the row-opening question came back the same way: right-edge, centre and name aims each left the page at
+`words 11 -> 11`, `appeared []`, no balance row. So on **this** build the Applications page has a per-application
+volume slider and no per-application mute or expander at any aim the harness has measured. That is a real answer
+about the software, not a gap in the harness - the aims are named, the server's `Mute:` line is the witness, and
+both runs are in bundles.
+
+Two things worth recording so the next reader does not repeat them: `--settle` is **not** an option of
+`sound_apps_rows.py` (that command line was mine, and argparse refused it before measuring - a clean refusal is
+worth more than a silent default), and the earlier off-page aims in this probe were a box-arithmetic error, since
+`read_page` boxes are `(text, x, y, w, h)` and the old code read them as corners.
+
+## The fade sampler's `devices` column is broken, and what it did show
+
+`/home/system76/audio-fade.log` holds 40 samples at 120s, `power_save=1` throughout, `uptime=22s → 4703s`:
+
+* `devices=[]` in **every** sample, including the first at 22s of uptime. A column that is empty at 22 seconds is
+  a broken query, not a fact about the box - and the same box named two cards over `pactl list cards` two hours
+  later. The sampler scrapes `wpctl status` between `/Audio/` and `/Video/` with a pattern that matches nothing on
+  this box's output. Nobody should read "the card disappeared" out of that column; the re-read version of the same
+  question uses `pactl list cards short`, whose format was checked first.
+* `codec_runtime` does move, and that is the column worth keeping: `suspended,active,suspended` at 22s and 142s,
+  then `suspended,suspended,suspended` from 262s to 4703s.
+* the clock in this log belongs to whichever boot produced each line: the box I probed at 16:52 reported
+  `boot: 2026-12-29 08:20:15`, while this log's first line is `15:20:38Z uptime=22s`. A sampler that survives a
+  reboot keeps writing, so a "fade curve" is a **per-boot** curve and has to be read with the boot it started in.
+
+So the `power_save=0` question is narrowed to one measurable thing: does a playing stream wake the codec from
+`suspended`, or does the codec stay suspended and audio come out of a path that has to be warmed some other way?
+
+### Measured: a stream wakes it, two hours into a boot, with `power_save=1`
+
+`/tmp/opencode/box-codec-wake.sh` ran on `10.17.90.120` at **uptime 6036 s** - long past the point where the old
+sampler claimed the audio had faded - with the sampler's broken column replaced by queries whose output format was
+checked first (`pactl list cards short`, `pactl list sinks short`, `/sys/bus/hdaudio/devices/*/power/runtime_status`):
+
+| moment | cards | codecs (`C0D0,C1D0,C1D2`) | sink inputs |
+| --- | --- | --- | --- |
+| idle, t0 | both present | `suspended, suspended, suspended` | 0 |
+| two quiet streams playing, t+8s | both present | `suspended, **active**, suspended` | 2 |
+| still playing, t+23s | both present | `suspended, **active**, suspended` | 2 |
+| streams stopped, t+35s | both present | `suspended, suspended, suspended` | 0 |
+| t+60s, t+120s | both present | `suspended, suspended, suspended` | 0 |
+
+Three conclusions, and they change what the harness needs:
+
+1. **The card never disappears with boot age.** Both PipeWire cards were present at 6036 s, and both sinks - in
+   state `SUSPENDED`, which is runtime power management, not absence. The old `devices=[]` column was a broken
+   query, and the "audio fades as a boot ages" story was never about the card going away.
+2. **A stream wakes the codec on demand.** The Intel PCH codec went `suspended → active` inside 8 seconds of two
+   streams starting, and back within about 14 seconds of them stopping. So `power_save=0` is **not** needed for
+   this harness's audio items: they already start streams, and the witness that matters is read *while a stream is
+   playing*. The owner's `power_save` question closes as "leave it at 1"; the requirement it puts on the harness is
+   ordering, not kernel parameters - measure during playback, not after.
+3. **`wpctl` and `pactl` are not interchangeable, not even for identity.** `wpctl status` prints its devices as
+   `48. HDA NVidia  [alsa]` - the bracket holds the **driver**, so the old sampler's pattern, which expected a
+   volume like `[0.58]`, matched nothing in the Devices section (that bracket form appears under Sinks). And the
+   two tools number separately: the same box showed `wpctl` sinks `35`/`60` against `pactl list sinks short`
+   indices `60`/`61`. A witness that mixes one tool's id with the other's would aim at nothing, so the harness's
+   sound witnesses stay on `pactl` and name streams by `media.name`, not by index.
+
+## The checklist is the front page, and every item now has to be readable
+
+Two asks in one message: "the primary view for the tests should be the checklist ... a user friendlier default
+primary view of results, more details should be accessible", and "if we've added any tests to the checklist we
+should write up a friendly checklist item for what it's testing". Both are now enforced by data and a gate rather
+than by care.
+
+**What moved.** `/` no longer opens on run tables: it opens on the checklist, grouped by section, one line per
+checkbox - the item in a plain sentence, its state, and a detail link. The run rows went below it (newest five,
+the full list one click away), because a run is how a checklist line reaches its proof, not the thing the page is
+about. `/checklist` is the same list on its own and `/checklist/<suite>/<n>` is the detail page, which is where the
+harness's vocabulary went: the upstream checkbox wording, the bundle ids, the verdicts under each id, the runs, the
+evidence files, the decision prose. A pin fails if an item id such as `added.sound_apps_streams_visible` appears on
+the front page.
+
+**What was written.** 71 checklist items - 36 COSMIC Settings, 35 system76-power - each got a `friendly` sentence,
+including the 24 graphics-mode transitions and 6 brightness items whose checkbox text is a fragment nobody
+unfamiliar with the repo can read (`Integrated → NVIDIA`). The four items covered by tests *this project* added
+(`added.sound_balance_works`, `added.sound_balance_after_volume`, `added.sound_apps_streams_visible`,
+`added.sound_app_volume_only_selected`, `added.sound_apps_stream_removal`) also got `coverage_friendly`: what our
+test does, said honestly - item 24's line states that the mute half has no test because no aim on that page has
+been found that changes the server's mute state, which is today's measured result.
+
+**The gate, so it cannot rot.** `scripts/check_checklist_friendly.py`, wired into `hooks/pre-commit`, refuses: an
+item with no `friendly`; a fragment (no sentence ending, under 25 characters); a 240-plus-character paragraph in a
+row meant to be scanned; the checkbox cell copied instead of translated; code identifiers or backticks in the
+friendly line (that line exists precisely for a reader who does not know the ids); and an `added.*` coverage with
+no written-up description, or one too short to name both the action and the witness. 11 pins cover each shape from
+both directions, and the gate reports the item by number:
+
+    check_checklist_friendly: OK - 71 checklist items all read as sentences, 4 of them covered by
+    an added test and described in words
+
+**One thing the first render taught me.** The state column originally printed the same sentence under every
+uncovered item - "the manifest says nothing covers this checkbox; the reason is on its detail page" - about twenty
+times, which is noise that trains a reader to skip the column. The manifest already holds the real reason in
+`needs`, so the row now quotes its first sentence: *nothing is paired or in range*, *no second card on this box*,
+*the box's only link is Wi-Fi*. A row that repeats a boilerplate sentence is a row that says nothing; a row that
+quotes the reason is a row a person can act on. Pinned both ways, including the case with no reason at all, which
+still gets a word rather than a blank.
+
+**Vocabulary, kept honest.** The dashboard's counts now say which level they describe: `{settled}/{checkboxes}
+checklist items with a verdict` at the top, and below it "N **test** item(s) have a most recent verdict that is not
+a pass" - because a checklist checkbox and a bundle item id are not the same unit, and the earlier wording let a
+reader add the two numbers together.
+
+## Making the checklist readable turned up fifteen tests that answer no checkbox
+
+The friendly-line work had a side effect nobody expected: writing the gate that describes what our own added tests
+check also made it possible to ask the reverse question - **which ids does this project's code emit that no checkbox
+claims?** Fifteen, and they split into two kinds, both worth recording because they are different facts.
+
+**Coverage the checklist never asks for (three).** `added.panel_size_slider` and `added.panel_opacity_slider`
+(`tests/cosmic-settings/test_panel_sliders.py`) exercise the panel's size and opacity controls; COSMIC Settings'
+`TESTING.md` has no panel-size or transparency checkbox, so those two tests answer a question the upstream list
+never asks. `added.display_overlap_gap` (`tests/cosmic-settings/test_display_overlap_gap.py`) measures the gap left
+between two displays after a rearrange, which is finer than the one line upstream does have about rearranging by
+dragging. All three have runs recorded in `docs/checklist-coverage.md` - they are real work whose results reach the
+store and then never reach the checklist.
+
+**Evidence ids that assert nothing (the rest).** `added.sound_page_rows`, `added.sound_rows`, `added.applications_page`,
+`added.touchpad_page`, `added.window_placement`: page-state dumps and geometry readings recorded beside a verdict,
+not claims in their own right. Left unnamed they would have looked like missing coverage, which is a different kind of
+wrong.
+
+Both kinds are now declared in `checklists/beyond-checklist.json`, one id per line with a sentence saying what it
+measures and why no checkbox asks for it. `scripts/check_checklist_friendly.py` refuses an `added.*` id that is
+neither joined to a checkbox nor declared there, and refuses a declaration whose reason is shorter than a sentence,
+and refuses a declaration that has gone stale because the join was later added. The scan looks at probes, drivers and
+the suite tests under `tests/<suite>/` - not the harness's own unit tests, which fabricate bad ids on purpose, as
+this gate's pins do.
+
+**And a join that the documents already stated, which the table had lost.** Item 19 ("output and input volume sliders
+work independently") and item 21 ("amplification toggles work") say in `docs/cosmic-settings-checklist.md` that they
+are covered - "**automated** as `added.sound_output_volume`…", "**automated** as `added.sound_amplification_switch`
+and `added.sound_amplification_ceiling`" - and the hand-kept join table had no row for either. So the coverage page
+called both checkboxes uncovered while their tests existed and had passed runs written up two sections away.
+`COSMIC_IDS`/`COSMIC_TESTS` now carry items 19 and 21, both got a `coverage_friendly` write-up like the other
+added-test items, and the join gate was widened: an id named in a checkbox's own document line must be in the join
+table, not just an id introduced by the word "**wired**". Two exclusions keep that gate honest rather than noisy - a
+test file cited by a row (`test_sound_volume.py`) is not a bundle id, and a `setup.*` id names the harness's own
+preparation, never the product claim, so joining one would invent coverage (item 20's row cites `setup.sound_page`
+exactly because a setup failure is why no verdict stands).
+
+**One line of prose was wrong on the box-side probe, and is fixed here rather than there.** The provisioning probe's
+plan output labels steps `will run` / `hub does` / `NOT RUN:`, and a refused plan now marks *every* step not runnable
+- the earlier version left the reboot step looking runnable, which is the kind of thing a person reads as permission.

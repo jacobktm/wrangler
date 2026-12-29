@@ -102,6 +102,79 @@ class TestTheHubAsksItsBoxes:
         html = box(store, "10.17.90.120")
         assert 'action="/box/10.17.90.120/reprovision"' in html
         assert "name=confirm" in html, "a destructive action asks the name back"
+        assert 'name=password type=password' in html, \
+            "a box that asks for a passphrase has to be able to be given one, and not in a visible field"
+        assert "never put in a command line" in html, "the page says where the passphrase goes"
+
+    def test_the_page_says_how_this_box_grants_root(self, store):
+        record = dict(OVERLAY, collected="2026-12-29T09:00:00+0000", privileged=False,
+                      root_access={"mode": "passphrase-required",
+                                   "note": "the box asks for a passphrase; the job supplies it on stdin"})
+        store.save_provisioning("10.17.90.120", record)
+        html = box(store, "10.17.90.120")
+        assert "passphrase-required" in html and "supplies it on stdin" in html
+        assert "yes" not in html.split("root for its overlay verbs")[1][:80], \
+            "the page must not answer this with a bare yes/no that hides which route applies"
+
+
+class TestHowTheJobAsksForRoot:
+    """The box decides the route, because the box decides what `sudo` means.
+
+    Measured here: an armed lab box grants the harness's helpers without granting `immutable`, so a blanket
+    `sudo -n true` answer would have said "privileged" while the verb still needed a passphrase - and the other
+    way round, a blanket "no" would have hidden an action the box actually performs passwordlessly.
+    """
+
+    def test_a_box_that_runs_the_verb_passwordlessly_gets_sudo_n(self):
+        command, stdin = worker._privileged_command(["immutable", "switch", "@campaign"],
+                                                    {"privileged": True}, {})
+        assert command == "sudo -n immutable switch @campaign" and stdin == ""
+
+    def test_a_box_that_asks_for_a_passphrase_gets_it_on_stdin_not_in_the_command(self):
+        command, stdin = worker._privileged_command(["immutable", "create", "@base", "@campaign"],
+                                                    {"privileged": False, "root_access": {"mode": "x"}},
+                                                    {"GUI_TESTING_SSH_PASSWORD": "hunter2"})
+        assert command.startswith("sudo -S -p '' ") and "hunter2" not in command, \
+            "a passphrase in a command line sits in the box's process list for the whole plan"
+        assert stdin == "hunter2\n"
+
+    def test_a_box_that_needs_a_passphrase_the_job_does_not_have_refuses(self):
+        command, reason = worker._privileged_command(["immutable", "create", "@base", "@campaign"],
+                                                     {"privileged": False,
+                                                      "root_access": {"mode": "passphrase-required",
+                                                                      "note": "the box asks"}}, {})
+        assert command is None and "passphrase" in reason
+
+    def test_quoting_is_the_box_argv_not_a_shell_string(self):
+        """A name with a shell metacharacter in it stays an argument."""
+        command, _ = worker._privileged_command(["immutable", "delete", "campaign; rm -rf /"],
+                                                {"privileged": True}, {})
+        assert command == "sudo -n immutable delete 'campaign; rm -rf /'"
+
+    def test_a_refused_root_route_is_recorded_on_the_job(self, store, monkeypatch):
+        record = dict(OVERLAY, privileged=False, root_access={"mode": "passphrase-required",
+                                                              "note": "the box asks"})
+        plan = {"kind": "fresh-overlay", "refused": [], "expected": {"overlay": "campaign-a"},
+                "steps": [{"argv": ["immutable", "create", "campaign-a", "@base"], "purpose": "snapshot",
+                        "runnable": True}]}
+        answers = [marked(record), marked(record, plan)]
+        calls = []
+
+        def fake(*a, **k):
+            answer = answers[min(len(calls), len(answers) - 1)]
+            calls.append(1)
+            return {"value": answer, "rc": 0, "error": ""}
+
+        monkeypatch.setattr(worker, "remote_value", fake)
+        monkeypatch.setattr(worker, "run_command", lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("a verb ran without the passphrase the box asked for")))
+        monkeypatch.setattr(worker, "reboot_box", lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("a reboot happened with no verb run")))
+        outcome = worker.reprovision_box(
+            store, {"id": "job-7", "kind": "reprovision", "host": "10.17.90.120", "plan": "fresh-overlay",
+                    "overlay": "campaign-a", "source": "@base", "confirm": "campaign-a"}, env={})
+        assert not outcome["ok"] and "carries none" in outcome["error"]
+        assert store.job("job-7")["state"] == "failed"
 
     def test_a_plain_box_is_told_why_nothing_is_offered(self, store):
         store.save_provisioning("10.17.90.235", dict(PLAIN, collected="2026-12-29T09:00:00+0000"))
@@ -185,10 +258,12 @@ class TestAReprovisionRefusesBeforeItTouchesAnything:
         after["root"] = dict(after["root"], subvol="/@overlay-campaign-a", subvolid="291")
         answers = [marked(OVERLAY), marked(OVERLAY, {"kind": "fresh-overlay", "refused": [], "expected":
                                                      {"overlay": "campaign-a"},
-                                                     "steps": [{"argv": ["immutable", "create", "@base",
-                                                                        "campaign-a"], "purpose": "snapshot"},
+                                                     "steps": [{"argv": ["immutable", "create", "campaign-a",
+                                                                        "@base"], "purpose": "snapshot",
+                                                               "runnable": True},
                                                                {"argv": ["immutable", "switch", "campaign-a"],
-                                                                "purpose": "point the boot at it"}]}),
+                                                                "purpose": "point the boot at it",
+                                                                "runnable": True}]}),
                    marked(after)]
         calls = []
 
@@ -215,7 +290,8 @@ class TestAReprovisionRefusesBeforeItTouchesAnything:
 
     def test_a_box_that_does_not_come_back_is_a_failure_a_person_can_act_on(self, store, monkeypatch):
         plan_doc = {"kind": "switch", "refused": [], "expected": {"overlay": "recovery"},
-                    "steps": [{"argv": ["immutable", "switch", "recovery"], "purpose": "point the boot at it"}]}
+                    "steps": [{"argv": ["immutable", "switch", "recovery"], "purpose": "point the boot at it",
+                               "runnable": True}]}
         answers = [marked(OVERLAY), marked(OVERLAY, plan_doc)]
         calls = []
 
@@ -234,13 +310,45 @@ class TestAReprovisionRefusesBeforeItTouchesAnything:
         assert not outcome["ok"] and "did not come back" in outcome["error"]
         assert "needs a person" in store.job("job-1")["note"]
 
+    def test_a_step_the_box_did_not_mark_runnable_is_never_run(self, store, monkeypatch):
+        """`runnable` is the box's judgement, and the hub reads it instead of re-deriving its own.
+
+        The refused-plan bug measured on the box (`runnable: true` on a step the planner had refused) shows what
+        two definitions of one rule do; this pins the consumer side, so a step that carries argv but was not
+        offered is not executed, and neither is a `<placeholder>` the hub performs itself.
+        """
+        plan_doc = {"kind": "switch", "refused": [], "expected": {"overlay": "test"},
+                    "steps": [{"argv": ["immutable", "delete", "recovery"], "purpose": "not offered",
+                               "runnable": False},
+                              {"argv": ["<reboot>"], "purpose": "the hub does this", "runnable": False}]}
+        answers = [marked(OVERLAY), marked(OVERLAY, plan_doc)]
+        calls = []
+
+        def fake(*a, **k):
+            answer = answers[min(len(calls), len(answers) - 1)]
+            calls.append(1)
+            return {"value": answer, "rc": 0, "error": ""}
+
+        monkeypatch.setattr(worker, "remote_value", fake)
+        monkeypatch.setattr(worker, "run_command", lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("a step the box did not offer was executed")))
+        monkeypatch.setattr(worker, "reboot_box", lambda *a, **k: {"rc": 255, "tail": "", "note": "died"})
+        monkeypatch.setattr(worker, "wait_for_ssh", lambda *a, **k: {"ok": True, "tries": 1, "note": "back"})
+        monkeypatch.setattr(worker, "wait_for_session", lambda *a, **k: {"ok": True, "rc": 0, "tail": "session"})
+        outcome = worker.reprovision_box(store, self.job(plan="switch", overlay="test", source="",
+                                                        confirm="test"))
+        assert outcome["ok"], outcome["error"]
+        assert not [step for step in store.job("job-1")["provisioning_steps"] if step["step"] == "run"]
+
+
     def test_a_job_that_landed_on_the_wrong_overlay_fails_rather_than_passing(self, store, monkeypatch):
         after = json.loads(json.dumps(OVERLAY))
         after["overlay"] = "test"
         answers = [marked(OVERLAY), marked(OVERLAY, {"kind": "switch", "refused": [], "expected":
                                                      {"overlay": "recovery"},
                                                      "steps": [{"argv": ["immutable", "switch", "recovery"],
-                                                                "purpose": "point the boot at it"}]}),
+                                                                "purpose": "point the boot at it",
+                                                                "runnable": True}]}),
                    marked(after)]
         calls = []
 

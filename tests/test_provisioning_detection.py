@@ -152,17 +152,35 @@ class TestWhatABoxIs:
         joined = " ".join(record["reprovision"]["reasons"])
         assert "plain" in joined and "immutable" in joined, "the refusal names both reasons it cannot do this here"
 
-    def test_an_unarmed_box_is_refused_before_anything_is_attempted(self):
-        """Every `immutable` command needs root, and an ssh session that hits a passphrase prompt is a stuck job."""
+    def test_a_box_whose_verbs_need_a_passphrase_still_offers_the_action_and_says_why(self):
+        """Root is not a gate on *offering*: a hub job carries a passphrase and feeds it to `sudo -S` on stdin."""
         record = classify(OVERLAY_ANSWERS)
         assert record["privileged"] is False
-        assert any("sudo -n" in reason for reason in record["reprovision"]["reasons"])
+        assert record["root_access"]["mode"] == "passphrase-required"
+        assert "stdin" in record["root_access"]["note"]
+        assert record["reprovision"]["possible"] is True, record["reprovision"]["reasons"]
 
-    def test_an_armed_overlay_box_is_the_one_case_the_action_is_offered_for(self):
-        answers = dict(OVERLAY_ANSWERS, privilege="PRIVILEGED")
+    def test_a_box_that_runs_the_verb_passwordlessly_is_recorded_as_doing_that(self):
+        answers = dict(OVERLAY_ANSWERS, privilege="PRIVILEGED",
+                       privilege_verb="Pool:        /pool\nRunning:     @overlay-test")
         record = classify(answers)
         assert record["privileged"] is True
-        assert record["reprovision"]["possible"] is True, record["reprovision"]["reasons"]
+        assert record["root_access"]["mode"] == "passwordless"
+
+    def test_a_grant_that_covers_other_commands_but_not_the_verb_is_named_as_such(self):
+        """The armed lab box grants the harness's own helpers without granting `immutable`: one `sudo -n true`
+        probe would have called that box unprivileged and hidden the action."""
+        answers = dict(OVERLAY_ANSWERS, privilege="PRIVILEGED",
+                       privilege_verb="sudo: a password is required")
+        record = classify(answers)
+        assert record["privileged"] is False
+        assert record["root_access"]["mode"] == "passwordless-for-other-commands"
+        assert "command-specific" in record["root_access"]["note"]
+
+    def test_a_box_without_the_cli_is_refused_by_name(self):
+        answers = dict(OVERLAY_ANSWERS, cli_path="NONE", cli_help="")
+        record = classify(answers)
+        assert any("no `immutable` command" in reason for reason in record["reprovision"]["reasons"])
 
     def test_a_box_with_the_tool_but_no_known_verb_is_not_offered_the_action(self):
         answers = dict(OVERLAY_ANSWERS, privilege="PRIVILEGED",
@@ -214,8 +232,15 @@ class TestTheGrammarComesFromTheBox:
         assert usage["positionals"] == ["<NAME>"], "[OPTIONS] is not a positional"
 
     def test_a_source_on_create_is_positional_here_and_a_flag_on_reset(self):
+        """The order comes from this box's usage line, which puts `[FROM]` **after** `<NAME>`.
+
+        Rewritten 2026-12-29 after running a plan on `10.17.90.120`: the first planner built `create @base
+        campaign-a`, i.e. an overlay *named* `@base` snapshotted from a source that does not exist yet, because it
+        remembered the man page's order instead of filling this CLI's slots.  The box's answer is the fixture
+        above; this line is what that answer means.
+        """
         create, why = build_command("create", "campaign-a", source="@base", usage=parse_usage(CREATE_HELP))
-        assert create == ["immutable", "create", "@base", "campaign-a"], why
+        assert create == ["immutable", "create", "campaign-a", "@base"], why
         reset, why = build_command("reset", "campaign-a", source="@base", usage=parse_usage(RESET_HELP))
         assert reset == ["immutable", "reset", "--from", "@base", "campaign-a"], why
 
@@ -237,6 +262,25 @@ class TestTheGrammarComesFromTheBox:
         assert any("--once" in reason for reason in why)
         assert build_command("switch", "campaign-a", once=True, usage=parse_usage(SWITCH_HELP))[0] == \
             ["immutable", "switch", "--once", "campaign-a"]
+
+    def test_a_usage_line_with_a_slot_this_hub_cannot_fill_is_refused(self):
+        """An argument the usage line asks for and the planner has no value for is a refusal, not a guess."""
+        usage = {"usage": "Usage: immutable create <NAME> [FROM] [PARTITION]", "options": [],
+                 "positionals": ["<NAME>", "[FROM]", "[PARTITION]"], "has_from_flag": False}
+        argv, why = build_command("create", "campaign-a", source="@base", usage=usage)
+        assert argv == [] and any("PARTITION" in reason for reason in why)
+
+    def test_a_required_positional_source_that_was_not_named_is_refused(self):
+        usage = {"usage": "Usage: immutable create <NAME> <FROM>", "options": [],
+                 "positionals": ["<NAME>", "<FROM>"], "has_from_flag": False}
+        argv, why = build_command("create", "campaign-a", source="", usage=usage)
+        assert argv == [] and any("requires a source" in reason for reason in why)
+
+    def test_switch_puts_the_name_in_the_slot_and_the_flag_before_it(self):
+        argv, why = build_command("switch", "campaign-a", usage=parse_usage(SWITCH_HELP))
+        assert argv == ["immutable", "switch", "campaign-a"], why
+        argv, why = build_command("switch", "campaign-a", once=True, usage=parse_usage(SWITCH_HELP))
+        assert argv == ["immutable", "switch", "--once", "campaign-a"], why
 
     def test_the_name_length_limit_is_the_tools_own(self):
         assert name_is_safe("campaign-a") and name_is_safe("x" * 64), "64 characters is inside the limit"
@@ -263,7 +307,7 @@ class TestAPlanIsADocumentSomeoneCanRefuse:
         made = plan("fresh-overlay", name="campaign-a", source="@base", running="@overlay-test",
                     usages={"create": parse_usage(CREATE_HELP), "switch": parse_usage(SWITCH_HELP)})
         assert made["refused"] == [], made["refused"]
-        assert [step["argv"] for step in made["steps"]][:2] == [["immutable", "create", "@base", "campaign-a"],
+        assert [step["argv"] for step in made["steps"]][:2] == [["immutable", "create", "campaign-a", "@base"],
                                                                 ["immutable", "switch", "campaign-a"]]
         assert "<reboot>" in [step["argv"][0] for step in made["steps"]]
         assert "<re-collect>" in [step["argv"][0] for step in made["steps"]], \
@@ -275,6 +319,28 @@ class TestAPlanIsADocumentSomeoneCanRefuse:
                        usages={"reset": parse_usage(RESET_HELP)})
         assert refused["refused"] and "running in" in " ".join(refused["refused"])
         assert all(step["argv"] == [] or step["argv"][0].startswith("<") for step in refused["steps"])
+
+    def test_a_refused_plan_marks_no_step_runnable_and_keeps_the_withheld_argv_visible(self):
+        """Measured on the box: this plan came back with `runnable: true` on a step it had refused.
+
+        The blanking and the flag were computed in the wrong order, so a caller that trusted `runnable` (which is
+        exactly what a hub job would naturally read) would have run a refused plan's command.  A refused plan now
+        has no runnable step at all, and what it *would* have run is kept under `withheld` so the page can name the
+        command it declined to run.
+        """
+        refused = plan("reset", name="test", source="@base", running="@overlay-test",
+                       usages={"reset": parse_usage(RESET_HELP)})
+        for step in refused["steps"]:
+            assert step["runnable"] is False, f"{step['purpose']!r} would be runnable in a refused plan"
+            assert step["argv"] == [], f"{step['purpose']!r} still carries argv in a refused plan"
+        assert refused["steps"][0]["withheld"] == ["immutable", "reset", "--from", "@base", "test"]
+
+    def test_an_accepted_plan_marks_real_commands_runnable_and_placeholders_not(self):
+        made = plan("fresh-overlay", name="campaign-a", source="@base", running="@overlay-test",
+                    usages={"create": parse_usage(CREATE_HELP), "switch": parse_usage(SWITCH_HELP)})
+        assert [step["argv"] for step in made["steps"] if step["runnable"]] == \
+            [["immutable", "create", "campaign-a", "@base"], ["immutable", "switch", "campaign-a"]]
+        assert all(str(step["argv"][0]).startswith("<") for step in made["steps"] if not step["runnable"])
 
     def test_the_documented_init_case_is_allowed_and_named_as_such(self):
         made = plan("reset", name="init", source="@base", running="@overlay-init",

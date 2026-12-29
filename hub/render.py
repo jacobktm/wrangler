@@ -76,7 +76,6 @@ def index(store: Store, *, checklists: Path | None = None) -> str:
     runs = store.runs()
     boxes = store.boxes()
     jobs = store.jobs()
-    totals = store.item_totals()
     live = [job for job in jobs if str(job.get("state")) in LIVE_JOB_STATES]
     open_manual = [entry for entry in store.manuals() if str(entry.get("state")) != "closed"]
     attention = _items_needing_attention(store)
@@ -86,16 +85,23 @@ def index(store: Store, *, checklists: Path | None = None) -> str:
     # ---- what the store holds, in one line, each number labelled with what it counted
     passed_runs = sum(1 for meta in runs if _verdict_of(meta) == "passed")
     failed_runs = sum(1 for meta in runs if _verdict_of(meta) == "failed")
+    directory = checklist_dir(store, checklists)
+    rows_by_suite = _coverage_rows(store, directory)
+    settled = sum(1 for _, _, rows in rows_by_suite for row in rows if row.get("verdict"))
+    not_pass = sum(1 for _, _, rows in rows_by_suite for row in rows if row.get("verdict") in NOT_A_PASS)
+    checkboxes = sum(len(rows) for _, _, rows in rows_by_suite)
     body.append('<div class=cards>')
+    body.append(_metric(f'{settled}/{checkboxes}' if checkboxes else "none", "checklist items with a verdict"))
+    body.append(_metric(not_pass, "of those, not a pass"))
     body.append(_metric(len(runs), "runs collected"))
-    body.append(_metric(totals["items"], "items with a verdict"))
-    body.append(_metric(totals["verdicts"], "verdicts recorded"))
     body.append(_metric(f'{len(boxes)}', "boxes reporting"))
     body.append('</div>')
     body.append(
-        f'<p class=note>{passed_runs} run(s) ended passed and {failed_runs} ended failed; the rest are '
-        f'<span class=mono>unknown</span> because their bundle never arrived or never finalised. A run that was '
-        f'never collected is not a run that passed.</p>')
+        f'<p class=note>The checklist is the contract, so it is the first thing on this page: {checkboxes} '
+        f'checkboxes across {len(rows_by_suite)} suite(s), {settled} of them with a verdict recorded, {not_pass} '
+        f'of those verdicts not a pass. Below it, {len(runs)} collected run(s): {passed_runs} ended passed and '
+        f'{failed_runs} ended failed; the rest are <span class=mono>unknown</span> because their bundle never '
+        'arrived or never finalised. A run that was never collected is not a run that passed.</p>')
 
     # ---- in flight
     if live:
@@ -110,19 +116,42 @@ def index(store: Store, *, checklists: Path | None = None) -> str:
         body.append('<p class=note>The Jobs page refreshes itself while a job is in flight; this one does not, so '
                     'a job that started after this page was rendered is not shown as finished.</p>')
 
-    # ---- runs, newest first.  A dashboard is read at run level: "did the last one pass, what was it a claim
-    # about, where is the proof".  The same store is browsable item by item on `/items` and inside a run page;
-    # listing every test of every run here buried those three answers under two dozen rows.
+    # ---- the checklist: one readable line per checkbox, and the state this store can actually claim for it.
+    # The item *ids* (sound.balance, added.sound_apps_streams_visible) are not shown here: they are the harness's
+    # vocabulary, and they are on each item's page and on `/items`.
+    body.append("<h2>The checklist</h2>")
+    if not rows_by_suite:
+        body.append(banner("No checklist manifests in this hub's tree",
+                           "The hub reads checklists/&lt;suite&gt;.json from its own checkout. Without them this "
+                           "page has no checklist to show - a fact about the hub's files, not about whether the "
+                           "project has a checklist."))
+    for name, manifest, rows in rows_by_suite:
+        body.append(f"<h3>{esc(name)}</h3>")
+        if manifest.get("_unreadable"):
+            body.append(banner("This suite's manifest could not be read", str(manifest["_unreadable"])))
+            continue
+        body.append(_checklist_summary(rows))
+        body.append(_checklist_table(rows, name))
+    body.append('<p class=note>Each line is one upstream checkbox, in the project\'s own words. The state column '
+                'is the newest verdict a collected bundle recorded for that checkbox, and when there is none the '
+                'line says which kind of absence it is: no test covers it, a test exists but no verdict was '
+                'recorded, or the checkbox is a person\'s judgement by decision. <b>An item with no verdict is not '
+                'a failed item.</b> The checkbox\'s own wording, the witness, the decision prose and the evidence '
+                'files are on each item\'s <a href="/checklist">detail page</a>; the A/B pair and the mode tallies '
+                'are on <a href=/coverage>Coverage</a>.</p>')
+
+    # ---- runs, newest first.  A run is how you get from a checklist line to the proof, so the newest few sit
+    # under the checklist with their selection, counts and build; every run is on `/history`.
     body.append("<h2>Runs</h2>")
-    body.append(_run_rows(runs[:10]))
-    shown = min(10, len(runs))
+    body.append(_run_rows(runs[:5]))
+    shown = min(5, len(runs))
     not_passed = [meta for meta in runs if _verdict_of(meta) != "passed"]
     failed_runs_here = sum(1 for meta in runs[:shown] if _verdict_of(meta) == "failed")
     body.append(
         f'<p class=note>Showing the newest {shown} of {len(runs)} collected runs. {failed_runs_here} of the runs '
         f'on this page ended failed; all {len(not_passed)} runs that are not a <span class=mono>passed</span> '
         f'record - including the ones whose bundle never arrived - are '
-        f'<a href="/history?verdict=unknown">filterable on the history page</a>. '
+        f'<a href="/history?verdict=unknown">filterable on the runs page</a>. '
         f'<a href=/history>Every run, filterable</a>.</p>')
     attention_kinds: dict[str, int] = {}
     for _, _, verdict in attention:
@@ -130,13 +159,13 @@ def index(store: Store, *, checklists: Path | None = None) -> str:
     if attention_kinds:
         breakdown = ", ".join(f'{count} {kind}' for kind, count in sorted(attention_kinds.items()))
         body.append(
-            f'<p class=note>Below the run level: {len(attention)} item(s) have a most recent verdict that is not a '
-            f'pass ({breakdown}).  That list lives on '
+            f'<p class=note>Below the checklist level: {len(attention)} test item(s) have a most recent verdict '
+            f'that is not a pass ({breakdown}).  That list lives on '
             f'<a href="/items?verdict=not-passed">the items page</a>, filtered by the same rule that produced '
-            'this count, because it is a list about items rather than about runs.  An item with no verdict at all '
-            'is not counted here: no verdict is not a verdict of bad.</p>')
+            'this count, because it is a list about test items rather than about checkboxes.  An item with no '
+            'verdict at all is not counted here: no verdict is not a verdict of bad.</p>')
     else:
-        body.append('<p class=note>No item\'s most recent verdict is a failure. That is a statement about the '
+        body.append('<p class=note>No test item\'s most recent verdict is a failure. That is a statement about the '
                     'store: it holds no failed verdict right now. Item-level history is on <a href=/items>the '
                     'items page</a>.</p>')
     body.append('<p class=note>This page does not push: nothing here talks to a box, and the footer says when the '
@@ -225,6 +254,309 @@ def checklist_suites(directory: Path) -> list[str]:
         return []
     return sorted(path.stem for path in directory.glob("*.json")
                   if not path.stem.startswith("_") and path.stem != "decisions")
+
+
+#: Words the store owns.  A manifest's `needs` prose may mention them ("automated, passed on both"), and quoting
+#: that on the front page would let a document's claim read like this store's verdict - so such a reason is kept on
+#: the item's page instead.
+_VERDICT_WORD = re.compile(r"\b(passed|failed|unknown|error|skipped)\b", re.IGNORECASE)
+#: A reason that is only a marker, which reads better as a sentence than as a quote.
+_MARKER_ONLY = re.compile(r"^(automatable|blocked)( as above)?$", re.IGNORECASE)
+#: A dotted name (`touchpad.two_finger_scroll`), a path, or a filename: the harness's vocabulary, which the primary
+#: view is written to avoid.  On the item's detail page they are shown on purpose.
+_CODEISH = re.compile(r"\b[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+\b|[\w./-]*/[\w./-]*|\b[\w.-]+\.(?:py|md|json|txt|deb|ini)\b")
+#: A reason that begins by naming the coverage kind ("automated as …", "wired as …") exists to point at bundle ids,
+#: so it belongs on the item's page rather than in the primary view.
+_MODE_MARKER = re.compile(r"^(automated|automatable|wired)\b", re.IGNORECASE)
+#: A tail left dangling when a code reference is lifted out of an otherwise good sentence.
+_DANGLING_TAIL = re.compile(r"\s+(as|and|with|under the join key|under the|in|for|of|that|the|a|its)\s*$",
+                            re.IGNORECASE)
+
+
+def _quotable_reason(row: dict[str, Any]) -> str:
+    """The manifest's own reason for an item's state, in a form the front page may print, or "" if it may not.
+
+    The screen exists because quoting the manifest's prose verbatim produced two kinds of nonsense and one kind of
+    lie.  Item 21's note is "**automated** as `added.sound_amplification_switch` and … (`tests/…`)", and taking out
+    the code references left "automated as and (tests/cosmic-settings/)" - worse than no reason.  A note like item
+    20's "no verdict stands yet: the 2026-12-28 attempt failed at `setup.sound_page`" holds the word `failed`, and a
+    sentence from a document must not read like this store's verdict in a column that means the verdict.  So:
+
+    * any reason holding a word the store owns (`passed`, `failed`, …) is not quoted;
+    * a reason that opens by naming the coverage kind is not quoted, because its subject is the bundle ids;
+    * a bare marker (`automatable`, `blocked as above`) becomes a sentence in `_checklist_status`;
+    * code references go, with the punctuation around them, and a reason that does not survive as at least four
+      words is left on the item's page rather than shown in pieces.
+    """
+    text = str(row.get("needs") or "").replace("**", "").replace("`", "").strip()
+    if not text or _VERDICT_WORD.search(text):
+        return ""
+    first = re.split(r"[.;]\s", text, maxsplit=1)[0].strip()
+    if not first or _MARKER_ONLY.fullmatch(first) or _MODE_MARKER.match(first):
+        return ""
+    cleaned = re.sub(r"\([^()]*\)", lambda m: " " if _CODEISH.search(m.group(0)) else m.group(0), first)
+    cleaned = re.sub(r"(?:" + _CODEISH.pattern + r")[,;]?", " ", cleaned)
+    cleaned = _DANGLING_TAIL.sub("", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip().strip("(),;:").rstrip(",;: ")
+    if len(cleaned.split()) < 4:
+        return ""
+    return (cleaned[:170] + "…") if len(cleaned) > 170 else cleaned
+
+
+def _checklist_status(row: dict[str, Any]) -> tuple[str, str]:
+    """One checklist row's state, and the sentence that says how it is known.
+
+    The order of the cases is the whole point.  A recorded harness verdict outranks everything, because it is a
+    machine reading of state; a person's manual record is next and is always labelled as a person's; and only when
+    neither exists does the manifest's mode speak - which describes what *could* be measured, not what happened.
+    An item with no verdict is never shown as a failure, and an item whose mode is `automated` but which has no
+    verdict in this store says "no verdict recorded", not "passed".
+
+    Where the manifest holds a reason (`needs`) the row quotes it, because the first version of this view printed
+    one generic sentence about twenty times, which is noise that teaches a reader to skip the column.  What the
+    quote is allowed to say is screened by `_quotable_reason`.
+    """
+    verdict = row.get("verdict")
+    if verdict in ("passed", "failed", "unknown"):
+        return str(verdict), "the newest run that covered this checkbox recorded it from machine state"
+    hand = row.get("manual") or []
+    if hand:
+        newest = hand[0]
+        for record in hand:
+            if str(record.get("started") or "") > str(newest.get("started") or ""):
+                newest = record
+        return f'by hand: {newest.get("verdict") or "no verdict given"}', \
+               "a person recorded this; the harness cannot observe it"
+    mode = row.get("mode")
+    word = {"not-automated": "no test yet", "manual": "needs a person",
+            "user-stand-in": "needs a stand-in"}.get(mode, "not settled yet")
+    reason = _quotable_reason(row)
+    needs = str(row.get("needs") or "").replace("**", "").replace("`", "").strip()
+    # An `automated` item's word is always "no verdict recorded" when the store holds none: the mode says a test
+    # exists, so a reason like "automatable (slow: …)" would contradict the column next to it.  That note is real
+    # and stays on the item's page.
+    if mode == "automated":
+        if reason and not reason.lower().startswith("automatable"):
+            return "no verdict recorded", reason
+        return "no verdict recorded", "a test exists, but no collected bundle in this store reported it"
+    if reason:
+        return word, reason
+    if re.fullmatch(r"automatable( as above)?", needs, re.IGNORECASE):
+        return word, "no test covers this checkbox yet, and the manifest records that it could be automated"
+    if re.fullmatch(r"blocked( as above)?", needs, re.IGNORECASE):
+        return word, "the manifest marks this item as blocked; its reason is on the item's page"
+    if mode == "manual":
+        return "needs a person", "this checkbox is a person's judgement by decision, and nothing has recorded one"
+    if mode == "user-stand-in":
+        return "needs a stand-in", "the harness can drive it only as far as a person's account of what they saw"
+    if mode == "not-automated":
+        return "no test yet", "no test in this project claims this checkbox"
+    return "unknown", "this item has no mode in the manifest, which is a hub-side gap, not a lab result"
+
+
+def _checklist_summary(rows: list[dict[str, Any]]) -> str:
+    """One line above a suite's table: what this store can speak to, so the rows below are read in that light.
+
+    The sentence that matters most is the one said when nothing is settled - otherwise a page of
+    "no verdict recorded" rows looks like a page of quiet failures.
+    """
+    settled = [row for row in rows if row.get("verdict")]
+    not_pass = [row for row in settled if row.get("verdict") in NOT_A_PASS]
+    uncovered = [row for row in rows if not row.get("item_ids") and not row.get("manual_ids")]
+    parts = [f"{len(rows)} checkbox(es)"]
+    parts.append(f"{len(settled)} with a verdict" + (f", {len(not_pass)} of them not a pass" if not_pass else ""))
+    if uncovered:
+        parts.append(f"{len(uncovered)} that no test or manual entry claims")
+    line = ", ".join(parts) + "."
+    if not settled:
+        line += (" Nothing on this page is a failure: every line describes what could be measured, and this "
+                 "store holds no reading of it yet.")
+    return f'<p class=note>{esc(line)}</p>'
+
+
+def _checklist_table(rows: list[dict[str, Any]], suite: str) -> str:
+    """One suite's checklist as a person reads it: section, the item in one plain sentence, and its state.
+
+    This is the primary view of the project's results: the checklist is the contract, so the front page answers
+    item by item in the words the manifest carries, and everything more specific - the checkbox's own phrasing,
+    the witness, the decision prose, the evidence files - is one click away on the item's page.
+    """
+    tables: list[str] = []
+    section = None
+    rows_in: list[dict[str, Any]] = []
+
+    def flush() -> None:
+        if not rows_in:
+            return
+        body = []
+        for row in rows_in:
+            word, why = _checklist_status(row)
+            friendly = row.get("friendly") or ""
+            line = esc(friendly) if friendly else \
+                f'{esc(row.get("checkbox") or "")}<span class=note> (no plain-language description in the ' \
+                'manifest for this item)</span>'
+            chip = ""
+            if row.get("coverage_friendly"):
+                chip = ' <span class=note>our own test - <a href="/checklist/' \
+                       f'{esc(suite)}/{esc(row.get("n"))}">how it checks it</a></span>'
+            body.append([f'<span class=n>{esc(row.get("n"))}</span>',
+                         f'{line}{chip}<br><span class=note>{esc(why)}</span>',
+                         badge(word),
+                         f'<a href="/checklist/{esc(suite)}/{esc(row.get("n"))}">detail</a>'])
+        tables.append(table(["#", "what this checks", "state", ""], body))
+
+    for row in rows:
+        if row.get("section") != section:
+            flush()
+            section, rows_in = row.get("section"), []
+            if section:
+                tables.append(f'<h3>{esc(section)}</h3>')
+        rows_in.append(row)
+    flush()
+    return "\n".join(tables) or '<p class=note>This manifest holds no items.</p>'
+
+
+def checklist_page(store: Store, *, checklists: Path | None = None, suite: str = "") -> str:
+    """The checklist itself: the project's contract, and what this store can say about each line of it.
+
+    Four numbers per suite, kept apart because they are four different claims - how many checkboxes there are,
+    how many have a verdict, how many are not a pass, and how many no test covers.  A single "covered" number
+    would hide the last one, which is usually the interesting one.
+    """
+    from hub import checklist
+
+    directory = checklist_dir(store, checklists)
+    rows_by_suite = _coverage_rows(store, directory)
+    if not rows_by_suite:
+        return page("Checklist", banner(
+            "No checklist manifests in this hub's tree",
+            "The hub reads checklists/&lt;suite&gt;.json from its own checkout; without them it has nothing to "
+            "report against. That is a fact about the hub's files, not about whether the project has a "
+            "checklist."), current="/checklist")
+
+    wanted = [entry for entry in rows_by_suite if not suite or entry[0] == suite]
+    body: list[str] = []
+    for name, manifest, rows in wanted:
+        body.append(f"<h2>{esc(name)}</h2>")
+        if manifest.get("_unreadable"):
+            body.append(banner("This suite's manifest could not be read", str(manifest["_unreadable"])))
+            continue
+        tally = checklist.counts(checklist.paired(rows, store.item_index(), suite=name))
+        settled = tally["with a verdict"]
+        not_pass = sum(1 for row in rows if row.get("verdict") in NOT_A_PASS)
+        body.append('<div class=cards>')
+        body.append(_metric(tally["checklist items"], "checkboxes in this suite"))
+        body.append(_metric(settled, "with a recorded verdict"))
+        body.append(_metric(not_pass, "of those, not a pass"))
+        body.append(_metric(tally["not-automated"], "no test covers them yet"))
+        body.append('</div>')
+        if manifest.get("join_gaps"):
+            body.append(banner("This suite's coverage join is broken",
+                               "The checkbox-to-item-id table contradicts the test tree, so the verdict column "
+                               "below may be missing verdicts that exist: "
+                               + "<br>".join(esc(str(gap)) for gap in manifest["join_gaps"])))
+        missing_friendly = [row.get("n") for row in rows if not row.get("friendly")]
+        if missing_friendly:
+            body.append('<p class=note>Item(s) ' + ", ".join(str(n) for n in missing_friendly)
+                        + ' have no plain-language description in the manifest, so this page shows the checkbox\'s '
+                          'own wording instead and says so. The gate '
+                          '<code>scripts/check_checklist_friendly.py</code> is what keeps this list empty.</p>')
+        body.append(_checklist_summary(rows))
+        body.append(_checklist_table(rows, name))
+        body.append(f'<p class=note>The mode of each item (automated, manual, needs a stand-in, not automated) '
+                    f'and the decision prose behind it are on '
+                    f'<a href="/coverage">the coverage page</a>, which also shows both sides of the A/B pair.</p>')
+    if suite:
+        body.append('<p class=note><a href=/checklist>every suite</a></p>')
+    return page("Checklist", "\n".join(body), current="/checklist",
+                subtitle="The upstream checklists, in the project's own words, with what this store can say about "
+                         "each line.")
+
+
+def checklist_item(store: Store, suite: str, number: str, *, checklists: Path | None = None) -> str:
+    """One checklist item, fully: its words, what our test does, the verdict, and the files behind it."""
+    from hub import checklist
+
+    directory = checklist_dir(store, checklists)
+    manifest = checklist.load_manifest(directory, suite)
+    if manifest.get("_unreadable"):
+        return page("Checklist item", banner("This suite's manifest could not be read",
+                                             str(manifest["_unreadable"])), current="/checklist")
+    wanted = next((item for item in manifest.get("items") or [] if str(item.get("n")) == str(number)), None)
+    if wanted is None:
+        available = ", ".join(str(item.get("n")) for item in manifest.get("items") or [])
+        return page("Checklist item", banner(f"No item {number} in {suite}",
+                                             f"This suite numbers its items {available}. Nothing was invented to "
+                                             "fill the gap."), current="/checklist")
+    joined = checklist.paired(checklist.rows(manifest, store.item_index(), store.manuals()),
+                              store.item_index(), suite=suite)
+    row = next((entry for entry in joined if str(entry.get("n")) == str(number)), {})
+    word, why = _checklist_status(row)
+    body = [f'<p class=lede>{esc(row.get("friendly") or wanted.get("checkbox") or "")}</p>']
+    body.append(facts([
+        ("suite / item", f'<code>{esc(suite)}</code> item <span class=n>{esc(number)}</span>'),
+        ("section", esc(wanted.get("section") or "not grouped")),
+        ("the checkbox's own words", esc(wanted.get("checkbox") or "")),
+        ("state", f'{badge(word)} <span class=note>{esc(why)}</span>'),
+        ("how this project treats it", esc(f'{wanted.get("mode") or "no mode recorded"}'
+                                           + (f' · decided {wanted["decided"]}' if wanted.get("decided") else ""))),
+        ("test", (f'<code>{esc(wanted["test"])}</code>' if wanted.get("test")
+                  else '<span class=note>no test file covers this checkbox</span>')),
+        # The bundle ids a verdict is recorded under.  They are the harness's vocabulary, so they stay off the
+        # front page - but on this page a reader needs to see which claim the verdict column was computed from,
+        # and whether there is one at all.
+        ("bundle ids", ('<span class=mono>' + esc(", ".join(str(name) for name in row.get("item_ids") or []))
+                        + '</span>') if row.get("item_ids") else
+                       (f'<span class=mono>{esc(", ".join(row.get("manual_ids") or []))}</span> '
+                        '<span class=note">(a person\'s record is joined on this name)</span>'
+                        if row.get("manual_ids") else
+                        '<span class=note>none - no verdict can be joined to this checkbox</span>')),
+    ]))
+    if row.get("coverage_friendly"):
+        body.append("<h2>What our test does</h2>")
+        body.append(f'<p class=note>{esc(row["coverage_friendly"])}</p>')
+    if wanted.get("decision"):
+        body.append("<h2>The decision on this item</h2>")
+        body.append(f'<p class=note>{esc(wanted["decision"])}</p>')
+    if wanted.get("needs"):
+        body.append("<h2>What it still needs</h2>")
+        body.append(f'<p class=note>{esc(wanted["needs"])}</p>')
+    ids = [str(name) for name in row.get("item_ids") or []]
+    if ids:
+        body.append("<h2>Verdicts the harness recorded for it</h2>")
+        rows_out = []
+        for name in ids:
+            for entry in store.item_index().get(name, []):
+                host, run_id = str(entry.get("host") or ""), str(entry.get("run_id") or "")
+                rows_out.append([f'<code>{esc(name)}</code>', badge(entry.get("verdict")),
+                                 f'<a href="/run/{esc(host)}/{esc(run_id)}">{esc(run_id)}</a>',
+                                 f'<code>{esc(host)}</code>', _when(entry.get("started")),
+                                 '<span class=note>' + esc("no build attributed") + '</span>'
+                                 if not entry.get("side") else f'<span class=mono>{esc(entry["side"])}</span>',
+                                 " ".join(f'<a href="{_bundle_root(host, run_id)}/{esc(str(path))}">'
+                                          f'{esc(str(path).rsplit("/", 1)[-1])}</a>'
+                                          for path in (entry.get("paths") or [])[:6])
+                                 or '<span class=note>no evidence files</span>'])
+        body.append(table(["item id", "verdict", "run", "box", "started", "build", "evidence"], rows_out,
+                          empty="no collected bundle in this store has reported any of these item ids"))
+    else:
+        body.append('<p class=note><b>No bundle item id is wired to this checkbox.</b> That is the strongest form '
+                    'of "not covered": no test in this project claims it. If the reason is hardware or a missing '
+                    'device, the line above says so.</p>')
+    hand = row.get("manual") or []
+    if hand:
+        body.append("<h2>What a person recorded</h2>")
+        body.append(table(["entry", "verdict", "operator", "when", "note"],
+                          [[f'<a href="/manual/{esc(record.get("entry"))}">{esc(record.get("entry"))}</a>',
+                            badge(record.get("verdict")), esc(record.get("operator")),
+                            _when(record.get("started")), esc(str(record.get("note") or ""))[:300]]
+                           for record in hand]))
+        body.append('<p class=note>A manual record is a person\'s account of something the harness cannot observe. '
+                    'It never becomes a harness verdict.</p>')
+    body.append(f'<p class=note><a href=/checklist>the checklist</a> · <a href=/coverage>coverage and the A/B '
+                f'pair</a> · <a href=/history>every run</a></p>')
+    return page(f"{suite} item {number}", "\n".join(body), current="/checklist",
+                subtitle=esc(row.get("friendly") or wanted.get("checkbox") or ""))
 
 
 def coverage(store: Store, *, checklists: Path | None = None) -> str:
@@ -1349,6 +1681,8 @@ def _provisioning_block(store: Store, host: str) -> str:
                   'a box the hub cannot ask.</p>')
     root = record.get("root") or {}
     cli = record.get("cli") or {}
+    root_access = record.get("root_access") or {}
+    root_note = esc(root_access.get("note") or "the hub has not asked this box how it grants root")
     facts_row = [
         ("install scheme", esc(record.get("scheme") or "unknown")),
         ("running overlay", esc(record.get("overlay") or "not named by the box")),
@@ -1363,12 +1697,12 @@ def _provisioning_block(store: Store, host: str) -> str:
         ("overlays on this box", esc(", ".join(record["overlays"]) if record.get("overlays")
                                      else f"not readable - {record.get('overlays_note') or 'no reason given'}"
                                           " (not the same as having none)")),
-        ("root without a passphrase", "yes" if record.get("privileged") else
-         "no - every overlay verb needs root, so a job here would stop at a prompt"),
+        ("root for its overlay verbs", f'{esc(root_access.get("mode") or "not asked")}'
+                                       f'<br><span class=note>{root_note}</span>'),
         ("asked", _when(record.get("collected"))),
     ]
     out = [facts(facts_row)]
-    if (record.get("overlays") is None and record.get("overlays_note")) or not record.get("privileged"):
+    if (record.get("overlays") is None and record.get("overlays_note")) or not root_access:
         out.append('<p class=note>The overlay inventory and the privileged verbs are the parts that need root. '
                    'A permission error here is the hub reporting what it could not read, never a claim that a box '
                    'has no overlays.</p>')
@@ -1393,7 +1727,12 @@ unnamed source, which this CLI takes from the <i>running</i> overlay) stops the 
      placeholder="@base"></div>
 <div><label for=confirm>type the overlay name back</label><input id=confirm name=confirm required
      autocomplete=off></div>
-<input type=submit value="Ask the box to freshen it"></form>""")
+<div><label for=password>box passphrase (only if the box asks for one)</label><input id=password
+     name=password type=password size=18 autocomplete=off></div>
+<input type=submit value="Ask the box to freshen it"></form>
+<p class=note>The passphrase goes to the box&#39;s stdin, the same route <code>scripts/reboot_box.sh --pass-stdin</code>
+uses; it is never put in a command line, where it would sit in the box&#39;s process list for the whole plan. A job
+that reaches a verb needing a passphrase without one stops and says so.</p>""")
     return "\n".join(out)
 
 

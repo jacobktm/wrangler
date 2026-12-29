@@ -204,6 +204,17 @@ if [[ -f scripts/check_finalize_statuses.py ]]; then
     fi
 fi
 
+if [[ -f scripts/check_checklist_friendly.py ]]; then
+    # A checklist item nobody can read.  The checklist is the hub's primary view of results, so an item that
+    # carries only a checkbox fragment and an item id - or an `added.*` test this project wrote itself with no
+    # written-up description - is a row a reviewer skims past, which is the same as not having the item.  Every
+    # other gate is silent: the manifest is valid JSON, the mode is in MODES, and the ids resolve.
+    if ! friendly_output=$(python3 scripts/check_checklist_friendly.py 2>&1); then
+        echo "$friendly_output"
+        note_fatal "a checklist item has no plain-language line, or an added test has no written-up description:"
+    fi
+fi
+
 if [[ "$FAILED" -ne 0 ]]; then
     echo "pre-commit: commit refused ($((SECONDS - START))s).  Fix the findings above, or use --no-verify" >&2
     echo "            knowing that nothing was validated." >&2
