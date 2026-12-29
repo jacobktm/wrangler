@@ -346,28 +346,33 @@
       "section": "Input Devices - Touchpad",
       "checkbox": "all click behaviour settings work as expected",
       "mode": "manual",
-      "items": [],
-      "test": "",
+      "items": [
+        "touchpad.settings_click_behaviour",
+        "touchpad.settings_tap_to_click"
+      ],
+      "test": "tests/cosmic-settings/test_touchpad_settings.py",
       "manual_ids": [
         "touchpad.click_behaviour"
       ],
-      "decision": "finger/touchpad events - manual by decision (2026-12-28, on instruction): dotool injects keyboard and virtual-mouse events, and a virtual mouse is not a touch device; click/scroll behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing these proves a claim about a path no hand ever takes. A uinput multi-touch device was considered and rejected: it would exercise libinput, never the sensor. The effect stays a human check. Measured 2026-12-29 and corrected here: the settings half this entry once described as automated does not exist in this tree - no `test_touchpad_settings.py`, no `input.touchpad_*` id anywhere in `tests/` - so the honest mode for the checkbox today is manual, with an automated settings half still to be written.",
+      "decision": "finger/touchpad events - manual by decision (2026-12-28, on instruction): dotool injects keyboard and virtual-mouse events, and a virtual mouse is not a touch device; click/scroll behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing these proves a claim about a path no hand ever takes. A uinput multi-touch device was considered and rejected: it would exercise libinput, never the sensor. The effect stays a human check. Measured 2026-12-29 and corrected here: the settings half this entry once described as automated does not exist in this tree - no `test_touchpad_settings.py`, no `input.touchpad_*` id anywhere in `tests/` - so the honest mode for the checkbox today is manual, with an automated settings half still to be written.  Updated 2026-12-29 by measurement: the settings half now EXISTS - probes/touchpad_page.py act-then-diff found the page writes ONE key, com.system76.CosmicComp/v1/input_touchpad (a Rust Debug struct), with click_method Some(ButtonAreas)/Some(Clickfinger), tap_config enabled true/false, scroll_config method Some(TwoFinger); tests/cosmic-settings/test_touchpad_settings.py asserts the radio and the tap switch against those bytes, and the checkbox's mode stays manual because the 'as expected' half is a human check.",
       "decided": "2026-12-28",
-      "needs": "the effect half is a human check on this hardware, recorded in a manual entry on the hub under the join key `touchpad.click_behaviour`; the settings half is ALSO still owed - `input.touchpad_*` ids and `tests/cosmic-settings/test_touchpad_settings.py` do not exist in this tree (probes/touchpad_page.py is the act-then-diff that locates the keys)"
+      "needs": "the effect half is a human check on this hardware, recorded in a manual entry on the hub under the join key `touchpad.click_behaviour`; the settings half is covered by tests/cosmic-settings/test_touchpad_settings.py (ids `touchpad.settings_click_behaviour`, `touchpad.settings_tap_to_click`) against the measured key"
     },
     {
       "n": 28,
       "section": "Input Devices - Touchpad",
       "checkbox": "all scrolling settings work as expected",
       "mode": "manual",
-      "items": [],
-      "test": "",
+      "items": [
+        "touchpad.settings_two_finger_scroll"
+      ],
+      "test": "tests/cosmic-settings/test_touchpad_settings.py",
       "manual_ids": [
         "touchpad.two_finger_scroll"
       ],
-      "decision": "two-finger/natural scrolling behaviour - manual by decision (2026-12-28, on instruction), for the same measured reason as item 27: dotool injects keyboard and virtual-mouse events, and scrolling behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing this proves a claim about a path no hand ever takes. The 'as expected' half is a person's judgement about the hardware stack.  Measured 2026-12-29 and corrected here: the settings half this entry once described as automated does not exist in this tree - no `test_touchpad_settings.py`, no `input.touchpad_*` id anywhere in `tests/` - so the honest mode for the checkbox today is manual, with an automated settings half still to be written.",
+      "decision": "two-finger/natural scrolling behaviour - manual by decision (2026-12-28, on instruction), for the same measured reason as item 27: dotool injects keyboard and virtual-mouse events, and scrolling behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing this proves a claim about a path no hand ever takes. The 'as expected' half is a person's judgement about the hardware stack.  Measured 2026-12-29 and corrected here: the settings half this entry once described as automated does not exist in this tree - no `test_touchpad_settings.py`, no `input.touchpad_*` id anywhere in `tests/` - so the honest mode for the checkbox today is manual, with an automated settings half still to be written.  Updated 2026-12-29 by measurement: the settings half now EXISTS - probes/touchpad_page.py act-then-diff found the page writes ONE key, com.system76.CosmicComp/v1/input_touchpad (a Rust Debug struct), with click_method Some(ButtonAreas)/Some(Clickfinger), tap_config enabled true/false, scroll_config method Some(TwoFinger); tests/cosmic-settings/test_touchpad_settings.py asserts the radio and the tap switch against those bytes, and the checkbox's mode stays manual because the 'as expected' half is a human check.  Measured honestly for scrolling: the click WRITES the struct but left `method: Some(TwoFinger)` unchanged on the first probe attempt, so the scroll test skips unless two aimed clicks move the field - a reach limit said in words, never a product claim.",
       "decided": "2026-12-28",
-      "needs": "the effect half is a human check on this hardware, recorded in a manual entry on the hub under the join key `touchpad.two_finger_scroll`; the settings half is ALSO still owed - `input.touchpad_*` ids and `tests/cosmic-settings/test_touchpad_settings.py` do not exist in this tree (probes/touchpad_page.py is the act-then-diff that locates the keys)"
+      "needs": "the effect half is a human check on this hardware, recorded in a manual entry on the hub under the join key `touchpad.two_finger_scroll`; the settings half is carried by tests/cosmic-settings/test_touchpad_settings.py (id `touchpad.settings_two_finger_scroll`), which skips while the aim cannot move scroll_config.method"
     },
     {
       "n": 29,
