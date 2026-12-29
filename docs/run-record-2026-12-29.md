@@ -232,6 +232,16 @@ it.  Fixed in the test and both probes (`08ef569`): the ids are not the labels -
 `PAGE_IDS`'s own comment, written from measurement, and the tables exist precisely so nobody asserts on a
 guess.
 
+## The deploy contract cuts both ways, and I cut myself on it
+
+The follow-up job skipped with the **identical text** - and the explanation was me: a hub job deploys **the
+hub's tree**, which is whatever the last gated deploy rsynced, not origin.  I had pushed the key fix and
+resubmitted without redeploying, so the box faithfully ran the code from before the fix.  The remedy is the
+same gate as always - redeploy, then submit - chained this time so the ordering mistake cannot recur inside
+one attempt.  Three touchpad entries now sit in the index with real, evidenced `skipped` verdicts and their
+named reasons; that is what a run that didn't happen is supposed to look like in the store, and it beats the
+alternative - a green nobody earned.
+
 ## Hub state at end of day
 
 
