@@ -88,6 +88,73 @@ def control_aim(box: Sequence[int]) -> tuple[int, int]:
     return (x + width // 2, y + height // 2)
 
 
+def _word_parts(word: Any) -> tuple[str, list[int]]:
+    """An OCR word as text+box, whether it arrives as an object or as a dict."""
+    if isinstance(word, dict):
+        return str(word.get("word", "")), [int(value) for value in word.get("box", [])]
+    return str(getattr(word, "word", "")), [int(value) for value in getattr(word, "box", [])]
+
+
+def switch_shapes(box: Sequence[int], words: Sequence[Any], *, margin: int = 140,
+                  min_height: int = 16, min_width: int = 20) -> list[dict]:
+    """The toggle shapes on a page, from their measured geometry rather than their spelling.
+
+    Measured 2026-12-29 on the `Date & time applet` page: every switch there draws as one shape OCR reads
+    as `Ol` - `[3302, 364, 36, 22]` and `[3302, 413, 36, 22]` - while the words on the same rows are 7-14 px
+    tall.  So the control is recognised by **being at the right edge and being tall**, not by matching the
+    glyph OCR happened to print.  That is the same lesson the Sound mute and the Applications rows taught:
+    an icon is not a word, and a rule keyed to OCR's spelling of a picture breaks when OCR spells it
+    differently on another day.
+
+    `margin` is how far inside the content box's right edge a shape may start.  On the measured page the
+    content region ends at x 3362 (the band right edge in the Sound survey's rows), the switch's box began
+    at 3302 - 60 px inside - and the nearest label word ended 162 px before the switch began, so a 140 px
+    margin separates the two with room to spare.  If a future page draws a switch further in, the aim
+    report names the shape it chose and where, so a wrong margin is visible rather than silent.
+    """
+    if not box or not words:
+        return []
+    right = int(box[0]) + int(box[2])
+    found = []
+    for word in words:
+        text, word_box = _word_parts(word)
+        if len(word_box) != 4:
+            continue
+        x, y, width, height = word_box
+        if height >= min_height and width >= min_width and x > right - margin:
+            found.append({"word": text, "box": word_box, "aim": [x + width // 2, y + height // 2]})
+    return sorted(found, key=lambda row: row["aim"][1])
+
+
+def switch_aim_for(box: Sequence[int], words: Sequence[Any], label: str, *,
+                   tolerance: int = 26) -> tuple[list[int] | None, str]:
+    """The switch on the same band as `label`, or the reason there is no such aim.
+
+    Returning a reason matters as much as returning a point: a row whose label has no tall shape beside it
+    may be a dropdown or a button, and "this row is not a switch" is a fact the caller can print, while
+    "None" invites a guess about coordinates.
+    """
+    shapes = switch_shapes(box, words)
+    hits = []
+    for word in words or []:
+        text, word_box = _word_parts(word)
+        if label.lower() in text.lower() and len(word_box) == 4:
+            hits.append((word_box, text))
+    if not hits:
+        return None, (f"no word matching {label!r} on this page - the aim is unknown, and an unknown aim "
+                      "is not clicked")
+    for word_box, text in sorted(hits, key=lambda entry: entry[0][1]):
+        centre_y = word_box[1] + word_box[3] // 2
+        near = [row for row in shapes if abs(row["aim"][1] - centre_y) <= tolerance]
+        if near:
+            return near[0]["aim"], (f"{text!r} read at {word_box}, switch aim {near[0]['aim']} "
+                                    f"(shape OCR read as {near[0]['word']!r})")
+    hit_boxes = [word_box for word_box, _ in hits]
+    extra = f" (+{len(hit_boxes) - 1} more)" if len(hit_boxes) > 1 else ""
+    return None, (f"{label!r} read at {hit_boxes[0]}{extra} with no switch shape on that band - the row "
+                  "may be a dropdown or a button, which is a different control")
+
+
 def looks_like_hover(effect: dict[str, Any]) -> bool:
     """Whether a click's only effect was a hover highlight.
 

@@ -28,8 +28,10 @@ the snapshot differs, this probe disturbed the box and says so.
 | `applet row not found` | the row is not where the skip reason said - the words printed here show what is |
 | `sub-page opened, no rows` | the switch is on that page but not in a row this probe lists |
 
-Run: ``.venv/bin/python probes/time_applet_settings.py``
+Run: ``.venv/bin/python probes/time_applet_settings.py`` (read-only), or
+``--act Seconds`` to click a row's switch and print the config key it writes.
 """
+import argparse  # noqa: E402
 import sys  # noqa: E402
 import time  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -38,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from harness.artifacts import RunArtifacts  # noqa: E402
 from harness.cosmic.displays import positions  # noqa: E402
-from harness.cosmic.rows import content_box  # noqa: E402
+from harness.cosmic.rows import content_box, switch_aim_for, switch_shapes  # noqa: E402
 from harness.cosmic.state import (CONFIG_ROOT, read_config_value, snapshot_config)  # noqa: E402
 from harness.dotool import key  # noqa: E402
 from harness.gui.ocr import OcrUnavailable, words_in_region  # noqa: E402
@@ -98,6 +100,14 @@ def rows_with_markers(box, words) -> list[dict]:
     return sorted(rows, key=lambda row: row["aim"][1])
 
 
+def key_diff(before: dict, after: dict) -> dict:
+    changed = {}
+    for stored_key in sorted(set(before) | set(after)):
+        if before.get(stored_key) != after.get(stored_key):
+            changed[stored_key] = (before.get(stored_key), after.get(stored_key))
+    return changed
+
+
 def applet_keys() -> dict:
     """The applet's stored keys and their values, which are what item 33's verdict asserts on.
 
@@ -107,9 +117,9 @@ def applet_keys() -> dict:
     """
     snapshot = snapshot_config(CONFIG_ROOT)
     values = {}
-    for key in snapshot:
-        if any(marker in key for marker in KEY_FILTERS):
-            values[key] = read_config_value(CONFIG_ROOT, key)
+    for stored_key in snapshot:
+        if any(marker in stored_key for marker in KEY_FILTERS):
+            values[stored_key] = read_config_value(CONFIG_ROOT, stored_key)
     return values
 
 
@@ -146,8 +156,16 @@ def open_applet_row(workflow, words) -> tuple[bool, str, str]:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--act", metavar="WORD", action="append", default=[],
+                        help="click the switch on the row whose label contains WORD (measured candidates: "
+                             "`Seconds`, `Date`) and print the config key it writes.  Written 2026-12-29: "
+                             "the survey reached this page and read its words, but a key belongs in an "
+                             "assertion only after a probe has watched it change.")
+    args = parser.parse_args()
+
     artifacts = RunArtifacts.create("/tmp/opencode/time-applet-runs",
-                                    metadata={"probe": "time_applet_settings"})
+                                    metadata={"probe": "time_applet_settings", "act": args.act})
     print(f"BUNDLE {artifacts.run_dir}", flush=True)
     workflow = CosmicSettingsWorkflow(artifacts=artifacts)
 
@@ -207,6 +225,36 @@ def main() -> int:
         print(f"  {row['label']!r} aim={row['aim']}", flush=True)
     text = " ".join(word.word for word in (applet_words or []))
     print(f"seconds word present on the applet page: {'econd' in text}", flush=True)
+
+    if args.act:
+        #: The point of this mode is the **key diff**, because that is what an assertion is allowed to name.
+        #: The page's words say a switch exists; only the config tree says which key it writes, and the rule
+        #: here is that a key enters a test after a probe has watched it change.
+        shapes = switch_shapes(applet_box, applet_words)
+        print(f"switch shapes on this page: "
+              f"{[{k: row[k] for k in ('word', 'aim')} for row in shapes]}", flush=True)
+        for label in args.act:
+            aim, why = switch_aim_for(applet_box, applet_words, label)
+            print(f"\n=== act {label!r}: {why}", flush=True)
+            if not aim:
+                continue
+            before = applet_keys()
+            click = workflow.click_at(aim, item_id=f"{ITEM}.act.{label}", note=f"switch on the {label} row")
+            print(f"  click: {click.summary}", flush=True)
+            time.sleep(1.2)
+            changed = key_diff(before, applet_keys())
+            if not changed:
+                print("  VERDICT: that aim wrote no applet key - the switch is not where the shape said it "
+                      "was, or the click hit the row instead of the control.  Nothing is claimed about the "
+                      "row until a measured aim does write a key.", flush=True)
+                continue
+            for stored_key, (was, now) in sorted(changed.items()):
+                print(f"  KEY {stored_key}: {was!r} -> {now!r}", flush=True)
+            workflow.click_at(aim, item_id=f"{ITEM}.restore.{label}", note=f"restore the {label} switch")
+            time.sleep(1.2)
+            still = key_diff(before, applet_keys())
+            print(f"  restore: {'back where the box was' if not still else f'STILL DIFFERENT: {still}'}",
+                  flush=True)
 
     workflow.close_settings(item_id=ITEM)
     keys_after = applet_keys()
