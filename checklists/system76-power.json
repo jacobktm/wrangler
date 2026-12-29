@@ -2,6 +2,7 @@
   "suite": "system76-power",
   "source": "https://github.com/pop-os/system76-power/blob/master/TESTING.md",
   "parsed_from": "docs/checklist-coverage.md (the item -> test -> id tables)",
+  "join_gaps": [],
   "items": [
     {
       "n": 1,
@@ -12,6 +13,7 @@
         "cli.power_profiles_can_be_queried_and_set"
       ],
       "test": "test_cli_full.py::test_power_profiles_can_be_queried_and_set",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -25,6 +27,7 @@
         "cli.laptop_switchable_graphics_can_be_queried"
       ],
       "test": "test_cli_full.py::test_laptop_switchable_graphics_can_be_queried",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -38,6 +41,7 @@
         "cli.graphics_power"
       ],
       "test": "test_cli_full.py::test_graphics_power_query_set",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -51,6 +55,7 @@
         "cli.graphics_transition.integrated_to_nvidia"
       ],
       "test": "test_graphics_transition[integrated_to_nvidia]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -64,6 +69,7 @@
         "cli.graphics_transition.integrated_to_hybrid"
       ],
       "test": "test_graphics_transition[integrated_to_hybrid]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -77,6 +83,7 @@
         "cli.graphics_transition.integrated_to_compute"
       ],
       "test": "test_graphics_transition[integrated_to_compute]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -90,6 +97,7 @@
         "cli.graphics_transition.nvidia_to_integrated"
       ],
       "test": "test_graphics_transition[nvidia_to_integrated]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -103,6 +111,7 @@
         "cli.graphics_transition.nvidia_to_hybrid"
       ],
       "test": "test_graphics_transition[nvidia_to_hybrid]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -116,6 +125,7 @@
         "cli.graphics_transition.nvidia_to_compute"
       ],
       "test": "test_graphics_transition[nvidia_to_compute]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -129,6 +139,7 @@
         "cli.graphics_transition.hybrid_to_integrated"
       ],
       "test": "test_graphics_transition[hybrid_to_integrated]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -142,6 +153,7 @@
         "cli.graphics_transition.hybrid_to_nvidia"
       ],
       "test": "test_graphics_transition[hybrid_to_nvidia]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -155,6 +167,7 @@
         "cli.graphics_transition.hybrid_to_compute"
       ],
       "test": "test_graphics_transition[hybrid_to_compute]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -168,6 +181,7 @@
         "cli.graphics_transition.compute_to_integrated"
       ],
       "test": "test_graphics_transition[compute_to_integrated]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -181,6 +195,7 @@
         "cli.graphics_transition.compute_to_nvidia"
       ],
       "test": "test_graphics_transition[compute_to_nvidia]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -194,6 +209,7 @@
         "cli.graphics_transition.compute_to_hybrid"
       ],
       "test": "test_graphics_transition[compute_to_hybrid]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -207,6 +223,7 @@
         "gui.power_profile_detect"
       ],
       "test": "test_gui_perf_profile_transition[\u2026]` \u00d7 6 (every ordered pair of the three profiles, `PERF_PROFILE_CIRCUIT`) + `test_detect_power_profile`, `test_open_power_settings",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -220,6 +237,7 @@
         "cli.profile_reflected"
       ],
       "test": "test_cli_profile_reflected[\u2026]` \u00d7 6, aggregated by `test_cli_profile_reflected_in_extension` and `test_cli_profile_change_reflected_in_extension",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -233,6 +251,7 @@
         "brightness.balanced_max"
       ],
       "test": "test_brightness_balanced_max",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -246,6 +265,7 @@
         "brightness.battery_max"
       ],
       "test": "test_brightness_battery_max",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -259,6 +279,7 @@
         "brightness.balanced_min"
       ],
       "test": "test_brightness_balanced_min",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -272,6 +293,7 @@
         "brightness.daemon_restart"
       ],
       "test": "test_brightness_daemon_restart",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -286,6 +308,7 @@
         "kept"
       ],
       "test": "test_brightness_preserved_across_reboot",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -299,6 +322,7 @@
         "gui.graphics_transitions"
       ],
       "test": "test_gui_graphics_transition[integrated_to_nvidia]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -312,6 +336,7 @@
         "gui.graphics_transitions"
       ],
       "test": "test_gui_graphics_transition[integrated_to_hybrid]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -325,6 +350,7 @@
         "gui.graphics_transitions"
       ],
       "test": "test_gui_graphics_transition[integrated_to_compute]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -338,6 +364,7 @@
         "gui.graphics_transitions"
       ],
       "test": "test_gui_graphics_transition[nvidia_to_integrated]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -351,6 +378,7 @@
         "gui.graphics_transitions"
       ],
       "test": "test_gui_graphics_transition[nvidia_to_hybrid]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -364,6 +392,7 @@
         "gui.graphics_transitions"
       ],
       "test": "test_gui_graphics_transition[nvidia_to_compute]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -377,6 +406,7 @@
         "gui.graphics_transitions"
       ],
       "test": "test_gui_graphics_transition[hybrid_to_integrated]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -390,6 +420,7 @@
         "gui.graphics_transitions"
       ],
       "test": "test_gui_graphics_transition[hybrid_to_nvidia]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -403,6 +434,7 @@
         "gui.graphics_transitions"
       ],
       "test": "test_gui_graphics_transition[hybrid_to_compute]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -416,6 +448,7 @@
         "gui.graphics_transitions"
       ],
       "test": "test_gui_graphics_transition[compute_to_integrated]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -429,6 +462,7 @@
         "gui.graphics_transitions"
       ],
       "test": "test_gui_graphics_transition[compute_to_nvidia]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -442,6 +476,7 @@
         "gui.graphics_transitions"
       ],
       "test": "test_gui_graphics_transition[compute_to_hybrid]",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""
@@ -456,6 +491,7 @@
         "gui.graphics_mode_detect"
       ],
       "test": "test_cli_graphics_reflected_in_extension` + `test_detect_graphics_mode",
+      "manual_ids": [],
       "decision": "",
       "decided": "",
       "needs": ""

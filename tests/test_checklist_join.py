@@ -100,3 +100,56 @@ class TestThisRepositoryPassesItsOwnGate:
                 assert id_ in body or leaf in body, (
                     f"checkbox {number}: {id_} is credited to {test}, which contains neither the id nor its "
                     f"last component - an id built from a constant reads as coverage while recording nothing")
+
+
+class TestTheManualJoin:
+    """A human verdict reaches its checkbox through `manual_ids` - or it lands nowhere.
+
+    Found 2026-12-29 while wiring the manual registry end-to-end: `hub.checklist.rows()` joined manual
+    records by **bundle item id only**, and a manual-mode checkbox has `items: []`.  An operator recording
+    `touchpad.two_finger_scroll` produced an entry that rendered fine on `/manual/<id>` and joined to
+    **nothing** on `/coverage` - the manual half of the dashboard silently not working for exactly the
+    items it exists for.  Nothing about the entry page could reveal that, which is the same lesson as the
+    join table above: the join is only as honest as a check that reads both sides.
+    """
+
+    def test_a_manual_checkbox_without_a_join_key_is_a_gap(self):
+        items = [{"n": 28, "mode": "manual", "manual_ids": []},
+                 {"n": 27, "mode": "manual", "manual_ids": ["touchpad.click_behaviour"]},
+                 {"n": 20, "mode": "automated", "manual_ids": []}]
+        gaps = checklist_map.manual_join_gaps(items)
+        assert len(gaps) == 1 and "#28" in gaps[0], gaps
+
+    def test_the_committed_manifests_join_their_manual_items(self):
+        for name in ("cosmic-settings", "system76-power"):
+            manifest = json.loads((REPO / "checklists" / f"{name}.json").read_text(encoding="utf-8"))
+            assert not checklist_map.manual_join_gaps(manifest["items"]), (name,
+                                                                           checklist_map.manual_join_gaps(
+                                                                               manifest["items"]))
+
+    def test_a_recorded_verdict_reaches_its_manual_checkbox(self):
+        from hub.checklist import rows
+
+        manifest = {"items": [{"n": 28, "mode": "manual", "items": [],
+                               "manual_ids": ["touchpad.two_finger_scroll"],
+                               "checkbox": "scrolling works as expected"}]}
+        manuals = [{"id": "man-x", "operator": "jacob", "started": "2026-12-29T05:00:00+0000",
+                    "items": ["touchpad.two_finger_scroll"],
+                    "verdicts": {"touchpad.two_finger_scroll": "passed"},
+                    "notes": {"touchpad.two_finger_scroll": "two fingers, both directions"}}]
+        joined = rows(manifest, {}, manuals)
+        assert len(joined) == 1 and joined[0]["manual"], joined[0]
+        assert joined[0]["manual"][0]["verdict"] == "passed"
+        assert joined[0]["manual_ids"] == ["touchpad.two_finger_scroll"]
+
+    def test_a_name_no_checkbox_declares_does_not_fuzzy_join(self):
+        """Near-miss names stay unjoined: a checkbox gains a human verdict only by declared key."""
+        from hub.checklist import rows
+
+        manifest = {"items": [{"n": 28, "mode": "manual", "items": [],
+                               "manual_ids": ["touchpad.two_finger_scroll"],
+                               "checkbox": "scrolling works as expected"}]}
+        manuals = [{"id": "man-y", "items": ["touchpad.scrolling"],
+                    "verdicts": {"touchpad.scrolling": "passed"}, "notes": {}}]
+        joined = rows(manifest, {}, manuals)
+        assert not joined[0]["manual"], "a near-miss name must not be guessed onto a checkbox"

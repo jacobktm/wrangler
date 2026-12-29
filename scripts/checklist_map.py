@@ -109,11 +109,28 @@ def join_gaps(entries: list[dict[str, str]], ids_by_number: dict[int, list[str]]
     return gaps
 
 
+def manual_join_gaps(items: list[dict]) -> list[str]:
+    """Manual-mode checkboxes that have no join key, so a human verdict could not attach to them.
+
+    The mirror of `join_gaps`, and found by the same kind of audit on the same day.  A manual verdict is joined
+    to its checkbox by a name the person types into the manual form; if the manifest carries no such name for a
+    manual item, the verdict lands in the store, renders on the entry page, and **silently joins to nothing on
+    `/coverage`** - the manual half of the dashboard not working for exactly the items it exists for.  The keys
+    come from `checklists/decisions.json` (`manual_ids`), the same hand-kept, human-read source as every other
+    join, which is why the gate refuses to let a manual checkbox exist without one.
+    """
+    gaps = []
+    for item in items:
+        if item.get("mode") == "manual" and not item.get("manual_ids"):
+            gaps.append(f"#{item.get('n')}: mode `manual` with no `manual_ids` join key - a recorded human "
+                        "verdict would join to nothing")
+    return gaps
+
+
 def cosmic(decisions: dict[str, list[dict[str, str]]]) -> dict:
     """The 36 upstream COSMIC checkboxes, in the order the item map lists them."""
     items = []
     entries = parse_item_map(DOCS / "cosmic-settings-checklist.md")
-    joins = [f"cosmic-settings {gap}" for gap in join_gaps(entries, COSMIC_IDS, COSMIC_TESTS)]
     by_number = {decision["n"]: decision for decision in decisions.get("cosmic-settings", [])}
     for entry in entries:
         number = entry["n"]
@@ -130,9 +147,12 @@ def cosmic(decisions: dict[str, list[dict[str, str]]]) -> dict:
         items.append({
             "n": number, "section": entry["section"], "checkbox": entry["checkbox"], "mode": mode,
             "items": ids, "test": COSMIC_TESTS.get(number, ""),
+            "manual_ids": list(decision.get("manual_ids") or []),
             "decision": decision.get("why", ""), "decided": decision.get("decided", ""),
             "needs": decision.get("needs", entry.get("doc_verdict", "")[:200]),
         })
+    joins = ([f"cosmic-settings {gap}" for gap in join_gaps(entries, COSMIC_IDS, COSMIC_TESTS)]
+             + [f"cosmic-settings {gap}" for gap in manual_join_gaps(items)])
     return {"suite": "cosmic-settings",
             "source": "https://github.com/pop-os/cosmic-settings/blob/master/TESTING.md",
             "parsed_from": "docs/cosmic-settings-checklist.md (## Item map)",
@@ -164,12 +184,14 @@ def power(decisions: dict[str, list[dict[str, str]]]) -> dict:
         items.append({
             "n": number, "section": row.get("section", ""), "checkbox": text,
             "mode": decision.get("mode") or ("automated" if ids else "not-automated"),
-            "items": ids, "test": test, "decision": decision.get("why", ""),
+            "items": ids, "test": test, "manual_ids": list(decision.get("manual_ids") or []),
+            "decision": decision.get("why", ""),
             "decided": decision.get("decided", ""), "needs": decision.get("needs", ""),
         })
     return {"suite": "system76-power",
             "source": "https://github.com/pop-os/system76-power/blob/master/TESTING.md",
             "parsed_from": "docs/checklist-coverage.md (the item -> test -> id tables)",
+            "join_gaps": [f"system76-power {gap}" for gap in manual_join_gaps(items)],
             "items": items}
 
 

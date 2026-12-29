@@ -245,16 +245,21 @@ def rows(manifest: dict[str, Any], index: dict[str, list[dict[str, Any]]],
     out: list[dict[str, Any]] = []
     for item in manifest.get("items") or []:
         ids = [str(name) for name in item.get("items") or []]
+        # A manual-mode checkbox has no bundle item to join on - the join key is the name a person types into
+        # the manual form (`manual_ids` from the decisions file).  Measured 2026-12-29: this join read only
+        # `ids`, so a recorded human verdict rendered on its entry page and joined to **nothing** on
+        # `/coverage` - the manual half of the dashboard not working for exactly the items it exists for.
+        keys = ids + [str(name) for name in item.get("manual_ids") or []]
         recorded: list[dict[str, Any]] = []
         for name in ids:
             recorded.extend(index.get(name, []))
         recorded.sort(key=lambda entry: str(entry.get("started") or ""), reverse=True)
         newest = recorded[0] if recorded else None
-        hand = [record for name in ids for record in manual_items.get(name, [])]
+        hand = [record for name in keys for record in manual_items.get(name, [])]
         out.append({
             "n": item.get("n"), "section": item.get("section"), "checkbox": item.get("checkbox"),
             "mode": item.get("mode") or "unknown", "test": item.get("test") or "",
-            "item_ids": ids, "decision": item.get("decision") or "", "decided": item.get("decided") or "",
+            "item_ids": ids, "manual_ids": [str(name) for name in item.get("manual_ids") or []], "decision": item.get("decision") or "", "decided": item.get("decided") or "",
             "needs": item.get("needs") or "",
             "verdict": (newest or {}).get("verdict"), "run_id": (newest or {}).get("run_id"),
             "host": (newest or {}).get("host"), "started": (newest or {}).get("started"),

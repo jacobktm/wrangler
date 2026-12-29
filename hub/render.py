@@ -308,7 +308,9 @@ def coverage(store: Store, *, checklists: Path | None = None) -> str:
                 + (f'<div class=note>needs: {esc(row["needs"])}</div>' if row.get("needs") and
                    row["mode"] != "automated" else ""),
                 test,
-                f'<span class=note>{esc(", ".join(row["item_ids"]))}</span>' if row.get("item_ids") else "",
+                ((f'<span class=note>{esc(", ".join(row["item_ids"]))}</span>' if row.get("item_ids") else "")
+                 + (f'<span class=note>manual join key: {esc(", ".join(row["manual_ids"]))}</span>'
+                    if row.get("manual_ids") else "")),
                 f'<span class=evid>{evidence or '<span class=note>nothing collected</span>'}</span>',
                 manual])
         body.append(table(["#", "latest verdict", "A · baseline", "B · candidate", "mode",
