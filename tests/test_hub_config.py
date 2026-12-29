@@ -336,12 +336,14 @@ class TestTheHubsOwnLinkIsAStatedChoice:
         """
         document, errors = hubconfig.save_defaults({}, {"artifacts.debug": "false"})
         assert not errors, errors
-        assert hubconfig.dig(document, "artifacts.debug") is False, "a real JSON false, not the word"
+        # `save_defaults` returns a **stored** document, so the value lives under `defaults`; `dig` is literal-path
+        # on purpose, and a pin that asked it to resolve profiles would pass for the wrong reason.
+        assert hubconfig.dig(document, "defaults.artifacts.debug") is False, "a real JSON false, not the word"
         document, errors = hubconfig.save_defaults({}, {"artifacts.debug": "true"})
-        assert not errors and hubconfig.dig(document, "artifacts.debug") is True
+        assert not errors and hubconfig.dig(document, "defaults.artifacts.debug") is True
         document, errors = hubconfig.save_defaults({}, {"artifacts.debug": "maybe"})
         assert errors and "is not true or false" in errors[0]
-        assert not hubconfig.dig(document, "artifacts.debug"), "a refused value is not stored"
+        assert hubconfig.dig(document, "defaults.artifacts.debug") is None, "a refused value is not stored"
 
     def test_the_settings_page_marks_the_stored_boolean_rather_than_showing_unset(self, tmp_path):
         """A `False` in the store is an explicit "off"; the form must not render it as nobody having chosen."""
