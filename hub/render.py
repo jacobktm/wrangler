@@ -1236,7 +1236,11 @@ plan the box refuses (freshening the overlay it is standing in, or an unnamed so
 the running overlay) stops the job before it touches anything.  The job then runs each verb, reboots, waits for
 the session, and <b>asks the box again</b>: what the job reports is the overlay and root subvolume the box
 answered afterwards, not an exit code.  A run is still submitted separately, after that job lands; the run record
-names the overlay its bundle came from.</p>"""
+names the overlay its bundle came from.</p>
+<p class=note><b>Nothing here assumes a lab image.</b> Today only the boxes set up that way run the scheme; a plain
+install answers `plain` and gets no overlay control at all, and a box the hub has never asked is offered nothing.
+When another machine adopts the scheme, the next question the hub asks it returns an overlay root and its verbs, and
+the control appears on that box's page by itself - no code change, and no second private lab.</p>"""
 
 
 # ---------------------------------------------------------------------------------
