@@ -376,6 +376,40 @@ it cannot see it says in words.  Each is a lesson the same day, in the same wind
 scarce resource and a runner that gates its own preconditions (session, audio card, streams) is what keeps
 the window usable.
 
+## What the Sound → Applications sub-page actually is
+
+The probe got there with two named streams playing (`waited 0.0s` — the waiter found both inputs at once
+this time, indexes 155/156) and the page and sub-page opened by key (`'Applications': 28658 px, 5 new
+words`).  What the sub-page drew, in its own words:
+
+    y=  322         —®
+    y=  326         © probe-stream-a @) 35
+    y=  371         —®
+    y=  375         © probe-stream-b @) 35
+
+so each stream is **one row: an icon, the app name, a printed percent** — and the slider machinery finds
+each row separately (`found=True band=[2727, 321, 635, 25]` and `[2727, 370, 635, 25]`, value 35 read by the
+model).  That is what items 23/24/25 assert against, and it is why they can address one stream without
+touching the other.
+
+The probe's question was whether a row opens anything, and the answer is measured: **no opening marker
+exists**, and clicking three different points on the row — right edge (3354, 333), centre (3044, 333), the
+name (2735, 333) — changed nothing each time (`words 11 -> 11; appeared []; balance rows []`).  Two
+consequences, both bounds rather than faults:
+
+* **there is no per-stream Balance control on this build** — the Applications sub-page offers volume only,
+  so item 20's balance claim stays a device-level claim, which is where `test_sound_balance.py` already
+  puts it;
+* the sub-page's **mute** half remains what the item's own docstring has said it is — unmeasured, with no
+  `Mute` word anywhere on the page, so the control is icon-only and belongs to the set-of-marks path, not
+  to a phrase aim.  This probe adds evidence for that sentence rather than changing it.
+
+And the probe's traceback found a real defect in the workflow: `slider_read("Balance", ...)` raised
+`KeyError: 'band'` because it was the one call site that *indexed* `_slider_band(...)` instead of reading
+`.get("band")` — so an absent control crashed instead of reporting `found=False` with a note, which in a
+run log reads as a broken harness rather than as a page that has no such row.  Fixed, with two static pins
+holding the rule.
+
 ## Hub state at end of day
 
 
