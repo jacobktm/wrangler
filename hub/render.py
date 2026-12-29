@@ -118,58 +118,46 @@ def index(store: Store, *, checklists: Path | None = None) -> str:
         body.append('<p class=note>The Jobs page refreshes itself while a job is in flight; this one does not, so '
                     'a job that started after this page was rendered is not shown as finished.</p>')
 
-    # ---- the checklist: one readable line per checkbox, and the state this store can actually claim for it.
-    # The item *ids* (sound.balance, added.sound_apps_streams_visible) are not shown here: they are the harness's
-    # vocabulary, and they are on each item's page and on `/items`.
+    # ---- the checklist: a count per suite, and nothing else.  Asked on 2026-12-29: the dashboard is for the
+    # runs, and the checkbox-by-checkbox rundown belongs a click away on `/checklist/<suite>`.  What stays here is
+    # the number that tells a reader which suite to click, split by kind of absence because "23 of 36" hides
+    # whether the rest are unwritten tests, deliberate human checks, or runs nobody collected.
     body.append("<h2>The checklist</h2>")
     if not rows_by_suite:
         body.append(banner("No checklist manifests in this hub's tree",
                            "The hub reads checklists/&lt;suite&gt;.json from its own checkout. Without them this "
                            "page has no checklist to show - a fact about the hub's files, not about whether the "
                            "project has a checklist."))
-    for name, manifest, rows in rows_by_suite:
-        body.append(f"<h3>{esc(name)}</h3>")
-        if manifest.get("_unreadable"):
-            body.append(banner("This suite's manifest could not be read", str(manifest["_unreadable"])))
-            continue
-        body.append(_checklist_summary(rows))
-        body.append(_checklist_table(rows, name))
-    body.append('<p class=note>Each line is one upstream checkbox, in the project\'s own words. The state column '
-                'is the newest verdict a collected bundle recorded for that checkbox, and when there is none the '
-                'line says which kind of absence it is: no test covers it, a test exists but no verdict was '
-                'recorded, or the checkbox is a person\'s judgement by decision. <b>An item with no verdict is not '
-                'a failed item.</b> The checkbox\'s own wording, the witness, the decision prose and the evidence '
-                'files are on each item\'s <a href="/checklist">detail page</a>; the A/B pair and the mode tallies '
-                'are on <a href=/coverage>Coverage</a>.</p>')
-
-    # ---- runs, newest first.  A run is how you get from a checklist line to the proof, so the newest few sit
-    # under the checklist with their selection, counts and build; every run is on `/history`.
-    body.append("<h2>Runs</h2>")
-    body.append(_run_rows(runs[:5]))
-    shown = min(5, len(runs))
-    not_passed = [meta for meta in runs if _verdict_of(meta) != "passed"]
-    failed_runs_here = sum(1 for meta in runs[:shown] if _verdict_of(meta) == "failed")
-    body.append(
-        f'<p class=note>Showing the newest {shown} of {len(runs)} collected runs. {failed_runs_here} of the runs '
-        f'on this page ended failed; all {len(not_passed)} runs that are not a <span class=mono>passed</span> '
-        f'record - including the ones whose bundle never arrived - are '
-        f'<a href="/history?verdict=unknown">filterable on the runs page</a>. '
-        f'<a href=/history>Every run, filterable</a>.</p>')
-    attention_kinds: dict[str, int] = {}
-    for _, _, verdict in attention:
-        attention_kinds[verdict] = attention_kinds.get(verdict, 0) + 1
-    if attention_kinds:
-        breakdown = ", ".join(f'{count} {kind}' for kind, count in sorted(attention_kinds.items()))
-        body.append(
-            f'<p class=note>Below the checklist level: {len(attention)} test item(s) have a most recent verdict '
-            f'that is not a pass ({breakdown}).  That list lives on '
-            f'<a href="/items?verdict=not-passed">the items page</a>, filtered by the same rule that produced '
-            'this count, because it is a list about test items rather than about checkboxes.  An item with no '
-            'verdict at all is not counted here: no verdict is not a verdict of bad.</p>')
     else:
-        body.append('<p class=note>No test item\'s most recent verdict is a failure. That is a statement about the '
-                    'store: it holds no failed verdict right now. Item-level history is on <a href=/items>the '
-                    'items page</a>.</p>')
+        body.append(_checklist_cards(store, checklists))
+    body.append('<p class=note>Each count is the newest verdict this store holds for a checkbox. <b>A checkbox '
+                'with no verdict is not a failed checkbox</b>, which is why the kinds of absence are counted '
+                'apart. The wording, the witness, the decision prose and the evidence files are one click away: '
+                '<a href=/checklist>the checklist, suite by suite</a>. The A/B pairing is on '
+                '<a href=/coverage>Coverage</a>.</p>')
+
+    # ---- runs: what this dashboard is for.  A row is a brief summary - when it ran, how long the record says it
+    # took, what it counted - and the run page holds the detail.  The item-by-item view of the same store is
+    # `/items` and `/checklist/<suite>`.
+    body.append("<h2>Runs</h2>")
+    body.append(_dashboard_run_rows(runs[:12]))
+    shown = min(12, len(runs))
+    not_passed = [meta for meta in runs if _verdict_of(meta) != "passed"]
+    body.append(
+        f'<p class=note>Showing the newest {shown} of {len(runs)} collected runs.  {len(not_passed)} of all '
+        f'{len(runs)} runs are not a <span class=mono>passed</span> record - including the ones whose bundle '
+        f'never arrived - and are <a href="/history?verdict=unknown">filterable on the runs page</a>.  A run\'s '
+        'counts are only what its own selection could reach: a run that recorded 9 checklist items says nothing '
+        'about the rest of the checklist, and a run that was never collected has no counts to show.</p>')
+    if attention:
+        body.append(f'<p class=note>{len(attention)} test item(s) have a most recent verdict that is not a pass.  '
+                    'That list, with the files behind each verdict, is on '
+                    '<a href="/items?verdict=not-passed">the items page</a>; an item with no verdict at all is '
+                    'not in it, because no verdict is not a verdict of bad.</p>')
+    else:
+        body.append('<p class=note>No test item\'s most recent verdict is a failure - a statement about this '
+                    'store, which holds no failed verdict right now.  Item history is on <a href=/items>the items '
+                    'page</a>.</p>')
     body.append('<p class=note>This page does not push: nothing here talks to a box, and the footer says when the '
                 'store was read. A page that quietly refreshed would make an old snapshot look like a current '
                 'one.</p>')
@@ -212,10 +200,6 @@ def index(store: Store, *, checklists: Path | None = None) -> str:
         ("open manual entries", esc(len(open_manual))),
     ]))
 
-    # ---- what the checklists still do not settle: the reason the runs exist
-    body.append("<h2>Checklist coverage</h2>")
-    body.append(_coverage_block(store, checklists))
-
     # ---- start a run, last rather than first
     body.append("<h2>Start a run</h2>")
     body.append(_submit_form(store, boxes))
@@ -247,15 +231,26 @@ def _coverage_rows(store: Store, directory: Path) -> list[tuple[str, dict[str, A
     return out
 
 
+#: Files in `checklists/` that are not suite manifests, so no page should treat them as one.
+#:
+#: `decisions.json` holds the reviewed decisions the manifests draw on, and `beyond-checklist.json` holds item ids
+#: that answer no upstream checkbox, each with a reason - a registry, not a checklist.  Neither has an `items`
+#: list, and listing either as a suite makes the hub print "this suite's manifest could not be read" about a file
+#: that was never meant to be read that way: a false alarm about the hub's own files, on a page whose whole job is
+#: to report facts about the lab.  `scripts/check_checklist_friendly.py` skips the same names, and a pin keeps the
+#: two lists from drifting apart.
+NON_SUITES = ("decisions", "beyond-checklist")
+
+
 def checklist_suites(directory: Path) -> list[str]:
     """Suites that have a manifest, sorted.  Derived from the directory so a new suite appears when its file
-    does, with no list to remember.  `decisions.json` is not a suite: it is the reviewable decisions the
-    manifests draw on."""
+    does, with no list to remember.  The files in :data:`NON_SUITES` are not suites: they are the reviewed
+    decisions and the beyond-checklist registry that the manifests draw on."""
     directory = Path(directory)
     if not directory.is_dir():
         return []
     return sorted(path.stem for path in directory.glob("*.json")
-                  if not path.stem.startswith("_") and path.stem != "decisions")
+                  if not path.stem.startswith("_") and path.stem not in NON_SUITES)
 
 
 #: Words the store owns.  A manifest's `needs` prose may mention them ("automated, passed on both"), and quoting
@@ -667,44 +662,49 @@ def coverage(store: Store, *, checklists: Path | None = None) -> str:
                 subtitle="The upstream checklists, this project's coverage of each item, and the verdicts on record.")
 
 
-def _coverage_block(store: Store, checklists: Path | None = None) -> str:
-    """A short per-suite summary on the dashboard, with the coverage page one click away.
+def _checklist_cards(store: Store, checklists: Path | None = None) -> str:
+    """One card per suite on the dashboard: the counts a reader uses to decide what to click.
 
-    The counts are split by *kind of absence* - not automated yet, mode not stated, no verdict on record - because
-    "23 of 36 covered" is the number that hides the useful information: whether the rest are unwritten tests,
-    deliberate human checks, or tests that ran and were never collected.
+    The checkbox-by-checkbox rundown lives on `/checklist/<suite>`; this is its index.  Asked on 2026-12-29, after
+    the dashboard had grown into a copy of that page: a dashboard that lists every checkbox answers nobody's
+    question, because the question is "is this suite in better or worse shape than it was", and the answer is four
+    numbers.
+
+    The counts are split by **kind of absence** deliberately.  "13 of 36 settled" hides the useful difference
+    between a checkbox no test covers, a checkbox a person decided is a human check, and a checkbox whose verdict
+    exists in a bundle nobody collected.  Those three need different work, and one number would let them look
+    identical.
     """
     from hub import checklist
 
     directory = checklist_dir(store, checklists)
-    suites = checklist_suites(directory)
-    if not suites:
-        return ("<p class=note>No checklist manifests in this hub's tree, so nothing here is measured against the "
-                "upstream checklists. That is a fact about the hub's files: put the manifests in "
-                "<code>checklists/</code> and this block fills in.</p>")
+    if not checklist_suites(directory):
+        return ('<p class=note>No checklist manifests in this hub\'s tree, so nothing here is measured against the '
+                'upstream checklists. That is a fact about the hub\'s files: put the manifests in '
+                '<code>checklists/</code> and this block fills in.</p>')
+    index = store.item_index()
     cards = []
-    for suite in suites:
+    for suite in checklist_suites(directory):
         manifest = checklist.load_manifest(directory, suite)
         if manifest.get("_unreadable"):
-            cards.append(f'<div class=card><b>{esc(suite)}</b>'
-                         f'<p class=note>manifest unreadable: {esc(manifest["_unreadable"])}</p></div>')
+            cards.append(f'<div class=card><b>{esc(suite)}</b><p class=note>manifest unreadable: '
+                         f'{esc(manifest["_unreadable"])}</p></div>')
             continue
-        index = store.item_index()
-        tally = checklist.counts(checklist.paired(checklist.rows(manifest, index, store.manuals()),
-                                                index, suite=suite))
-        without = tally["checklist items"] - tally["with a verdict"]
+        rows = checklist.paired(checklist.rows(manifest, index, store.manuals()), index, suite=suite)
+        tally = checklist.counts(rows)
+        settled = tally["with a verdict"]
         cards.append(
-            f'<div class=card><b><a href=/coverage>{esc(suite)}</a></b><div class=strip>'
-            f'<span class="chip"><b>{tally["checklist items"]}</b> checklist items</span>'
-            f'<span class="chip"><b>{tally["passed"]}</b> latest verdict passed</span>'
-            f'<span class="chip"><b>{tally["failed"]}</b> latest verdict failed</span>'
-            f'<span class="chip"><b>{without}</b> no verdict on record</span>'
-            f'<span class="chip"><b>{tally["manual"]}</b> manual by decision</span>'
-            f'<span class="chip"><b>{tally["not-automated"]}</b> not automated yet</span>'
-            f'<span class="chip"><b>{tally["paired on both builds"]}</b> paired on both builds</span>'
-            f'<span class="chip"><b>{tally["baseline (A) only"] + tally["candidate (B) only"]}</b> one build '
-            'only</span>'
-            f'</div><p class=note>Upstream: <code>{esc(manifest.get("source"))}</code></p></div>')
+            f'<div class=card><b><a href="/checklist/{esc(suite)}">{esc(suite)}</a></b>'
+            f'<div class=strip>'
+            f'<span class="chip"><b>{tally["checklist items"]}</b> checkboxes</span>'
+            f'<span class="chip"><b>{settled}</b> with a verdict</span>'
+            f'<span class="chip"><b>{tally["passed"]}</b> passed</span>'
+            f'<span class="chip"><b>{tally["failed"]}</b> failed</span>'
+            f'<span class="chip"><b>{tally["checklist items"] - settled}</b> no verdict</span>'
+            f'<span class="chip"><b>{tally["manual"]}</b> needs a person</span>'
+            f'<span class="chip"><b>{tally["not-automated"]}</b> no test yet</span>'
+            f'</div><p class=note>{tally["paired on both builds"]} paired on both builds, '
+            f'{tally["baseline (A) only"] + tally["candidate (B) only"]} recorded on one build only</p></div>')
     return f'<div class=cards>{"".join(cards)}</div>'
 
 
@@ -1133,6 +1133,86 @@ def _started_cell(meta: dict[str, Any]) -> str:
         text + f'<br><span class=note>{elapsed.total_seconds():.0f} s</span>'
 
 
+def _duration_cell(meta: dict[str, Any]) -> str:
+    """How long the record says this job took - and which window that is.
+
+    Measured against the deployed store on 2026-12-29: a run's `meta.json` carries `started` and `finished`, and
+    those are the **hub's job window** - deploy to the box, arm it, wait for the session, run the selection, pull
+    the bundle.  The bundle's own `manifest.json` carries only `created`: no start, no end, no duration field.  So
+    the hub can state the job window truthfully and cannot state "the tests took N minutes" without inventing a
+    number; the column is labelled for the window it measures, and a missing end stamp is written as missing
+    rather than guessed from the bundle's write time.
+    """
+    started, finished = str(meta.get("started") or ""), str(meta.get("finished") or "")
+    if not started:
+        return '<span class=note>no start recorded</span>'
+    from datetime import datetime
+
+    try:
+        elapsed = (datetime.strptime(finished, "%Y-%m-%dT%H:%M:%S%z")
+                   - datetime.strptime(started, "%Y-%m-%dT%H:%M:%S%z"))
+    except ValueError:
+        return ('<span class=note>no end recorded, so no duration</span>' if not finished
+                else f'<span class=note>unreadable end stamp: {esc(finished)}</span>')
+    if elapsed.total_seconds() < 0:
+        # Two boxes' clocks, or a box that was rebooted mid-job.  Stating a negative duration would be worse than
+        # saying the record disagrees with itself.
+        return '<span class=note>the record\'s end precedes its start</span>'
+    minutes = elapsed.total_seconds() / 60
+    length = f'{minutes:.0f} min' if minutes >= 1 else f'{elapsed.total_seconds():.0f} s'
+    return f'{esc(length)}<br><span class=note>deploy → collect</span>'
+
+
+def _checklist_counts_cell(meta: dict[str, Any]) -> str:
+    """What this run recorded <i>for the checklist</i>, counted as items rather than as tests.
+
+    A bundle's manifest groups its tests under checklist items, so the same run has two honest counts: pytest's
+    (how many tests passed) and the checklist's (how many checkboxes got a verdict).  They are different columns
+    and neither replaces the other, which is the whole reason `summary` and `item_statuses` are both read here.
+
+    No bundle means no counts, and the cell says so: zeros would read as a run that recorded nothing rather than a
+    run whose record never arrived.
+    """
+    if not meta.get("has_bundle"):
+        return '<span class=note>no bundle collected, so no item was counted</span>'
+    per_item = meta.get("item_statuses") or {}
+    if not per_item:
+        return '<span class=note>this bundle recorded no checklist items</span>'
+    total = sum(int(count or 0) for count in per_item.values())
+    parts = " ".join(f'<span class=n>{esc(int(per_item.get(key) or 0))}</span> {word}'
+                     for key, word in (("passed", "passed"), ("failed", "failed"), ("error", "errors"),
+                                       ("skipped", "skipped"), ("unknown", "not recorded")))
+    unresolved = total - sum(int(per_item.get(key) or 0) for key in ("passed", "failed"))
+    return (f'<b>{esc(total)}</b> items<br><span class=note>{parts}'
+            + (f' · {unresolved} without a pass or a fail' if unresolved else '')
+            + '</span>')
+
+
+def _dashboard_run_rows(runs: list[dict[str, Any]]) -> str:
+    """The dashboard's run table: one brief summary per run, and the detail a click away.
+
+    Asked on 2026-12-29 to make this the whole point of the front page: start time, duration, and what the run
+    counted.  Deliberately narrower than `_run_rows` on `/history`, which keeps the selection expression and the
+    hub's own link - both are facts a reviewer of one run needs and facts a reader scanning twelve runs does not.
+    """
+    rows = []
+    for meta in runs:
+        host, run_id = str(meta.get("host")), str(meta.get("run_id"))
+        build = meta.get("build") if isinstance(meta.get("build"), dict) else {}
+        started = f'<a href="/run/{esc(host)}/{esc(run_id)}">{_when(meta.get("started"))}</a>' \
+                  f'<br><span class=note>{esc(run_id)} · {esc(str(meta.get("suite") or "suite not recorded"))}' \
+                  f' on <code>{esc(host)}</code></span>'
+        # The proof links appear only when the bundle is here.  A link to a bundle folder the hub never collected
+        # is a click that leads to a 404 and reads like the evidence exists somewhere.
+        proof = (f'<a href="/run/{esc(host)}/{esc(run_id)}">summary</a> · '
+                 f'<a href="{_bundle_root(host, run_id)}/">bundle</a>') if meta.get("has_bundle") else \
+                '<span class=note>no bundle: nothing to open</span>'
+        rows.append([badge(_verdict_of(meta)), started, _duration_cell(meta), _checklist_counts_cell(meta),
+                     _run_cell_counts(meta), _build_chip(build), proof])
+    return table(["run", "started", "job window", "checklist items recorded", "harness counts", "build",
+                  "proof"], rows, empty="no runs collected yet", compact=True)
+
+
 def _run_rows(runs: list[dict[str, Any]]) -> str:
     """One row per run: what it was asked to test, what it counted, which build it claims about.
 
@@ -1241,6 +1321,7 @@ def _submit_form(store: Store, boxes: list[dict[str, Any]]) -> str:
 compares it with the build declared for that side on the Settings page; when they disagree it refuses before the
 box is armed, and names both versions.  Declare both sides, run the suite once on each, and an item with a verdict
 on one side only shows up as what it is: one observation, not a comparison.</p>
+<details><summary>what the hub will do to this box - the rungs, the restarts, and the ground rules</summary>
 <p class=note>Ticking the box-switch authorises one specific thing: the hub moves that box onto the build this hub
 declared for the side, proves the move from the box&#39;s own answer, and records every step&#39;s exit code in the
 job.  For a side declared by <b>version</b> that is one command,
@@ -1279,7 +1360,8 @@ names the overlay its bundle came from.</p>
 <p class=note><b>Nothing here assumes a lab image.</b> Today only the boxes set up that way run the scheme; a plain
 install answers `plain` and gets no overlay control at all, and a box the hub has never asked is offered nothing.
 When another machine adopts the scheme, the next question the hub asks it returns an overlay root and its verbs, and
-the control appears on that box's page by itself - no code change, and no second private lab.</p>"""
+the control appears on that box's page by itself - no code change, and no second private lab.</p>
+</details>"""
 
 
 # ---------------------------------------------------------------------------------

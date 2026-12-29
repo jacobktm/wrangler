@@ -172,12 +172,40 @@ def test_a_missing_manifest_is_reported_as_a_missing_file(tmp_path):
         "a coverage page that renders 'no checklist' because a file is misnamed is a claim about our files"
 
 
-def test_the_dashboard_shows_coverage_and_says_when_there_is_none(tmp_path):
+def test_the_dashboard_sums_up_each_suite_and_says_when_there_are_no_manifests(tmp_path):
+    """The dashboard keeps the counts; `/checklist/<suite>` keeps the rundown.  Both halves pinned.
+
+    Asked on 2026-12-29 because the front page had grown a copy of the checklist page: twelve friendly sentences
+    per suite is a page nobody scans, and the question a dashboard answers is "which suite is in worse shape".
+    """
     store = Store(tmp_path / "store")
     html = index(store, checklists=MANIFESTS)
-    assert "Checklist coverage" in html and "cosmic-settings" in html and "system76-power" in html
+    assert "<h2>The checklist</h2>" in html and "cosmic-settings" in html and "system76-power" in html
+    assert "checkboxes" in html and "with a verdict" in html, "the counts a reader uses to choose where to click"
+    assert "how it checks it" not in html, "the per-checkbox rundown belongs on /checklist/<suite>"
     empty = index(store, checklists=tmp_path / "nothing-here")
-    assert "No checklist manifests in this hub's tree" in empty
+    assert "No checklist manifests in this hub" in empty, "the banner apostrophe is an HTML entity, so the " \
+        "needle stops before it rather than pretending to know how a theme escapes text"
+
+
+def test_the_files_that_are_not_suites_are_not_rendered_as_suites(tmp_path):
+    """`decisions.json` and `beyond-checklist.json` are registries, and a missing `items` list is not a fault.
+
+    The hub used to list `beyond-checklist.json` as a suite and print "this suite's manifest could not be read"
+    about a file that was never a manifest - a false alarm about the hub's own files on a page meant to report
+    facts about the lab.  `scripts/check_checklist_friendly.py` skips the same names, so this pins the two lists
+    against each other: a skip-list nobody checks is how one page starts lying while the other stays quiet.
+    """
+    from hub import render
+
+    store = Store(tmp_path / "store")
+    assert "beyond-checklist" not in render.checklist_suites(REPO / "checklists")
+    assert "beyond-checklist" not in index(store, checklists=REPO / "checklists")
+    assert "manifest unreadable" not in index(store, checklists=REPO / "checklists"), \
+        "no registry file may be reported as an unreadable manifest"
+    gate = (REPO / "scripts" / "check_checklist_friendly.py").read_text(encoding="utf-8")
+    for name in render.NON_SUITES:
+        assert f'"{name}"' in gate, f"the friendly gate and the hub disagree about whether {name!r} is a suite"
 
 
 def test_a_run_names_the_checklist_revision_it_was_measured_against():

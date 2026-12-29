@@ -149,9 +149,12 @@ class TestTheStoreIsBrowseable:
     def test_the_dashboard_opens_on_the_store_not_on_a_form(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="unknown")
         html = index(store)
-        assert "Runs" in html and "what was run" in html and "Start a run" in html
+        assert "Runs" in html and "Start a run" in html
         assert html.index("Runs") < html.index("Start a run"), \
             "the form is the last thing on the page: a hub is consulted for its history, not its input box"
+        assert "what was run" in history(store), \
+            "the selection expression is a run-level fact and it lives on the runs page, not squeezed into the " \
+            "dashboard's summary row"
 
     def test_the_dashboard_reports_at_run_level_and_never_one_row_per_test(self, store):
         """The dashboard's rows are runs.  Item rows are `/items`' job.
@@ -171,10 +174,49 @@ class TestTheStoreIsBrowseable:
     def test_a_run_row_names_the_selection_that_produced_it(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST,
                 selection='-k "sound_applications or time_format or touchpad"')
-        html = index(store)
+        html = history(store)
         assert "sound_applications or time_format or touchpad" in html, \
             "two runs of one suite that differ only in -k tested different things; the suite alone hides that"
         assert "cosmic-settings" in html
+
+    def test_the_dashboard_row_is_a_brief_summary_and_not_a_second_run_page(self, store):
+        """Asked on 2026-12-29: the dashboard shows start time, duration and counts, and clicks into the detail.
+
+        Pinned in both directions.  The summary has to carry the three things a reader scans for - when it ran,
+        how long the record says it took, and what it counted - and it must not grow the selection expression or
+        the hub's own source address, which are the run page's and `/history`'s business.
+        """
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="passed",
+                started="2026-12-29T17:54:33+0000", finished="2026-12-29T18:05:43+0000",
+                selection='-k "zz-selection-belongs-to-the-run-page"',
+                link={"used": "10.17.90.225", "device": "zz-interface-not-on-the-dashboard"})
+        html = index(store)
+        assert "2026-12-29T17:54:33+0000" in html, "start time"
+        assert "11 min" in html and "deploy → collect" in html, \
+            "the duration, labelled with the window the record actually measures"
+        assert "checklist items recorded" in html and "harness counts" in html, \
+            "two count columns, because a run has two honest counts and neither replaces the other"
+        assert "zz-interface-not-on-the-dashboard" not in html and "zz-selection-belongs" not in html, \
+            "the hub's own link and the selection expression stay on the pages that are about one run"
+
+    def test_the_job_window_is_never_invented_from_the_bundles_write_time(self, store):
+        """Measured on the deployed store: a manifest records `created` and nothing else.
+
+        No `started`, no `finished`, no duration.  So the hub states its own job window from meta, and when a run
+        has no end stamp it says there is no duration - not a number derived from when the bundle happened to be
+        written, which would be a made-up measurement.
+        """
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="passed",
+                started="2026-12-29T17:54:33+0000")
+        html = index(store)
+        assert "no end recorded, so no duration" in html
+
+    def test_a_run_rows_proof_links_appear_only_when_the_bundle_is_there(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=None, run_status="unknown")
+        html = index(store)
+        assert "no bundle: nothing to open" in html
+        assert "/bundle/10.17.90.120/r1/" not in html, \
+            "a link to a bundle the hub never collected is a click that leads nowhere and implies evidence"
 
     def test_a_run_row_carries_the_counts_that_run_recorded(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="passed")
@@ -509,16 +551,27 @@ class TestTheChecklistIsThePrimaryView:
             ]}, indent=2), encoding="utf-8")
         return directory
 
-    def test_the_front_page_opens_on_the_checklist_not_on_the_runs(self, store, tmp_path):
+    def test_the_front_page_summarises_the_checklist_and_the_rundown_is_a_click_away(self, store, tmp_path):
+        """Asked on 2026-12-29, from someone reading the live hub: the dashboard had become a second checklist page.
+
+        The checklist still leads - it is the contract, so its counts come before the runs - but the readable line
+        per checkbox is on `/checklist/<suite>`, where a reader has gone looking for it.  Pinned from both sides:
+        absent here, present there.
+        """
         add_run(store, "h", "r1", manifest=FAILED_LATER)
-        html = index(store, checklists=self.manifests(tmp_path))
-        assert "The checklist" in html
+        directory = self.manifests(tmp_path)
+        html = index(store, checklists=directory)
         assert "<h2>The checklist</h2>" in html and html.index("<h2>The checklist</h2>") < \
             html.index("<h2>Runs</h2>"), \
-            "the checklist is the primary view, so it comes before the runs (the nav says 'Runs' too, which is " \
-            "why this compares the headings, not the words)"
-        assert "Balance moving left and right, and surviving a volume change." in html
-        assert "Apps that are playing sound appearing on the Applications sub-page." in html
+            "the counts come first (the nav says 'Runs' too, which is why this compares the headings, not words)"
+        assert "checkboxes" in html and "with a verdict" in html, "the per-suite counts are the summary"
+        for sentence in ("Balance moving left and right, and surviving a volume change.",
+                         "Apps that are playing sound appearing on the Applications sub-page."):
+            assert sentence not in html, f"{sentence!r} is a checkbox line, and those live a click away now"
+        suite_page = checklist_page(store, checklists=directory, suite="cosmic-settings")
+        for sentence in ("Balance moving left and right, and surviving a volume change.",
+                         "Apps that are playing sound appearing on the Applications sub-page."):
+            assert sentence in suite_page, f"{sentence!r} is the readable rundown, and /checklist/<suite> has it"
 
     def test_the_front_page_does_not_make_the_reader_learn_the_item_ids(self, store, tmp_path):
         add_run(store, "h", "r1", manifest=FAILED_LATER)
@@ -533,7 +586,7 @@ class TestTheChecklistIsThePrimaryView:
                                             "summary": {"failed": 1},
                                             "tests": [{"id": "sound.balance", "status": "failed",
                                                        "summary": "the ratio did not survive", "evidence": []}]})
-        html = index(store, checklists=self.manifests(tmp_path))
+        html = checklist_page(store, checklists=self.manifests(tmp_path), suite="cosmic-settings")
         assert "no test yet" in html, "item 2 has no test: the page says that rather than showing a blank"
         assert "no verdict recorded" in html, \
             "item 4 has a test but this store holds no verdict for it - not a failure, and not a pass"
@@ -543,7 +596,7 @@ class TestTheChecklistIsThePrimaryView:
         store.create_manual({"id": "man-1", "box": "h", "operator": "rosa", "state": "open",
                              "started": "2026-12-29T10:00:00+0000", "items": ["touchpad.two_finger_scroll"]})
         store.update_manual("man-1", verdicts={"touchpad.two_finger_scroll": "works"})
-        html = index(store, checklists=self.manifests(tmp_path))
+        html = checklist_page(store, checklists=self.manifests(tmp_path), suite="cosmic-settings")
         assert "by hand: works" in html
         assert "a person recorded this; the harness cannot observe it" in html, \
             "the record is shown, and shown as what it is"
@@ -596,12 +649,21 @@ class TestTheChecklistIsThePrimaryView:
 class TestTheShippedChecklistIsReadable:
     """The real manifests: every checkbox has a sentence, and the tests this project added describe themselves."""
 
-    def test_the_shipped_front_page_reads_as_a_checklist(self, store):
-        html = index(store, checklists=REPO / "checklists")
-        assert "Balance moving left and right, and surviving a volume change." in html
-        assert "Changing the power mode, and the top-panel applet showing the new one." in html
-        assert "Pointing the machine at NVIDIA graphics from Integrated" in html, \
-            "the graphics transitions are 24 of the items, and their lines have to be readable too"
+    def test_the_shipped_checklist_pages_read_as_a_checklist(self, store):
+        """Every suite's own page must read as sentences - that is where the rundown lives now.
+
+        The front page is pinned in the opposite direction: it carries the counts and not these lines, so a
+        dashboard stays a dashboard.
+        """
+        for suite, sentence in (("cosmic-settings", "Balance moving left and right, and surviving a volume change."),
+                                ("cosmic-settings", "Changing the power mode, and the top-panel applet showing "
+                                                    "the new one."),
+                                ("system76-power", "Pointing the machine at NVIDIA graphics from Integrated")):
+            html = checklist_page(store, suite=suite, checklists=REPO / "checklists")
+            assert sentence in html, f"{suite}'s checklist page lost a readable line"
+        front = index(store, checklists=REPO / "checklists")
+        assert "Balance moving left and right" not in front, "the rundown is a click away, not the dashboard"
+        assert "checkboxes" in front and "with a verdict" in front, "what the dashboard does carry"
 
     def test_the_shipped_item_pages_describe_the_tests_this_project_added(self, store):
         for number in ("20", "23", "24", "25"):
@@ -622,13 +684,14 @@ class TestTheChecklistRowSaysWhyNotJustWhatIsMissing:
     """
 
     def _html(self, store, tmp_path, needs):
+        """The suite page, not the dashboard: this is the row-level prose, and it lives one click in now."""
         directory = pathlib.Path(tmp_path) / "checklists"
         directory.mkdir()
         (directory / "cosmic-settings.json").write_text(json.dumps({"suite": "cosmic-settings", "items": [
             {"n": 1, "section": "Bluetooth", "checkbox": "device connects",
              "friendly": "Pairing and connecting a real Bluetooth device from the Bluetooth page.",
              "mode": "not-automated", "items": [], "test": "", "needs": needs}]}, indent=2), encoding="utf-8")
-        return index(store, checklists=directory)
+        return checklist_page(store, suite="cosmic-settings", checklists=directory)
 
     def test_the_manifests_own_reason_appears_on_the_row(self, store, tmp_path):
         html = self._html(store, tmp_path, "**blocked**: adapter is powered but `bluetoothctl devices` is empty")

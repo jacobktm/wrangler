@@ -28,6 +28,7 @@ Usage: scripts/check_page_claims.py [--base URL] [--route NAME=PATH ...]
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 import tempfile
@@ -64,13 +65,22 @@ ROUTES: dict[str, str] = {
 STATIC_CLAIMS: list[dict[str, Any]] = [
     {"needle": "The checklist", "routes": ("index",), "source": "hub/render.py"},
     {"needle": "checklist items with a verdict", "routes": ("index",), "source": "hub/render.py"},
-    {"needle": "no verdict recorded", "routes": ("index", "checklist-suite"), "source": "hub/render.py"},
+    {"needle": "with no verdict is not a failed checkbox", "routes": ("index",), "source": "hub/render.py"},
+    {"needle": "no verdict recorded", "routes": ("checklist-suite",), "source": "hub/render.py"},
+    # the dashboard's own run summary: start, the window it measures, and the two counts a run can honestly have
+    {"needle": "checklist items recorded", "routes": ("index",), "source": "hub/render.py"},
+    {"needle": "deploy → collect", "routes": ("index",), "source": "hub/render.py"},
+    {"needle": "no bundle collected, so no item was counted", "routes": ("index", "history"),
+     "source": "hub/render.py"},
     {"needle": "Start a run", "routes": ("index",), "source": "hub/render.py"},
     # the restart prose: what has to restart, what proves it, and what class the unmeasured fall into
     {"needle": "What has to restart", "routes": ("index",), "source": "hub/render.py"},
     {"needle": "ships no systemd unit", "routes": ("index",), "source": "hub/render.py"},
     {"needle": "stat -c %Y /proc", "routes": ("index",), "source": "hub/render.py"},
-    # the branch rungs, including the one the user had to correct for: update after the add
+    # the branch rungs, including the one the user had to correct for: update after the add.  They sit in a
+    # collapsed block on the dashboard - the page is a summary, and a wall of prose about what a job does to a
+    # machine is what the request of 2026-12-29 called clutter - but the sentences must still be on the page.
+    {"needle": "what the hub will do to this box", "routes": ("index",), "source": "hub/render.py"},
     {"needle": "apt-manage add -y popdev:", "routes": ("index",), "source": "hub/render.py"},
     {"needle": "versions to show", "routes": ("index",), "source": "hub/render.py"},
     {"needle": "how it checks it", "routes": ("checklist-suite",), "source": "hub/render.py"},
@@ -108,6 +118,8 @@ STATIC_ABSENT: list[dict[str, str]] = [
     {"needle": "cosmic_apps_audio_tab", "route": "index", "why": "a driver's internal name"},
     {"needle": "added.sound_amplification_switch", "route": "index", "why": "the harness's join key"},
     {"needle": "job-2026", "route": "index", "why": "a job id, which belongs on /jobs"},
+    {"needle": "how it checks it", "route": "index",
+     "why": "the checkbox-by-checkbox rundown, which belongs on /checklist/<suite>"},
     {"needle": "Start a run", "route": "history", "why": "/history is the record, not the switch"},
 ]
 
@@ -189,6 +201,27 @@ def offline_pages() -> dict[str, str]:
                       "host": "10.17.91.235", "suite": "system76-power", "tests": '-k "power"',
                       "state": "done", "created": "2026-12-29T18:00:00+0000",
                       "claimed": "2026-12-29T18:00:04+0000", "build": "baseline"})
+    # A collected run, because the dashboard's subject is runs and the claims below are about its table: the start
+    # cell, the job window, and the two count columns.  The stamps match the shape the deployed store writes -
+    # `started`/`finished` in meta, and a manifest whose only timestamp is `created`.
+    store.save_run("10.17.90.120", "20261229T175933Z-5f1883",
+                   {"host": "10.17.90.120", "run_id": "20261229T175933Z-5f1883", "suite": "cosmic-settings",
+                    "selection": '-k "time_format or sound_applications"', "run_status": "passed",
+                    "started": "2026-12-29T17:54:33+0000", "finished": "2026-12-29T18:05:43+0000",
+                    "summary": {"passed": 9, "failed": 0, "error": 0, "skipped": 0, "deselected": 808}})
+    bundle = store.run_dir("10.17.90.120", "20261229T175933Z-5f1883") / "bundle"
+    bundle.mkdir(parents=True, exist_ok=True)
+    (bundle / "manifest.json").write_text(json.dumps(
+        {"run_id": "20261229T175933Z-5f1883", "created": "2026-12-29T17:59:33.930115Z", "status": "passed",
+         "summary": {"passed": 9, "failed": 0, "error": 0, "skipped": 0, "not_run": 0, "deselected": 808},
+         "tests": [{"id": f"sound.item{number}", "status": "passed" if number < 8 else "skipped",
+                    "summary": "measured from machine state", "evidence": []} for number in range(9)]}),
+        encoding="utf-8")
+    # A run whose bundle never arrived, which the deployed store also holds: its row must say there are no counts
+    # rather than show zeros.
+    store.save_run("10.17.91.235", "20261229T150657Z-9c0ffee",
+                   {"host": "10.17.91.235", "run_id": "20261229T150657Z-9c0ffee", "suite": "system76-power",
+                    "selection": '-k "power"', "started": "2026-12-29T15:06:57+0000", "run_status": "unknown"})
     checklists = ROOT / "checklists"
     document = store.load_config()
     return {

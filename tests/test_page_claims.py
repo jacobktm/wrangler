@@ -72,6 +72,22 @@ class TestTheShippedPages:
         assert "Start a run" in rendered["index"]
 
 
+    def test_the_dashboard_row_names_its_window_and_both_counts(self):
+        """The dashboard's subject is runs: when, how long, and what got counted - in two vocabularies."""
+        index = pages()["index"]
+        assert "checklist items recorded" in index and "harness counts" in index, \
+            "a run has two honest counts: checklist items and pytest tests"
+        assert "deploy → collect" in index, "the duration says which window it measures"
+
+    def test_a_checklist_line_that_leaked_back_onto_the_dashboard_is_reported(self):
+        """The other half of the same request: the rundown stays a click away, not on the front page."""
+        rendered = pages()
+        leaked = rendered["index"] + "<span>how it checks it</span>"
+        problems = checker.check_pages({**rendered, "index": leaked}, claims=checker.STATIC_CLAIMS,
+                                       absent=checker.STATIC_ABSENT)
+        assert any("how it checks it" in problem for problem in problems), problems
+
+
 class TestTheGateSpeaks:
     def test_a_sentence_that_stopped_being_said_is_named_with_its_page(self):
         rendered = pages()

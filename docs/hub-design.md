@@ -98,29 +98,52 @@ checklist itself, on `/coverage`:
 A run also records *which checklist revision* it is a claim against - the manifests' digest and each suite's item
 count at the time (`meta.checklist`) - because "the Sound items pass" means different things in different months.
 
-### The checklist is the default view, in plain words (changed 2026-12-29)
+### The checklist is the contract; the dashboard is a summary (changed twice on 2026-12-29)
 
-Asked after reading the live hub: "the primary view for the tests should be the checklist ... we want a user
-friendlier default primary view of results, more details should be accessible." So:
+Two asks on the same day, in this order, and the second revised the first's implementation rather than its intent:
 
-* **`/` opens on the checklist.** One line per checkbox, grouped by section: the item in a plain sentence, its
-  state, and a `detail` link. The harness's vocabulary - `added.sound_apps_streams_visible`, `sound.balance` - is
-  deliberately absent from that page; a pin fails if an item id appears there.
-* **`/checklist`** is the same list on its own, and **`/checklist/<suite>/<n>`** is one item's page: the checkbox's
-  own upstream wording, what our test does when the coverage is ours, the decision prose, what the item still
-  needs, the verdicts recorded under each bundle id, the runs they came from, and the evidence files.
-* **Every item carries a `friendly` line, and every item covered by a test this project added (`added.*`) also
-  carries `coverage_friendly`** - what that test actually checks, including the half of the checkbox it does not
-  settle. `scripts/check_checklist_friendly.py` (in `hooks/pre-commit`) refuses an item with no such line, a line
-  that is a fragment, a line that is the checkbox cell copied, a line that contains code identifiers, and an added
-  test with no description. Its 11 pins cover each of those shapes.
-* **The state column distinguishes its absences and quotes the reason.** `failed`/`passed`/`unknown` come from the
-  store; `no test yet`, `no verdict recorded`, `needs a person`, `needs a stand-in` and `by hand: <verdict>` come
-  from the manifest and the manual registry. Where the manifest holds a reason (`needs`), the row quotes its first
-  sentence - "nothing is paired or in range", "no second card on this box" - because the first version printed one
-  generic sentence under twenty rows, which is the kind of column readers stop reading.
-* **Runs moved below the checklist** (newest five, with the full page one link away). A run is how a checklist line
-  reaches its proof, so it stays on the front page - it is no longer the front page's organising idea.
+> *the primary view for the tests should be the checklist ... we want a user friendlier default primary view of
+> results, more details should be accessible*
+
+> *the dashboard is still cluttered, I just want the overall runs on the dashboard not a rundown of each checklist,
+> we should need to click into that, there should just be a very brief summary of each run, start time, duration,
+> and counts of test results for the checklist*
+
+So the plain-words requirement moved off the dashboard and onto the page a reader goes to for it:
+
+* **`/checklist`** lists the suites, **`/checklist/<suite>`** is the readable rundown - one line per checkbox,
+  grouped by section, in a plain sentence, with its state and a detail link - and
+  **`/checklist/<suite>/<n>`** is one item's page: the checkbox's upstream wording, what our test does when the
+  coverage is ours, the decision prose, what the item still needs, the verdicts recorded under each bundle id, and
+  the evidence files.  The harness's vocabulary (`added.sound_apps_streams_visible`, `sound.balance`) is absent
+  from the summary pages; pins fail if an item id appears there.
+* **`/` keeps the checklist's numbers and drops its sentences.**  One card per suite: checkboxes, with a verdict,
+  passed, failed, no verdict, needs a person, no test yet, plus one line about how many items are paired on both
+  builds.  The kinds of absence stay separate on purpose - "13 of 36 settled" hides whether the rest are unwritten
+  tests, deliberate human checks, or runs nobody collected, and those need different work.
+* **A run row on `/` is a brief summary**: the run verdict, when it started (linked to its page), how long the
+  record says it took, what it counted for the **checklist**, what it counted for **pytest**, which side of the A/B
+  pair it is, and proof links that appear only when the bundle is actually there.  `history` and the run page keep
+  the wider columns - the selection expression and the hub's own source address - because those are facts about one
+  run, not facts a person scanning twelve runs needs.
+* **"Job window", not "test duration"** (measured against the deployed store): a run's `meta.json` carries
+  `started` and `finished`, and those bracket the hub's own work - deploy to the box, arm it, wait for the session,
+  run the selection, pull the bundle.  The bundle's `manifest.json` carries only `created`: no start, no end, no
+  duration field.  So the hub states the job window and labels it, says `no end recorded, so no duration` when the
+  end stamp is missing, and never derives a "test time" from when a file happened to be written.
+* **Every item still carries `friendly`**, and every item covered by a test this project added (`added.*`) still
+  carries `coverage_friendly` - what that test actually checks, including the half of the checkbox it does not
+  settle.  `scripts/check_checklist_friendly.py` (in `hooks/pre-commit`) refuses an item with no such line, a line
+  that is a fragment, the checkbox cell copied, or a line containing code identifiers, and an added test with no
+  description.
+* **A file in `checklists/` is a suite manifest or it is named in `NON_SUITES`.**  `decisions.json` and
+  `beyond-checklist.json` are registries; treating them as suites made the hub print "this suite's manifest could
+  not be read" about files that were never manifests - a false alarm about the hub's own files, on a page whose job
+  is to report facts about the lab.  `scripts/check_checklist_friendly.py` skips the same names and a pin keeps the
+  two lists identical.
+* **The claims are now checked, offline and live**: `scripts/check_page_claims.py` holds each page to the sentences
+  it is meant to carry - including "how it checks it" being on `/checklist/<suite>` and *not* on `/`, and the
+  dashboard's count columns being there - and the deploy gate runs the same table against the running hub.
 
 ## The A/B pair: which build a run is a claim about (wired 2026-12-28)
 
