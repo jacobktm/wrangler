@@ -272,11 +272,16 @@ config.json naming the hub.  The first resources are `probe-noise-a.mp3` and `pr
 they are meter-readable at 150% amplification and inaudible across the room); their repo copies
 are the seed for the hub's copies.
 
-## Manual test registry (*planned*)
+## Manual test registry (*wired; never yet exercised end-to-end*)
 
 Some checklist items stay manual **by decision**, not by gap - the touchpad's "works as expected"
 half (dotool's virtual mouse is not touch input), a measured lock-screen capture, and anything
 else a human must drive.  The hub will carry a section listing those items, and the workflow is:
+
+Status measured 2026-12-29: the pages and routes exist on the deployed hub (`/manual`, `/manual/<id>`,
+register/record/close), registration takes the version block and a witness snapshot from the box, and the
+coverage join already reads manual verdicts - but **no manual session has ever been registered against a live
+box**, so "the box runs an evidence collector" is the part that is code-only.
 
 1. a person **registers a manual run** on the hub (who, when, which item, on which box);
 2. from registration until the person closes it, the box runs an **evidence collector** - the

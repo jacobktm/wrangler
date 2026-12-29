@@ -1,0 +1,95 @@
+# Run record, 2026-12-29
+
+Continues `run-record-2026-12-27.md`, which carries the 2026-12-27 entries.  The 2026-12-28 work - the hub's
+three-scope settings boundary, the checklist join gate, the first A/B declarations - is recorded in
+`docs/hub-design.md` where it was built.  This file is where the first **build-verified run** and the three harness
+faults it exposed are recorded, because those facts belong to a date and to a run id.
+
+## Lab state
+
+* `10.17.90.120` - Pop!_OS 24.04, HDMI-A-1 @0,0 + eDP-1 @1920,0.  Ran the audio/sound selection against the
+  declared candidate build; see below.
+* `10.17.91.235` - Pop!_OS 26.04.  Not used today; the hub deploy confirmed it still reaches the hub on both hub
+  addresses (`10.17.90.225` and `10.17.89.81`, both `http=200`).
+
+## The first run whose verdicts are attributed to a build: `20261229T042757Z-686942`
+
+Submitted over the lab wire, side `candidate`, `-k "audio or sound"`.  The build check answered from the box's own
+`apt-cache`:
+
+    build verdict: matched | side: candidate | subject cosmic-settings
+    commit 93fdf5e is the declared one   (installed 1.12.0~1798041764~24.04~93fdf5e)
+
+pytest: **28 passed / 1 failed / 1 error**, 597 deselected.  The bundle holds 127 items and the store's item index
+(`INDEX_RULE = 2`) carries all 127 with `build: candidate` + `build_verdict: matched` - the first verdicts this hub
+has been able to file under a build's column with proof rather than a guess.
+
+And the one failure and the one error were **both mine**, not the product's:
+
+    test_the_output_volume_row_writes_the_sink   TypeError: int() argument must be a string, a bytes-like
+        object or a real number, not 'dict'
+    ...TestTheSessionReportsItsOwnResidue...ERROR  TypeError: unsupported operand type(s) for -: 'dict' and 'int'
+
+`device_state()["channels"]` is `{channel: {"raw":…, "percent":…, "db":…}}`; the per-channel volume restore read it
+as `{channel: percent}`.  So `set_volume` built its `pactl` argument with `int(<dict>)` and verified the re-read with
+`abs(<dict> - int)`: the server-side restore has never verified a per-channel write, and because it runs in a
+`finally`, the crash was recorded as **the item failing on the candidate build**.  The manifest said
+`added.sound_output_volume.value: failed, "summary": ""` - a harness crash wearing a product verdict, with nothing
+next to the red dot.
+
+Fixed (`c2f7a03`): `channel_percents()` / `target_percents()` read the shapes in one place, `set_volume` refuses
+with `ok: false` and a note instead of raising out of a hygiene helper, and the session's restore goes through the
+same reader.  The pins added in `tests/test_sound_restores.py` **execute the arithmetic** against a stand-in sound
+server - every older pin in that file passed while the function was broken, because they only asserted that
+`audio.py` contains the string `set-sink-volume`.  A source-text pin proves the words are there and nothing else.
+
+The error is worse in kind than the failure: the `TypeError` escaped the session's residue teardown, so the run
+wrote **no `[residue]` line at all**, and a reader counting them got `residue lines: 0` - the same appearance as a
+run that left nothing behind.  A self-report that a bug in the code it reports on can silence is not a self-report.
+The fixture's sound half is now inside a guard that files the failure as a gap ("NOT counted as clean"), and the
+report separates three buckets: *left behind*, *unverifiable*, and **our own restore write did not land** (a sink
+left at 51% after we asked `pactl` for 40 is our tooling, and the old wording blamed the app).
+
+The hub side (`58fe199`): `Store.read_report` reads the collected `run.log`'s own `Failures:` / `Errors:` report and
+its `Workflow item evidence:` join, and `/run/<host>/<run-id>` shows pytest's reason in a **why pytest said**
+column.  The hub quotes the log and does not classify it: "that `TypeError` is ours, not the slider's" is a reading
+a person makes against the source.  A bundle with no `run.log` says so on every row instead of showing no reason
+anywhere.
+
+## The box was unarmed, and my reboot proved it
+
+After that run, the audio re-run's reboot landed the box at a **greeter with no session**: `loginctl` showed only
+`cosmic-greeter` on seat0, no `wayland-N` socket appeared in `/run/user/1000` in 360 s, and `wpctl status` held only
+`Dummy Output`.  Diagnosis, all read from the box:
+
+* `/etc/greetd/cosmic-greeter.toml` has **no `[initial_session]` block** and there is no `autologin.json` snapshot -
+  the previous run's cleanup restored autologin, which is the harness doing its job.  A hub-driven run arms the box
+  and disarms it at the end; between runs the box is unarmed *on purpose*, and rebooting it outside the arming flow
+  is a procedure error of mine, not a harness fault.
+* The recovery path already existed and is documented: `scripts/arm_gui_session.sh` re-installs the sudoers rule,
+  enables autologin, sets keep-setup, disables the idle timers and reboots - refusing while a pytest run is live.
+
+The run driver now branches on what it measures (`grep '^\[initial_session\]' /etc/greetd/cosmic-greeter.toml`)
+rather than assuming a ladder that only works on an armed box.
+
+## PipeWire can lose a card the kernel still has
+
+The same diagnosis separated two claims the earlier records had blurred:
+
+* kernel side, this boot: `/proc/asound/cards` lists **both** HDA cards (NVidia 0x22e9, Intel PCH 8086:7f50) and
+  `snd_hda_codec_alc882` autoconfigured the ALC1220 with `line_outs=1` - the hardware is present and probed;
+* PipeWire side: `wpctl status` shows **no device nodes** and a `Dummy Output` sink.
+
+So "the ALSA card vanished" (run-record 2026-12-27, and again today) is a claim about **PipeWire's node graph**, not
+about the kernel losing hardware - and the audio run gate must read PipeWire, not `/proc/asound`, or it waves
+through exactly the state that happened.  The driver now refuses to submit unless `wpctl status` shows an `alsa_card`
+and no `Dummy Output`; the run that hit this stopped itself before filing any verdict about a card that was not in
+the session's server.
+
+## Hub state at end of day
+
+Deployed after the clean gate (`239 passed`, `PYTEST-RC=0`) from the tree at `977c368` - hub code identical to
+`58fe199`, since everything after it is documentation; the live pages carry the corrected
+checklist manifests, the A/B columns, and the reason column - the deploy's needle pass shows `why pytest said=1`
+and `int() argument must be a string=2` on `/run/10.17.90.120/20261229T042757Z-686942`, which is the hub quoting its
+own worst measurement about itself.
