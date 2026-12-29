@@ -634,6 +634,59 @@ Two things worth keeping in view:
 * the same run's other twelve outcomes were all `passed/candidate/matched`, including every item 33 half, so
   the coverage join's evidence is real; only my defect was not.
 
+## The redeploy that the earlier refusals were driving toward: `20261229T151238Z-49af00`
+
+The gate finally ran green on the whole offline selection — **588 passed, 7 skipped, 100 deselected** — and the
+deploy, restart and page checks followed.  Then the same selection that had been the A/B probe ran on that tree:
+
+    -k "sound_applications or time_format or touchpad"   13 items passed, 0 failed, 687 deselected
+    code on the box  215 files · d47a5f0bbdbf74e8  (the deploy step compared this digest on the hub and the box, and they agreed)
+    [residue] none: the config tree and the sound state are byte-for-byte and percent-for-percent where the run found them
+
+That is the first box run of the tree carrying the waiter's envelope, `probe_streams`'s `muted`,
+`switch_shapes`/`switch_aim_for`, the AST-based gates and the collect retry, and the item my own `wait_for_streams`
+had broken an hour earlier is now green with its witness printed:
+
+    added.sound_apps_streams_visible  passed  server inputs ['probe-stream-a','probe-stream-b'];
+                                            page names present: {'probe-stream-a': True, 'probe-stream-b': True}
+    added.sound_apps_stream_removal   passed  'probe-stream-a': server gone=True, page shows it after=False;
+                                              'probe-stream-b' survived
+
+**Coverage moved for the first time today: `/coverage` reads 20 automated / 13 not automated**, and item 33
+("seconds take effect in the preview and on the panel") renders as covered, joined to this run's
+`time.seconds_in_preview_and_panel` verdicts with its evidence links.  That is the `b91cd9b` join fix, published —
+the number the dashboard had been under-crediting all day.
+
+**The code-identity field worked on its first live run.**  Before the deploy, every run page read
+`code on the box: not recorded`; this one names `215 files · d47a5f0bbdbf74e8` and says the two ends agreed.
+Nothing about the run changed to make that true — only the page's ability to read what the hub had always stored.
+
+## My own serial rule, broken by me: two chains, one abandoned job
+
+I started the gate→deploy→submit chain **twice** (a duplicate of a background command I had already launched).
+Both ran; the second one's `systemctl restart guitesting-hub` killed the first one's in-flight job, and the hub's
+startup reconcile marked it `abandoned` — `job-20261229T150657Z`, 14 seconds after creation.  What I checked
+before calling that harmless, because the hub's own note says the suite may still be on the box:
+
+* the box holds exactly four bundles from today — one per **completed** job — so the abandoned job launched
+  nothing and stranded no evidence;
+* only one new run id exists (`20261229T151238Z-49af00`), so no two suites shared a desktop;
+* the job's record has `run_name` set and `started` absent: the hub had reserved the log name and not yet launched.
+
+The lesson is the same one the hub keeps teaching about me: a command I run twice is not idempotent just because
+the tool looks like it is.  Deploy restarts a service; a service restart mid-job is a lab event.  The hub's
+startup reconcile is what kept the queue usable afterwards, and the abandoned job stays in the store as a
+visible, labelled gap rather than being retried away.
+
+Reading that row is what found two more page defects, both the same shape as the day's others:
+
+* the row's only explanation was the word **`retry`**, as a link to `/jobs` — the page it was already on.  A dead
+  self-link wearing the costume of an action, and an older pin in `tests/test_hub_render.py` demanded exactly
+  that word, which is how it survived.  The row now carries the hub's real recover control
+  (`POST /jobs/<id>/recover`) with a label that says which side gets retried;
+* the reason the store wrote — in `error`, not `note` — was never rendered, so every abandoned job sat in the
+  table unexplained and I had to read `hub/store.py` to learn what had happened to my own job.
+
 ## Hub state as the afternoon closes
 
 **Deployed and live:** the hub was redeployed at 10:21 after the offline gate passed on the lab box (the run
@@ -649,13 +702,21 @@ each).  Two jobs ran the selection this afternoon's harness changes touch —
   failure was my `wait_for_streams` bookkeeping, not the page.  Both runs stay in the store, because the
   difference between them is the evidence that the redeploy changed something.
 
-**What the live pages do *not* yet show, said plainly:** `/coverage` still reads 19 automated / 14 not
-automated, because the deployed tree predates `b91cd9b` — the join fix that moves the seconds ids from item 32
-to item 33.  The next gated deploy publishes it (20/13, and item 33 rendering covered by the runs above).
-Same for the rest of the afternoon's code: `switch_shapes`, the applet act mode, `probe_streams`'s `muted`, the
-profiles probe, the AST pins and the waiter's envelope are pushed but not deployed — and the redeploy has to be
-followed by a re-run of that same selection, because the run that found my defect is not a clean statement
-about the tree that fixes it.
+**What the live pages show now, and what they still do not.**  `/coverage` reads **20 automated / 13 not
+automated** and item 33 renders covered — `b91cd9b`'s join fix is published.  The afternoon's harness code
+(`switch_shapes`/`switch_aim_for`, the applet act mode, `probe_streams`'s `muted`, the AST pins, the waiter's
+envelope, the collect retry, the code-identity cell) is deployed: the hub's own copy of `hub/render.py` has a
+modified time of 15:06:36 and contains `_code_identity`, and the deployed tree's digest is exactly the
+`215 files · d47a5f0bbdbf74e8` that the run page quotes.  **Not** deployed: the job-row fix (`4908815`, the real
+recover control and the reason column), so the live `/jobs` page still shows the dead `retry` link — that needs
+the next gated deploy.
+
+**One fact about how that deploy happened, because it is a trap I fell into and got out of only by luck.**  This
+wrapper stages the **working tree**, not a checkout of `HEAD`: the hub's tree at 15:06:36 had the content of
+commit `a55a51d`, which I committed 36 seconds *after* the rsync, while `HEAD` at deploy time was still
+`3962c63`.  The run's identity came out right only because `deploy.sh` digests both sides and the run quotes that
+digest.  A commit-level claim about a deployed hub is therefore meaningless unless the tree was clean when it was
+staged, and the wrapper now refuses a dirty tree unless `DEPLOY_DIRTY=1` is set out loud.
 
 **Green in the store today:** `20261229T085751Z-9abf52` (touchpad settings, 6/6), `20261229T094749Z-653397`
 (item 29's default terminal, 5/5), `20261229T051302Z-2fb718` (audio, 115/115), and the 33-artifact regression
