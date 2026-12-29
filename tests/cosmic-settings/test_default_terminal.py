@@ -4,9 +4,13 @@ Everything asserted here starts from what was measured on 10.17.90.120 (24.04, c
 checklist's wording:
 
 * the Applications page lists rows only; the Terminal control is one level down on **Default Applications**
-  (stored `active_page` `default-apps`), and its picker - opened by clicking the row's current value,
-  `COSMIC Terminal` - shows `COSMIC Terminal`, an OCR-illegible GNOME item and `Terminal Preferences`
-  (probe act dumps, 2026-12-29);
+  (stored `active_page` `default-apps`).  Its picker and its geometry were walked with the key as witness
+  (`probes/applications_page.py --picker`, 2026-12-29): the page's Terminal row shows a value word near
+  y 705; opening the picker adds three more `Terminal` words - y ~747 (`COSMIC Terminal`, clicking it
+  writes `{Terminal: "cosmic-term"}`), y ~783 (the GNOME item, illegible to OCR as `{$_] Terminal`) and
+  y ~819 (`Terminal Preferences`).  The word `Terminal Preferences` is the only reading both runs agreed
+  on, so it - not the value phrase - witnesses whether the popup is open; the value word itself reads
+  `COSMIC Terminal` in one run and `Terminal §@` in the next because the icon fuses into it;
 * choosing the GNOME item writes one key - `com.system76.CosmicSettings.Shortcuts/v1/system_actions`
   containing `{"Terminal": "gnome-terminal"}` - and **nothing else**: no xdg change, because `xdg-settings`
   answers usage text, rc=1, on this desktop.  The old checklist witness (xdg) is the wrong instrument;
@@ -15,13 +19,16 @@ checklist's wording:
 
 The two tests split the claim the way this suite splits everything: one for the **setting** (the picker
 writes the key - witnessed byte-for-byte) and one for the **behavior** (Super-T opens *the terminal the key
-names*, not always COSMIC's own).  The behavior witness has a measured trap: `gnome-terminal` reuses its
-server process, and that server is already running on this box, so the honest signals are the short-lived
-client process (`pgrep -x gnome-terminal`, polled), the `cosmic-term` delta (must NOT grow once the key
-names another terminal), and a re-armed control press afterwards - if the chord opens COSMIC's terminal
-again once the key is restored but opened nothing (or still COSMIC's) while the key was set, the seam is
-between the chord and the key, and that is a product finding with a named mechanism, not "the test failed".
-A press that produces no observable terminal at all, with no control to compare against, is a reading gap
+names*, not always COSMIC's own).  The picker is driven by that measured geometry - the popup's items are
+the `Terminal` words that exist only while it is open, clicked at their measured centers - because the
+phrase anchor failed twice from opposite directions (one run wrote the key from it, the next dismissed the
+popup with `config keys 0`).  The behavior witness has a measured trap: `gnome-terminal` reuses its server
+process, and that server is already running on this box, so the honest signals are the short-lived client
+process (`pgrep -x gnome-terminal`, polled), the `cosmic-term` delta (must NOT grow once the key names
+another terminal), and a re-armed control press afterwards - if the chord opens COSMIC's terminal again
+once the key is restored but opened nothing (or still COSMIC's) while the key was set, the seam is between
+the chord and the key, and that is a product finding with a named mechanism, not "the test failed".  A
+press that produces no observable terminal at all, with no control to compare against, is a reading gap
 and skips.
 """
 from __future__ import annotations
@@ -40,9 +47,9 @@ SETTING_ITEM = "applications.default_terminal_writes_shortcuts"
 CHORD_ITEM = "applications.default_terminal_super_t"
 PAGE = "applications"
 SUBPAGE = "Default Applications"
-ROW_VALUE = "COSMIC Terminal"          # the drawn value, measured; also the aim that opens the picker
+ROW_VALUE = "COSMIC Terminal"          # the drawn value, measured; one of the picker's open aims
 GNOME_AIM = "Terminal"                 # the only readable word on the OCR-illegible GNOME item
-GNOME_BELOW = "Text Editor"            # the anchor a person would use: the row under which it sits
+PICKER_MARK = "preferences"           # `Terminal Preferences`: the word both picker readings agree on
 SHORTCUTS_KEY = "com.system76.CosmicSettings.Shortcuts/v1/system_actions"
 SUPER_T = ["keydown leftmeta", "key t", "keyup leftmeta"]
 #: the chord's default target on this box, from the witness probe: cosmic-term 0 -> 1 after one press
@@ -76,38 +83,78 @@ def _gnome_client_seen(seconds: float) -> float | None:
     return None
 
 
-def _open_picker_and_choose(settings, choose: str) -> dict:
-    """Open the Terminal picker and click one item, witnessing the picker by its own words.
+def _open_picker(settings) -> tuple[bool, list[dict]]:
+    """Open the Terminal picker and believe it only by its stable word (`Terminal Preferences`).
 
-    Measured across two runs of the SAME page: the probe read the row value as `COSMIC Terminal` and the
-    hub job read it as `Terminal §@` - the app icon fused into the word - so no single phrase is a safe
-    opener, and `act()`'s own success only means "I clicked something".  The picker's distinctive item,
-    `Terminal Preferences`, was stable in both readings, so the open is believed only when that word is on
-    the page: attempts vary the aim (drawn value, then the row word under the `Calendar`/`Thunderbird`
-    anchors), and the witness decides.
+    Measured: the row's drawn value reads `COSMIC Terminal` in one run and `Terminal §@` in the next - the
+    app icon fuses into the word - so no single phrase is a safe aim, and `act()`'s success only means
+    "I clicked something".  The word both readings agree on decides instead.  A not-located attempt sends
+    no input, so failed tries are inert.
     """
     attempts = []
     for label, below in ((ROW_VALUE, None), (GNOME_AIM, "Thunderbird")):
-        # Measured: the first variant is the only aim class that has EVER opened this picker - label-word
-        # clicks (the second variant, and every aim without the value word) land on the label and change
-        # nothing.  The variants exist because the value word itself reads differently between runs
-        # (`COSMIC Terminal` vs `Terminal §@`), not because label aims are believed to work.
         result = settings.act(label, item_id=f"{CHORD_ITEM}.picker", below=below, config_roots=())
-        here = settings.content_words(item_id=f"{CHORD_ITEM}.picker").get("text", "").lower()
-        opened = "preferences" in here
+        reading = settings.positioned_words(item_id=f"{CHORD_ITEM}.picker")
+        opened = any(w["word"].lower() == PICKER_MARK for w in reading.get("words", []))
         attempts.append({"aim": label, "below": below, "act": result.summary, "picker_seen": opened})
         if opened:
-            break
-    if not attempts or not attempts[-1]["picker_seen"]:
-        return {"ok": False, "opener": attempts, "choice": None}
-    if choose == "gnome":
-        chosen = settings.act(GNOME_AIM, item_id=f"{CHORD_ITEM}.choose", below=GNOME_BELOW,
-                              config_roots=(CONFIG_ROOT, STATE_ROOT))
-    else:
-        chosen = settings.act(ROW_VALUE, item_id=f"{CHORD_ITEM}.choose", below=ROW_VALUE,
-                              config_roots=(CONFIG_ROOT, STATE_ROOT))
-    return {"ok": chosen.success, "opener": attempts, "choice": chosen.summary,
-            "data": chosen.data or {}}
+            return True, attempts
+    return False, attempts
+
+
+def _choose_terminal_item(settings, choose: str, contents: dict) -> dict:
+    """Drive the picker by measured geometry, and let the **key** decide what was hit.
+
+    This replaces a phrase anchor that failed twice from two directions.  The picker walk
+    (`probes/applications_page.py --picker`, 2026-12-29, key witness in its own words) measured:
+
+    * the row's value word sits at page y ~705; opening the popup adds three more `Terminal` words at
+      y ~747, ~783, ~819 - **new words that exist only while the popup is open**;
+    * the first popup item (y747) is `COSMIC Terminal` - clicking it writes
+      `system_actions = {Terminal: "cosmic-term"}`;
+    * the third (y819) is `Terminal Preferences`; the middle one (y783) is the GNOME item, whose label
+      OCR cannot read (`{$_] Terminal`);
+    * the word-aim `act("Terminal", below=...)` CAN hit y783 (one probe act wrote gnome-terminal from
+      it) and CAN also dismiss the popup without selecting (run 20261229T093223Z-f07966: the popup's
+      own repaint in the effect box, `config keys 0`).
+
+    So: diff the positioned words against the pre-open reading, treat the NEW `Terminal` boxes as the
+    popup's items in y order, click each one's center with `click_at`, and read the key after every
+    click.  `choose="gnome"` accepts a key naming something other than cosmic-term; `choose="cosmic"`
+    accepts cosmic-term.  Each attempt restores the snapshot first, so one click's write never
+    contaminates the next candidate's witness.
+    """
+    before_words = {w["word"].lower() for w in settings.positioned_words(
+        item_id=f"{CHORD_ITEM}.before").get("words", [])}
+    trail = []
+    for attempt in range(3):
+        opened, attempts = _open_picker(settings)
+        if not opened:
+            trail.append({"attempt": attempt, "opened": False, "attempts": attempts})
+            continue
+        reading = settings.positioned_words(item_id=f"{CHORD_ITEM}.items")
+        new_terminal_words = [w for w in reading.get("words", [])
+                              if w["word"].lower().startswith("terminal")
+                              and w["word"].lower() not in before_words]
+        targets = sorted({(w["box"][1] // 12, tuple(w["box"])) for w in new_terminal_words})
+        trail.append({"attempt": attempt, "opened": True,
+                      "new_terminal_boxes": [list(b) for _, b in targets]})
+        if not targets:
+            continue
+        for band, box in targets:
+            restore_config_contents(CONFIG_ROOT, contents[CONFIG_ROOT])
+            point = (box[0] + box[2] // 2, box[1] + box[3] // 2)
+            settings.click_at(point, item_id=f"{CHORD_ITEM}.choose", note=f"item-band{band}")
+            stored = read_config_value(CONFIG_ROOT, SHORTCUTS_KEY) or ""
+            wrote = bool(stored)
+            hit = (("cosmic-term" in stored) if choose == "cosmic"
+                   else (wrote and "cosmic-term" not in stored))
+            trail.append({"clicked": list(point), "stored": stored[:120], "hit": hit})
+            if hit:
+                return {"ok": True, "stored": stored, "trail": trail}
+            if not wrote:
+                break  # the click dismissed the popup; re-open and take the next candidate
+    return {"ok": False, "stored": None, "trail": trail}
 
 
 def _press_super_t_and_watch(seconds: float = 8.0) -> dict:
@@ -146,13 +193,12 @@ def test_the_terminal_picker_writes_the_shortcuts_key(settings, default_apps_pag
         "gone - run `pytest.sh --cleanup` or restore the config before re-running")
     before = snapshot_config_contents(CONFIG_ROOT)
     try:
-        move = _open_picker_and_choose(settings, "gnome")
+        move = _choose_terminal_item(settings, "gnome", {CONFIG_ROOT: before})
         if not move["ok"]:
-            # Not a product fault and not a pass: this harness could not drive the picker in this run.
-            # Which word the icon fuses into changes between runs (measured twice), and a red here would
-            # blame the product for this harness's aim.
-            pytest.skip(f"could not drive the Terminal picker (opened={move['opener'][-1]['picker_seen'] if move['opener'] else None}): "
-                        f"attempts={move['opener']} choice={move.get('choice')!r}")
+            # Not a product fault and not a pass: this harness could not drive the picker in this run -
+            # the trail says which aim got where and what the key answered.  A red here would blame the
+            # product for this harness's aim.
+            pytest.skip(f"could not drive the Terminal picker by measured geometry: {move['trail']}")
         stored = read_config_value(CONFIG_ROOT, SHORTCUTS_KEY)
         assert stored is not None and "gnome-terminal" in stored, (
             f"{SHORTCUTS_KEY} reads {stored!r} after choosing the GNOME item - the picker changed no key "
@@ -179,9 +225,10 @@ def test_super_t_opens_the_terminal_the_key_names(settings, default_apps_page):
     if with_key[0] < 0 or with_key[1] < 0:
         pytest.skip(f"the process witness did not answer: {PROBE_TABLE!r}")
     before = snapshot_config_contents(CONFIG_ROOT)
-    opened = _open_picker_and_choose(settings, "gnome")
+    opened = _choose_terminal_item(settings, "gnome", {CONFIG_ROOT: before})
     if not opened["ok"]:
-        pytest.skip(f"cannot reach the picker to set the precondition: {opened}")
+        pytest.skip(f"cannot set the precondition - the picker never wrote a non-default terminal: "
+                    f"{opened['trail']}")
     try:
         during = _press_super_t_and_watch()
         # control press, key restored: does the chord still open a terminal at all, and which one?
