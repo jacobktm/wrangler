@@ -467,8 +467,12 @@ def wait_for_streams(names: "tuple[str, ...] | list[str]", timeout: float = 12.0
     reads happened to land late enough to see them.  A single read cannot tell "not yet" from "never", and
     the difference is exactly what the caller's skip text is about to claim.
 
-    Returns the last reading, plus `_wait` naming how long it took and, when something is still missing,
-    `_missing` with the names - so a caller's skip cites a settled server, not a race.
+    Returns an **envelope**, `{"inputs": <the server's own mapping>, "wait": seconds, "missing": [...]}`,
+    and the separation is not decoration: the first version put `_wait` inside the mapping, and an item that
+    reads per-input state then did `v.get("volume_pct")` on a float -
+    `AttributeError: 'float' object has no attribute 'get'` in hub run `20261229T102735Z-95c21f`, where a
+    passing item failed because of this harness's bookkeeping.  The server's answer stays exactly as the
+    server gave it; everything the waiter learned travels beside it.
     """
     deadline = time.monotonic() + timeout
     started = time.monotonic()
@@ -476,12 +480,8 @@ def wait_for_streams(names: "tuple[str, ...] | list[str]", timeout: float = 12.0
     while time.monotonic() < deadline and any(name not in inputs for name in names):
         time.sleep(interval)
         inputs = probe_streams()
-    inputs = dict(inputs)
-    inputs["_wait"] = round(time.monotonic() - started, 1)
     missing = [name for name in names if name not in inputs]
-    if missing:
-        inputs["_missing"] = missing
-    return inputs
+    return {"inputs": inputs, "wait": round(time.monotonic() - started, 1), "missing": missing}
 
 
 def set_stream_volume(app_name: str, target: "int | dict") -> dict:

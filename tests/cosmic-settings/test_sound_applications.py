@@ -67,17 +67,18 @@ def _two_named_streams_or_skip() -> dict:
     """Both probe streams, named apart on the server, or a skip that says what the box answered.
 
     The read is a wait, not a glance: measured 2026-12-29, sink inputs exist ~2 s after the players are
-    launched, and one immediate read cannot tell "not yet" from "never".
+    launched, and one immediate read cannot tell "not yet" from "never".  The waiter returns an envelope
+    (`inputs`/`wait`/`missing`) so the server's mapping reaches the caller unchanged - an earlier version
+    mixed its own numbers into it and this item failed with `AttributeError: 'float' object has no attribute
+    'get'` in run `20261229T102735Z-95c21f`.
     """
-    inputs = wait_for_streams(STREAM_NAMES)
-    missing = inputs.get("_missing") or [name for name in STREAM_NAMES if name not in inputs]
-    if missing:
-        answered = {k: v for k, v in inputs.items() if not k.startswith("_")}
-        pytest.skip(f"the probe streams are not distinguishable on this box after {inputs.get('_wait')}s "
-                    f"(wanted {list(STREAM_NAMES)}, missing {missing}, the server answered {answered}) - "
-                    f"rows the harness cannot name are rows it cannot aim at, and that is probe plumbing, "
-                    f"not the sub-page's verdict")
-    return inputs
+    settled = wait_for_streams(STREAM_NAMES)
+    if settled["missing"]:
+        pytest.skip(f"the probe streams are not distinguishable on this box after {settled['wait']}s "
+                    f"(wanted {list(STREAM_NAMES)}, missing {settled['missing']}, the server answered "
+                    f"{settled['inputs']}) - rows the harness cannot name are rows it cannot aim at, and "
+                    f"that is probe plumbing, not the sub-page's verdict")
+    return settled["inputs"]
 
 
 def _open_applications(settings, *, item_id: str) -> None:
@@ -92,8 +93,13 @@ def test_streams_appear_on_the_applications_subpage(settings, sound_page, probe_
     _open_applications(settings, item_id=ADDED_VISIBLE)
     page = settings.content_words(item_id=f"{ADDED_VISIBLE}.page")
     found = {name: name in page["text"] for name in STREAM_NAMES}
+    #: `probe_streams()` keeps its own bookkeeping (`_inputs`, `_note`) in the same mapping it returns, so a
+    #: reader of per-input state has to read the entries that **are** per-input state.  Printing `v.get(...)`
+    #: over every key is how run `20261229T102735Z-95c21f` reached `AttributeError: 'float' object has no
+    #: attribute 'get'` - a harness bookkeeping bug wearing an item's failure.
+    per_input = {key: value.get("volume_pct") for key, value in inputs.items() if isinstance(value, dict)}
     print(f"[sound] Applications sub-page reads {page['text'][:160]!r}; stream names present: {found}; "
-          f"server inputs: { {k: v.get('volume_pct') for k, v in inputs.items()} }", flush=True)
+          f"server inputs: {per_input}", flush=True)
     try:
         assert all(inputs[name]["volume_pct"] for name in STREAM_NAMES), (
             f"a named stream answered no per-input volume: {inputs} - the server witness is broken, "

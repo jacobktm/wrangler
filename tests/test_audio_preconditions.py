@@ -93,20 +93,40 @@ class TestStreamPresenceIsWaitedForNotGuessed:
             return dict(answer)
 
         monkeypatch.setattr(audio, "probe_streams", fake_probe)
-        out = audio.wait_for_streams(("probe-stream-a", "probe-stream-b"), timeout=6.0, interval=0.05)
+        settled = audio.wait_for_streams(("probe-stream-a", "probe-stream-b"), timeout=6.0, interval=0.05)
+        out = settled["inputs"]
         assert "probe-stream-a" in out and "probe-stream-b" in out, \
             f"a stream that appears 2 s later is present; the waiter saw {out}"
         assert calls["n"] >= 3, "it re-asked rather than reading once"
-        assert out["_wait"] > 0, "the wait is reported, so a witness can be read in the state it was taken"
-        assert "_missing" not in out
+        assert settled["wait"] > 0, "the wait is reported, so a witness can be read in the state it was taken"
+        assert settled["missing"] == []
+
+    def test_the_server_mapping_is_handed_on_unchanged(self, monkeypatch):
+        """The envelope is not decoration: mixing the wait into the mapping broke a passing item.
+
+        Measured in hub run `20261229T102735Z-95c21f`: the waiter put `_wait` (a float) into the same dict it
+        returned, and `test_streams_appear_on_the_applications_subpage` did `v.get("volume_pct")` over every
+        value - `AttributeError: 'float' object has no attribute 'get'`.  A harness's bookkeeping must not
+        arrive dressed as a measurement, because the failure then reads as the item's.
+        """
+        server = {"probe-stream-a": {"index": 1}, "probe-stream-b": {"index": 2}, "_inputs": 3,
+                  "_note": "3 sink inputs answered 2 distinct names"}
+        monkeypatch.setattr(audio, "probe_streams", lambda: dict(server))
+        settled = audio.wait_for_streams(("probe-stream-a", "probe-stream-b"), timeout=1.0, interval=0.05)
+        assert settled["inputs"] == server, "the server's answer, key for key, nothing added inside it"
+        assert all(isinstance(value, dict) or key.startswith("_")
+                   for key, value in settled["inputs"].items())
+        assert set(settled) == {"inputs", "wait", "missing"}, \
+            f"what the waiter learned travels beside the answer: {sorted(settled)}"
 
     def test_a_box_that_never_gets_them_names_what_is_missing(self, monkeypatch):
         monkeypatch.setattr(audio, "probe_streams", lambda: {})
-        out = audio.wait_for_streams(("probe-stream-a", "probe-stream-b"), timeout=0.2, interval=0.05)
-        assert out["_missing"] == ["probe-stream-a", "probe-stream-b"], (
+        settled = audio.wait_for_streams(("probe-stream-a", "probe-stream-b"), timeout=0.2, interval=0.05)
+        assert settled["missing"] == ["probe-stream-a", "probe-stream-b"], (
             "an empty answer after the whole budget is a settled fact about the box, and the caller's "
             "skip should cite it rather than a first read's silence")
-        assert out["_wait"] >= 0.2
+        assert settled["wait"] >= 0.2
+        assert settled["inputs"] == {}
 
     def test_the_callers_use_the_waiter(self):
         probe = (REPO / "probes" / "sound_apps_rows.py").read_text()

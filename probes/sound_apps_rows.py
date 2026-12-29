@@ -225,16 +225,16 @@ def main() -> int:
         # The players launch before the server has the inputs: measured 2026-12-29, the same box answered
         # `{}` to an immediate read and named both streams two seconds later.  Asking once would have
         # reported "no named streams on this box" about a box that was fine.
-        inputs = wait_for_streams(STREAM_NAMES)
-        print(f"server sink inputs (waited {inputs.get('_wait')}s): "
-              f"{json.dumps({k: v for k, v in inputs.items() if not k.startswith('_')})}", flush=True)
+        settled = wait_for_streams(STREAM_NAMES)
+        inputs = settled["inputs"]
+        print(f"server sink inputs (waited {settled['wait']}s): {json.dumps(inputs)}", flush=True)
         if inputs.get("_note"):
             print(f"NOTE: {inputs['_note']} - rows the harness cannot name apart are rows it cannot aim at",
                   flush=True)
         names = [name for name in STREAM_NAMES if name in inputs]
         if not names:
-            print(f"VERDICT: no named streams after {inputs.get('_wait')}s "
-                  f"(missing {inputs.get('_missing')}); the sub-page has nothing this probe can follow",
+            print(f"VERDICT: no named streams after {settled['wait']}s "
+                  f"(missing {settled['missing']}); the sub-page has nothing this probe can follow",
                   flush=True)
             return 0
         if args.set is not None:
