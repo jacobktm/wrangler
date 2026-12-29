@@ -620,33 +620,42 @@ def export_page(store: Store, suite: str, *, checklists: Path | None = None) -> 
 
 
 def _export_list(suite: str, report: dict[str, Any], *, root: Path, base: str = "") -> str:
-    """The marked checklist itself, as an outline that keeps upstream's own nesting."""
+    """The marked checklist itself, as an outline that keeps upstream's own nesting.
+
+    Each line is three rows of type, not one long sentence: the claim at reading size, then why it is or is not
+    proven, then the links.  Inline made a 36-line checklist read as one 760-word paragraph, and a reviewer
+    scanning for the unchecked ones could not find them.
+    """
     from hub import checklist_doc, qareport
 
     _document, lines = checklist_doc.load(suite, root)
     by_n = {int(row["n"]): row for row in report["rows"]}
     states_map = report["states"]
-    out: list[str] = ['<ul class="qa-list">']
-    heading_shown = ""
+    out: list[str] = []
+    heading_shown, open_group = "", False
     for line in lines:
         heading = f"{line.section} › {line.subsection}" if line.subsection else line.section
         if line.depth == 0 and heading != heading_shown:
-            heading_shown = heading
-            out.append(f'<li class=qasub>{esc(heading)}</li>')
+            if open_group:
+                out.append("</ul></div>")
+            heading_shown, open_group = heading, True
+            out.append(f'<div class=qagroup><h3>{esc(heading)}</h3><ul class="qa-list">')
         mark, note, rule = states_map.get(line.n, (" ", "", ""))
         row = by_n.get(line.n)
         links = qareport.evidence_links(row, suite, base=base) if row else []
-        parts = [f'<li class="qa{" qachecked" if mark == "x" else ""}" style="margin-left:{line.depth * 22}px">',
-                 f'<span class=qamark>{"☑" if mark == "x" else "☐"}</span> {esc(line.text)}']
-        if note:
-            parts.append(f' <span class=note>{esc(note)}</span>')
-        if rule not in ("pair rule", "no coverage"):
-            parts.append(f' <span class=note>· {esc(rule)}</span>')
+        parts = [f'<li class="qa{" qachecked" if mark == "x" else ""}" '
+                 f'style="margin-left:{line.depth * 20}px">',
+                 f'<span class=qamark>{"☑" if mark == "x" else "☐"}</span>'
+                 f'<span class=qatext>{esc(line.text)}</span>']
+        if note or rule not in ("pair rule", "no coverage"):
+            reason = esc(note) + (f' <i>· {esc(rule)}</i>' if rule not in ("pair rule", "no coverage") else "")
+            parts.append(f'<span class=qareason>{reason}</span>')
         if links:
-            parts.append(" " + " · ".join(_as_anchor(link) for link in links))
+            parts.append('<span class=qalinks>' + " · ".join(_as_anchor(link) for link in links) + "</span>")
         parts.append("</li>")
         out.append("".join(parts))
-    out.append("</ul>")
+    if open_group:
+        out.append("</ul></div>")
     return "".join(out)
 
 

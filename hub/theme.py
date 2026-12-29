@@ -40,7 +40,12 @@ CSS = """
   --radius: 10px; --gap: 14px; --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 system-ui, sans-serif; }
+/* Two things made these pages read as a wall: every level of text was about the same size, and long paragraphs
+   ran the full 1180px, which is ~150 characters a line - past the point where the eye finds the next line.  So the
+   body is a touch larger and airier, prose is given a measure, and the section heading gets space above it instead
+   of competing with the table under it. */
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15.5px/1.62 system-ui, sans-serif; }
+main p, main .note, main .lede, main .banner { max-width: 78ch; }
 a { color: var(--accent); text-decoration: none; }
 a:hover, a:focus { text-decoration: underline; }
 code, pre, .mono { font-family: var(--mono); font-size: 13px; }
@@ -65,15 +70,19 @@ nav.crumbs b { color: var(--ink); font-weight: 600; }
 /* A drill-down level: a heading that is also the page's own description of what one row of it means. */
 .ladder { color: var(--ink-dim); font-size: 13px; }
 .ladder b { color: var(--ink); }
-main { padding: 20px 22px 60px; max-width: 1180px; }
-h1 { font-size: 25px; margin: 0 0 4px; }
-h2 { font-size: 15px; margin: 26px 0 8px; color: var(--ink); text-transform: uppercase;
-     letter-spacing: .08em; }
-h3 { font-size: 15px; margin: 18px 0 6px; }
-p.sub, .note { color: var(--ink-dim); margin: 0 0 14px; }
-.note { font-size: 13px; }
-footer { color: var(--ink-faint); font-size: 12px; margin-top: 34px; border-top: 1px solid var(--line);
-         padding-top: 10px; }
+main { padding: 24px 26px 70px; max-width: 1180px; }
+h1 { font-size: 26px; margin: 0 0 6px; }
+/* A heading is a shelf, not a second table.  Three levels used to sit at 15px each, so a page of nine sections
+   read as one long list; now the section label is smaller than its rows but separated from them by space, and a
+   sub-heading is larger than its rows. */
+h2 { font-size: 12.5px; margin: 42px 0 10px; color: var(--ink-faint); text-transform: uppercase;
+     letter-spacing: .11em; }
+h2:first-of-type { margin-top: 18px; }
+h3 { font-size: 16.5px; font-weight: 620; margin: 26px 0 8px; }
+p.sub, .note { color: var(--ink-dim); margin: 0 0 16px; }
+.note { font-size: 13.5px; line-height: 1.55; }
+footer { color: var(--ink-faint); font-size: 12.5px; margin-top: 40px; border-top: 1px solid var(--line);
+         padding-top: 12px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
         padding: 14px 16px; margin: 0 0 var(--gap); }
 .cards { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fill, minmax(268px, 1fr)); }
@@ -82,14 +91,21 @@ footer { color: var(--ink-faint); font-size: 12px; margin-top: 34px; border-top:
                 text-transform: uppercase; letter-spacing: .07em; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .spacer { flex: 1; }
+/* Wide tables are where these pages get their density: seven columns in 1180px is ~160px each, so a cell that
+   holds a sentence wraps to four lines and the row stops reading as one fact.  The answer here is row height and
+   striping, not a horizontal scroll: a wrapper would become the sticky containing block and the column headers
+   would stop following a long table down the page, which is the one thing that makes a 36-row table usable. */
 table { width: 100%; border-collapse: collapse; margin: 4px 0 10px; }
-th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line);
+th, td { text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--line);
          vertical-align: top; }
 th { color: var(--ink-dim); font-size: 12px; text-transform: uppercase; letter-spacing: .06em;
      position: sticky; top: 44px; background: var(--bg); }
 tr:hover td { background: #141a22; }
+table.striped tbody tr:nth-child(even) td { background: #12171f; }
+table.striped tbody tr:nth-child(even):hover td { background: #17202b; }
 td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
-table.compact td, table.compact th { padding: 5px 8px; }
+td.nowrap, th.nowrap { white-space: nowrap; }
+table.compact td, table.compact th { padding: 7px 10px; }
 /* An identifier that carries a program and a version is longer than the column that used to hold a timestamp.
    Breaking it is better than the alternative: a wide code cell pushes the rest of the row out of the window, and a
    reader cannot see the counts beside it. */
@@ -111,14 +127,21 @@ table td code { overflow-wrap: anywhere; word-break: break-all; }
 .banner.ok { border-left-color: var(--passed); background: #101a13; }
 .banner.info { border-left-color: var(--accent); background: #101720; }
 /* The QA export: upstream's checklist, marked, with its nesting kept.  The marks are text, not colour, so a
-   printed or copied export still says which lines were proven. */
-ul.qa-list { list-style: none; margin: 0 0 14px; padding: 0; }
-ul.qa-list li.qa { padding: 3px 0; border-bottom: 1px solid #191d23; }
-ul.qa-list li.qasub { color: var(--ink-dim); font-size: 12px; text-transform: uppercase;
-                      letter-spacing: .05em; padding: 12px 0 3px; border: 0; }
-.qamark { font-size: 15px; margin-right: 4px; color: var(--unknown); }
+   printed or copied export still says which lines were proven.  A line is three tiers of type - the claim at
+   reading size, its reason smaller and dim, the links smallest - so the eye can scan for the unchecked ones
+   without reading the evidence for all 36 lines first. */
+.qagroup { margin: 0 0 22px; }
+.qagroup h3 { margin: 22px 0 4px; }
+ul.qa-list { list-style: none; margin: 0; padding: 0; }
+ul.qa-list li.qa { padding: 7px 0; border-bottom: 1px solid #191d23; }
+.qamark { display: inline-block; width: 1.4em; font-size: 16px; color: var(--unknown); }
 .qachecked .qamark { color: var(--passed); }
-.qachecked { color: var(--ink); }
+.qatext { color: var(--ink); }
+.qareason, .qalinks { display: block; margin: 3px 0 0 1.4em; }
+.qareason { color: var(--ink-dim); font-size: 13.5px; }
+.qachecked .qareason { color: var(--ink-faint); }
+.qalinks { font-size: 13px; color: var(--ink-faint); }
+.qalinks a { color: var(--ink-dim); }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0 0 10px;
          font-size: 14px; }
 .facts dt { color: var(--ink-dim); }
@@ -307,14 +330,20 @@ def banner(head: str, detail: str = "", *, ok: bool = False, info: bool = False)
 
 
 def table(headers: list[str], rows: list[list[str]], *, empty: str = "nothing recorded",
-          compact: bool = False) -> str:
+          compact: bool = False, striped: bool | None = None) -> str:
     """A table, or a sentence.  The sentence matters: an empty table looks like "no rows exist" and a sentence
     can say which of the two it is."""
     if not rows:
         return f'<p class=note>{esc(empty)}</p>'
     head = "".join(f'<th class="{ "n" if h.startswith("#") else "" }">{esc(h.lstrip("#"))}</th>' for h in headers)
     body = "".join("<tr>" + "".join(cell for cell in row) + "</tr>" for row in rows)
-    return f'<table class="{ "compact" if compact else "" }"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+    # Striping is for the long tables - `/history`, `/items`, a 36-row checklist - where the eye has to carry a row
+    # across six columns.  On a two-row table it is noise, so the default is by length, and a caller that knows
+    # better can say so.  There is deliberately no scroll wrapper: a wrapper makes the wrapper the sticky
+    # containing block, and the column headers would stop following a long table down the page.
+    classes = [ "compact" if compact else "", "striped" if (len(rows) >= 8 if striped is None else striped) else "" ]
+    attributes = " ".join(name for name in classes if name)
+    return f'<table class="{attributes}"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
 
 
 def facts(pairs: list[tuple[str, str]]) -> str:

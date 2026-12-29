@@ -448,8 +448,10 @@ class TestTheHubSurface:
         html = export_page(store, SUITE, checklists=REPO / "checklists")
         markdown = report_markdown(store, SUITE, checklists=REPO / "checklists")
         assert "1 regression" in html and "**REGRESSION**" in markdown
-        assert markdown.count("- [x]") == html.count("☑"), "the page and the file disagree about what is proven"
-        assert markdown.count("- [ ]") == html.count("☐")
+        # Counted as the rendered marks, not any matching glyph: a CSS comment that mentions a box would otherwise
+        # agree with a wrong page.
+        assert markdown.count("- [x]") == html.count("class=qamark>☑"), "page and file disagree about what is proven"
+        assert markdown.count("- [ ]") == html.count("class=qamark>☐"), "same, for the lines still open"
 
     def test_the_markdown_starts_at_the_header_and_ends_with_the_document(self, tmp_path):
         """It is a file someone pastes: a header that names the pair, then the checklist, nothing else."""
@@ -492,6 +494,30 @@ class TestTheHubSurface:
         for rendered in (html, markdown):
             assert "github.com/pop-os/cosmic-settings/blob/master/TESTING.md" in rendered
             assert "raw.githubusercontent.com" not in rendered
+
+    def test_a_marked_line_is_three_tiers_of_type_rather_than_one_long_sentence(self, tmp_path):
+        """The claim at reading size, why it is or is not proven beneath it, the links smallest.
+
+        Inline made a 36-line checklist one 760-word paragraph, which is how a report of a contract stops being
+        scannable.  The grouping rows are upstream's own headings, one `<h3>` per section or subsection, so the
+        structure a reviewer knows is still the structure they see.
+        """
+        from hub.render import export_page
+
+        store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")})
+        html = export_page(store, SUITE, checklists=REPO / "checklists")
+        assert '<span class=qatext>Plug in a second display' in html, "the claim, at reading size"
+        assert '<span class=qareason>both recorded passed</span>' in html, "the reason, under it"
+        assert '<span class=qalinks>' in html, "and the links, smallest"
+        _document, lines = checklist_doc.load(SUITE, REPO)
+        headings = []
+        for line in lines:
+            if line.depth == 0:
+                heading = f"{line.section} › {line.subsection}" if line.subsection else line.section
+                if heading not in headings:
+                    headings.append(heading)
+        assert html.count('<div class=qagroup><h3>') == len(headings), \
+            f"{html.count('<div class=qagroup><h3>')} groups rendered, upstream has {len(headings)}"
 
     def test_a_suite_with_no_manifest_says_which_file_is_missing(self, tmp_path):
         """Not an empty checklist: a statement about the hub's own files, worded that way, in both renderings."""
