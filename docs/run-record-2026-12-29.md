@@ -186,6 +186,35 @@ checks the compositor, launches detached, and collects.  A manual one-off GUI te
 shortcut around that flow — it is the flow's busy-gate enemy.  The touchpad settings run was resubmitted as
 a proper hub job (`-k touchpad`, candidate side), read back through `Store` rather than guessed JSON.
 
+## A job that ran nothing tried to file yesterday's evidence as today's run
+
+The first hub job for the touchpad tests (`job-20261229T072509Z`) failed in a way only the last step was
+wrong in:
+
+* the flow was healthy end-to-end - busy gate, code digest matched, **564 offline self-tests passed**,
+  662 tests collected, armed with the expected ssh cut, session READY, compositor render health clean;
+* the **selection** was wrong: I typed a bare `touchpad` into the form because the placeholder showed one.
+  The field is forwarded **verbatim** to `pytest.sh`, where a bare word resolves as a *path* - so pytest
+  collected nothing, and `lab-run.sh` said so in words: `VERDICT: NO TESTS COLLECTED - the selection
+  matched nothing, so no bundle exists`;
+* and the worker then took the **last bundle id in the driver output**, which was the driver's own
+  `pointer before this run:` line - and collected that **stale bundle from my earlier direct attempt** as
+  if it were the new run. `/coverage` briefly showed touchpad hits nobody had earned.
+
+Fixed at both levels (`1643c63`): `new_run_id(output, pointer_before)` refuses any id equal to the pointer
+the job started from - "unknown" is the honest state, and the run meta says why - and the form now labels
+the field as the verbatim thing it is, with the working shape shown (`-k "audio or sound"`) and the
+driver's own refusal quoted.  The store's entry for `20261229T072116Z-1020c6` stays: its four `skipped`
+items, with their evidence artifacts, are that bundle's real state from the direct attempt - but a pointer
+that never moves will never again be mistaken for a run.
+
+The third deploy-gate failure of the day was again **my pins, not the hub**: a form pin demanded
+`&quot;audio or sound&quot;` when the template single-quotes the attribute and emits literal `"`s.  Same
+shape as the two manual-registry pins that morning and the index-shape read-backs: writing what I assume
+the other side produces instead of reading what it emits.  The gate is what makes seeing that cheap.
+
+The resubmitted job (`-k "touchpad"`, candidate side) is the one whose verdicts count.
+
 ## Hub state at end of day
 
 
