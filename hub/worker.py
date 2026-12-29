@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from hub.store import Store, parse_apt_policy, version_evidence_text
+from hub.store import Store, parse_branch_probe, parse_apt_policy, version_evidence_text
 
 RUN_ID_RE = re.compile(r"artifacts/(\d{8}T\d{6}Z-[0-9a-f]{6,12})")
 
@@ -522,6 +522,32 @@ def install_build(store: Store, job: dict[str, Any], *, host: str, user: str, su
 
     expected = builds.declared(store.load_config(), suite, to_side, host=host)
     subject = builds.subject_for(suite)
+    packages = builds.packages_for(suite)
+
+    # A side declared by **branch** is a different piece of surgery from a side declared by version: the branch has
+    # to be registered with apt-manage, its lists read, and its version read from the box before anything can be
+    # installed.  Dispatched here so the caller's rules stay in one place - the box-switch tick is what authorises
+    # either, and the record of every step lands in the job either way.
+    if not expected.get("version") and expected.get("branch"):
+        branch_run = enable_branch(store, job, host=host, user=user, suite=suite, side=to_side, env=env,
+                                   options=options)
+        record = {"ok": branch_run["ok"], "rc": branch_run.get("rc", 0), "subject": subject, "to_side": to_side,
+                  "branch": str(expected["branch"]), "mode": "branch",
+                  "command": "; ".join(str(step.get("command")) for step in branch_run.get("steps") or []),
+                  "steps": branch_run.get("steps") or [], "tail": "",
+                  "note": branch_run["note"]}
+        if not branch_run["ok"]:
+            return record
+        finished = int(time.time())
+        restart = restart_after_install(store, job, host=host, user=user, packages=packages, env=env,
+                                        options=options, installed_epoch=finished)
+        record["restart"] = restart
+        if not restart["ok"]:
+            record["ok"] = False
+            record["note"] = (f"branch {expected['branch']} is installed and read, but the installed build is not "
+                              f"demonstrably the one that is running: {restart['note']}")
+        return record
+
     if not expected.get("version"):
         return {"ok": False, "rc": 2, "subject": subject, "to_side": to_side, "command": "", "tail": "",
                 "note": f"no version is declared for {subject} on the {builds.SIDE_LABEL[to_side]} side, so there "
@@ -574,20 +600,249 @@ def install_build(store: Store, job: dict[str, Any], *, host: str, user: str, su
         record["pushed"] = bool(remote_held)
     if not record["ok"]:
         return record
-    # A component swap is not in effect until the session is running the new binaries, and the reboot is only
-    # finished when the box is back with a session that can take a suite.
-    record["reboot"] = reboot_box(host, user, env=env, options=options)
-    record["ssh"] = wait_for_ssh(host, user, env=env, options=options)
-    if not record["ssh"]["ok"]:
+    # Installed is not the same as in effect, and how far apart they are depends on the package: measured on the lab
+    # boxes, `cosmic-settings` ships no unit at all (the harness launches it, so the next launch is the new binary),
+    # `system76-power` ships a unit and its postinst restarts it, and a kernel or nvidia driver package is only
+    # reachable by rebooting.  So the hub asks `hub/restarts.py` for the class - unknown means reboot - does the
+    # least that plan asks for, and then asks the box to prove the new build is the running one.  The old behaviour
+    # was an unconditional reboot, which was safe and said nothing.
+    finished = int(time.time())
+    restart = restart_after_install(store, job, host=host, user=user, packages=packages, env=env,
+                                    options=options, installed_epoch=finished, wanted_version=wanted)
+    record["restart"] = restart
+    for entry in restart.get("steps") or []:
+        if entry.get("step") == "reboot":
+            record["reboot"] = entry
+        elif entry.get("step") == "ssh back":
+            record["ssh"] = entry
+        elif entry.get("step") == "session":
+            record["session"] = entry
+    if not restart["ok"]:
         record["ok"] = False
-        record["note"] = f"the build was installed and the box rebooted, but ssh did not come back: " \
-                         f"{record['ssh']['note']}"
+        record["note"] = (f"the install succeeded, but the installed build is not demonstrably the one that is "
+                          f"running: {restart['note']}")
+    return record
+
+
+def branch_probe(store: Store, host: str, suite: str, side: str, *, user: str = "system76",
+                 env: dict[str, str] | None = None, options: list[str] | None = None) -> dict[str, Any]:
+    """Ask the box, read-only and without root, what it can do about staging branches.
+
+    The questions are the ones the flow depends on, and every answer comes from the box: does it have
+    `apt-manage`, does that build know the `popdev:` shortcut, does its `add` accept the terse flag that makes the
+    call non-interactive, which branch sources are already configured, which staging pins are in
+    `/etc/apt/preferences.d` (a leftover pin keeps pulling branch builds long after anyone asked for one), and for
+    the declared branch, whether that archive publishes this box's release.
+
+    A box without the tool is not an error: it answers "no", and the hub falls back to a declared version.
+    """
+    from hub import builds
+
+    expected = builds.declared(store.load_config(), suite, side, host=host)
+    branch = str(expected.get("branch") or "")
+    packages = builds.packages_for(suite)
+    command = ("bash ~/gui-testing/scripts/apt_branch.sh probe"
+               + (f" {branch}" if branch else "") + " --packages " + " ".join(packages))
+    done = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}", command], env=env, timeout=240)
+    record = parse_branch_probe(done["output"])
+    record.update({"rc": done["rc"], "command": command, "declared_branch": branch or None,
+                   "side": side, "suite": suite,
+                   "raw": done["output"][:4000]})
+    if done["rc"] == 127:
+        record["unreadable"] = "this box has no scripts/apt_branch.sh: it is running a copy of this project older " \
+                               "than branch support, so redeploy it before asking for a branch run"
+    return record
+
+
+def enable_branch(store: Store, job: dict[str, Any], *, host: str, user: str, suite: str, side: str,
+                  env: dict[str, str] | None = None, options: list[str] | None = None) -> dict[str, Any]:
+    """Put a box on the staging branch this hub declared for that side, and prove where it landed.
+
+    The order is the whole design, and it was stated by the person who asked for the feature:
+
+    1. **full-upgrade and reboot first.**  A branch's archive is pinned above the release archive - repolib writes
+       `Pin-Priority: 1002` for `o=pop-os-staging-<branch>`, against the release archive's measured 1001 - so a
+       machine upgraded *after* the branch is added would take branch builds of everything, not of the package under
+       test.  Upgrading first also makes the release side mean what it says: current release, not whatever the box
+       happened to have.
+    2. `apt-manage add -y popdev:<branch>`;
+    3. **`apt-get update`.**  Adding a source writes a `.sources` file and a pin file and teaches apt nothing:
+       until the lists are read, `apt-cache policy` still shows one version and the branch looks empty.  This rung
+       is also where a branch that does not exist fails, with apt's own exit code;
+    4. read the box's policy answer, which is where the branch's current version is written down - the hub never
+       installs a version it invented;
+    5. install that exact version, then restart whatever has to restart (see `restart_after_install`).
+
+    Everything is recorded step by step: command, exit code, the box's version answer before and after.  A step that
+    fails leaves the earlier steps recorded, because a half-applied branch is a fact about the lab the next person
+    needs to see.
+    """
+    from hub import builds
+
+    expected = builds.declared(store.load_config(), suite, side, host=host)
+    branch = str(expected.get("branch") or "")
+    subject = builds.subject_for(suite)
+    packages = builds.packages_for(suite)
+    password = str((env or {}).get("GUI_TESTING_SSH_PASSWORD") or "")
+    if not branch:
+        return {"ok": False, "rc": 2, "steps": [],
+                "note": f"no branch is declared for {subject} on the {builds.SIDE_LABEL[side]} side, so there is "
+                        "no branch to add"}
+
+    steps: list[dict[str, Any]] = []
+
+    def step(label: str, command: str, *, stdin: str = "", timeout: int = 1800) -> dict[str, Any]:
+        done = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}", command],
+                           env=env, timeout=timeout, stdin=stdin)
+        entry = {"step": label, "command": command, "rc": done["rc"], "tail": done["output"][-1500:]}
+        steps.append(entry)
+        store.update_job(job["id"], branch_steps=steps)
+        return entry
+
+    if not password:
+        # Every rung here is privileged, and the box's own scripts read the password from stdin rather than the
+        # command line.  Asking for it in the job rather than failing five steps deep is the difference between a
+        # clear page and a half-changed machine.
+        return {"ok": False, "rc": 13, "steps": steps,
+                "note": "the branch flow needs root on the box (apt-manage, apt-get update, full-upgrade, install) "
+                        "and this job carries no password: submit it with the password field, or move the box by "
+                        "hand and submit without the box-switch tick"}
+
+    # 1. release side first: upgrade, reboot, session.
+    upgrade = step("full-upgrade", "bash ~/gui-testing/scripts/apt_branch.sh upgrade",
+                   stdin=password + "\n", timeout=3600)
+    if upgrade["rc"] != 0:
+        return {"ok": False, "rc": upgrade["rc"], "steps": steps,
+                "note": {"14": "the box's own `apt-get update` failed before the upgrade, so no branch work was "
+                               "attempted",
+                         "19": "the box refused the full-upgrade; the branch was not added and nothing was run",
+                         "13": "the box would not take root for the upgrade; nothing was changed"}.get(
+                     str(upgrade["rc"]), f"the upgrade step exited {upgrade['rc']}")}
+    reboot = {"step": "reboot after the upgrade", **reboot_box(host, user, env=env, options=options)}
+    steps.append(reboot)
+    back = {"step": "ssh back after the upgrade", **wait_for_ssh(host, user, env=env, options=options)}
+    steps.append(back)
+    store.update_job(job["id"], branch_steps=steps)
+    if not back["ok"]:
+        return {"ok": False, "rc": 20, "steps": steps,
+                "note": f"the box was upgraded and rebooted but ssh did not come back: {back['note']}"}
+    session = {"step": "session after the upgrade", **wait_for_session(host, user, env=env, options=options)}
+    steps.append(session)
+    if not session["ok"]:
+        return {"ok": False, "rc": 20, "steps": steps,
+                "note": f"upgraded, but the box did not come back with a usable graphical session: "
+                        f"{session['tail'][-300:]}"}
+
+    # 2-4. add the branch, read its lists, install the version this box says that branch offers.
+    install = step("branch install", f"bash ~/gui-testing/scripts/apt_branch.sh install {branch} "
+                                     f"--packages {' '.join(packages)}", stdin=password + "\n", timeout=3600)
+    reasons = {
+        0: f"branch {branch} is configured, its lists are read, and the named packages are on the build that "
+           "branch offers",
+        10: "this box has no apt-manage, so a branch cannot be added here - declare a version or a held .deb for "
+            "that side instead",
+        11: "this box's apt-manage does not offer the popdev: shortcut, and this project does not write another "
+            "tool's repository line by hand",
+        13: "the box refused the privileged step (apt-manage add, apt-get update or the install)",
+        14: f"`apt-get update` failed after adding popdev:{branch}: the branch is not published for this box's "
+            "release, or the archive refused. The source file is still configured on the box",
+        15: f"branch {branch} was added and read, and it offers none of the packages this suite judges - the "
+            "branch exists but does not build what this run is a claim about",
+    }
+    if install["rc"] != 0:
+        return {"ok": False, "rc": install["rc"], "steps": steps,
+                "note": reasons.get(install["rc"], f"the branch step exited {install['rc']}")}
+
+    # The proof is the box's policy answer, not apt's exit code.
+    preflight = build_check(store, host, suite, side, user=user, env=env, options=options)
+    store.update_job(job["id"], branch_steps=steps, branch_policy=preflight.get("raw", "")[:4000])
+    return {"ok": True, "rc": 0, "steps": steps, "policy": preflight, "branch": branch,
+            "note": f"branch {branch} added and read; the box's own version answer is what the build check reports"}
+
+
+def restart_after_install(store: Store, job: dict[str, Any], *, host: str, user: str,
+                          packages: tuple[str, ...], env: dict[str, str] | None = None,
+                          options: list[str] | None = None, installed_epoch: int | None = None,
+                          wanted_version: str = "") -> dict[str, Any]:
+    """Make the installed build the running one - as little as that takes, and with the box's proof.
+
+    The class of restart comes from `hub/restarts.py`: measured for the packages this lab suites against, a family
+    pattern for kernels and drivers, and a **reboot** for anything unknown, because assuming "no restart needed" is
+    the mistake that measures the old binary and files the verdicts under the new one.
+
+    The plan is only a plan.  What a run may claim depends on the witness: this box's own answer about the running
+    instance (`systemctl show` for a unit, `stat -c %Y /proc/<pid>` for anything else - both readable without root)
+    compared with the moment the install finished.  A file's mtime is deliberately not used: measured on 26.04,
+    `/usr/bin/cosmic-settings` carries a December 23 mtime for a package built later, because dpkg preserves the
+    tarball's timestamps.
+    """
+    from hub import restarts
+
+    # No per-package override is read here on purpose.  A class that says "no reboot needed" is a claim about the
+    # machine, and this project does not offer a control that can only be reached by hand-editing the hub's settings
+    # file: a run whose safety came from an invisible line in config.json is the kind of record nobody can re-check.
+    # If a lab ever needs to override a class, it becomes a labelled field on the Settings page and appears in the
+    # job record as declared rather than measured.
+    plan = restarts.plan(packages)
+    record: dict[str, Any] = {"plan": plan, "installed_epoch": installed_epoch, "steps": [], "ok": False}
+    if plan["restart"] in ("none", "launch"):
+        # Nothing has to restart: the suite starts this program itself, so the next launch is the new binary.  Said
+        # out loud because "no reboot" looks like an omission unless the page explains it.
+        record["ok"] = True
+        record["note"] = plan["restart_because"]
+    elif plan["restart"] == "service":
+        done = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}",
+                            "bash ~/gui-testing/scripts/restart_effect.sh apply " + " ".join(packages)],
+                           env=env, timeout=300,
+                           stdin=(str((env or {}).get("GUI_TESTING_SSH_PASSWORD") or "") + "\n"))
+        record["steps"].append({"step": "restart the units", "rc": done["rc"], "tail": done["output"][-1200:]})
+        if done["rc"] != 0:
+            record["note"] = {"24": "this package needs more than a unit restart",
+                              "25": "the box refused the unit restart (no root)",
+                              "127": "this box has no scripts/restart_effect.sh: redeploy the project on it"}.get(
+                          done["rc"], f"the restart step exited {done['rc']}")
+            return record
+    else:
+        # session/reboot: the hub owns the reboot ladder and the session wait, and a COSMIC session restarted over
+        # ssh is not something this project has measured a safe way to do, so a session class reboots the box and
+        # the page says why.
+        record["steps"].append({"step": "reboot", **reboot_box(host, user, env=env, options=options)})
+        back = {"step": "ssh back", **wait_for_ssh(host, user, env=env, options=options)}
+        record["steps"].append(back)
+        if not back["ok"]:
+            record["note"] = f"the box was rebooted but ssh did not come back: {back['note']}"
+            return record
+        record["steps"].append({"step": "session", **wait_for_session(host, user, env=env, options=options)})
+
+    witness = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}",
+                           "bash ~/gui-testing/scripts/restart_effect.sh witness " + " ".join(packages)
+                           + (f" --since {installed_epoch}" if installed_epoch else "")],
+                          env=env, timeout=240)
+    parsed = restarts.parse_witness(witness["output"])
+    record["witness"] = parsed
+    record["witness_raw"] = witness["output"][-2000:]
+    record["witness_rc"] = witness["rc"]
+    claimed = restarts.witness_ok(parsed, restart=plan["restart"],
+                                  wanted_package=str(packages[0] if packages else ""),
+                                  wanted_version=wanted_version, installed_epoch=installed_epoch)
+    record["witness_claim"] = claimed
+    if witness["rc"] != 0 or not claimed["ok"]:
+        # Both readings have to agree before the hub says "the new build is running".  The script's exit code and the
+        # hub's own reading of the same timestamps can disagree - a unit that restarted while an old process lingered
+        # is one such case - and a disagreement is a reason not to claim, never a reason to pick the friendlier one.
+        reasons = {"21": "an instance older than the install is still running, so a suite launched now would measure "
+                        "the previous build",
+                   "22": "the box reports a different installed version than the one the plan named",
+                   "23": "the box would not give a start time for the running instance, so 'the new build is "
+                         "running' cannot be claimed",
+                   "127": "this box has no scripts/restart_effect.sh: redeploy the project on it"}
+        record["note"] = (reasons.get(str(witness["rc"]), f"the witness step exited {witness['rc']}"
+                                    if witness["rc"] != 0 else "") + " " + claimed["note"]).strip()
         return record
-    record["session"] = wait_for_session(host, user, env=env, options=options)
-    if not record["session"]["ok"]:
-        record["ok"] = False
-        record["note"] = ("the build was installed, but the box did not come back with a usable graphical session "
-                          f"- its own wait script said: {record['session']['tail'][-300:]}")
+    record["ok"] = True
+    record["note"] = f"the box's own answer says the installed build is the running one ({plan['restart']})"
+    if plan["unknown"]:
+        record["note"] += f"; assumed because unmeasured: {', '.join(plan['unknown'])}"
     return record
 
 

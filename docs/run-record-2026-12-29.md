@@ -1175,3 +1175,97 @@ Uniqueness moved into the store (`Store.next_job_id`): ids are timestamped to th
 can produce two inside one second - before, the second `create_job` would have overwritten the first's file. The
 second one now gets a `-2` and still says what the job is. Also fixed on the way: a collected run with no `run_id`
 was filed under `f"job-{job['id']}"`, which read as `job-job-20261229T…`.
+
+## Naming a side by branch, and knowing what has to restart
+
+Two asks in one stretch of the afternoon, both about the A/B pair:
+
+> *as far as testing different versions we need to be able to specify the branch to test and it can check versions
+> from that. Before running tests it should full-upgrade and reboot the target system then it can sudo apt-manage add
+> -y popdev:<branch> to add the version to test to repos then apt policy can show both the release version and the
+> version to test*
+
+> *after apt-manage it needs to apt update to pull the new packages*
+
+> *the program needs to be aware of what programs need a reboot after install to be available and which don't*
+
+### What the tools actually said (all read-only, all from 10.17.91.235, 26.04 `resolute`)
+
+`apt-manage` is `repolib` 2.2.2 from `python3-repolib`, and `popdev:` is its own shortcut, documented in the
+installed library as `popdev:branchname`:
+
+| question | the box's answer |
+|---|---|
+| URI for a branch | `http://apt.pop-os.org/staging/<branch>`, Suites = `resolute`, Components = `main` |
+| what it writes | `/etc/apt/sources.list.d/popdev-<branch>.sources` **and** `/etc/apt/preferences.d/pop-os-staging-<branch>` with `Pin-Priority: 1002` for `o=pop-os-staging-<branch>` |
+| what `-y` means on `add` | `--terse` (skip the "this is what you are adding" prompt); on `remove` it is `--assume-yes` |
+| branch name rule | its own validator rejects a `/` and an empty branch |
+| does the archive list branches | yes: 278 of them at `http://apt.pop-os.org/staging/`, using letters, digits, dots and dashes only |
+| is a branch askable read-only | `.../staging/<branch>/dists/resolute/Release` → 200 (measured `testing-cosmic-settings-pr2378`) |
+| what that branch publishes | `cosmic-settings 1.12.0~1798469446~26.04~081599f` |
+| what the box runs | `cosmic-settings 1.12.0~1798041764~26.04~93fdf5e`, `system76-power 1.2.8~1797592678~26.04~03dd74e` |
+
+The priorities are the reason the order of operations matters, and they came from apt itself, obtained without root
+and without changing the box by pointing apt at a scratch lists directory (`Dir::Etc::sourcelist`,
+`Dir::State::lists`):
+
+```
+cosmic-settings:
+  Installed: 1.12.0~1798041764~26.04~93fdf5e
+  Candidate: 1.12.0~1798041764~26.04~93fdf5e
+  Version table:
+     1.12.0~1798469446~26.04~081599f 500
+        500 http://apt.pop-os.org/staging/testing-cosmic-settings-pr2378 resolute/main amd64 Packages
+ *** 1.12.0~1798041764~26.04~93fdf5e 1001
+       1001 http://apt.pop-os.org/release resolute/main amd64 Packages
+        100 /var/lib/dpkg/status
+```
+
+Saved as `tests/fixtures/apt_policy_two_origins.txt`.  Three facts in those bytes: the release archive is pinned at
+**1001** (not apt's 500 default), an un-pinned staging branch is **500**, so it is `apt-manage`'s **1002** pin that
+makes the branch build the candidate - and `apt-get update` is what puts the 500 row there at all.  Without that
+update the table is indistinguishable from a branch that offers nothing, which is why the hub treats it as a separate
+rung with its own exit code (14) rather than as part of "add the repo".
+
+So the sequence `scripts/apt_branch.sh` runs is: full-upgrade → reboot → wait for the session → `apt-manage add -y
+popdev:<branch>` → `apt-get update` → read the box's own policy answer → install *that* version.  The upgrade comes
+first because the branch is pinned above the release archive: upgrading afterwards would pull branch builds of
+everything on the machine.  Every rung has one exit code and a recorded tail (10 no apt-manage, 11 no `popdev:`
+shortcut, 13 refused privilege, 14 update failed, 15 branch offers none of our packages, 16 nothing configured to
+remove, 18 branch not published for this release, 19 upgrade refused).
+
+### What has to restart, read off the packages
+
+| package | class | measured from |
+|---|---|---|
+| `cosmic-settings` | `launch` | `dpkg -L` ships no unit; the harness launches the window itself |
+| `cosmic-settings-daemon` | `session` | ships only `/usr/bin/cosmic-settings-daemon`, no unit and no D-Bus activation file |
+| `system76-power` | `service` | ships `com.system76.PowerDaemon.service`; postinst calls `deb-systemd-invoke` on it |
+| kernel / driver / firmware | `reboot` | `dpkg -L` shows `/lib/modules`, `/lib/firmware`, `/boot/vmlinuz` |
+| anything unknown | `reboot`, marked unmeasured | the safe direction, stated as an assumption in the job record |
+
+`needrestart` — Ubuntu's own answer to this question — is **not installed** on either lab box.  The witness is
+`stat -c %Y /proc/<pid>` (measured: daemon pid 1245, `started=1798494288`), because `systemctl show -p
+ExecMainStartTimestamp` prints `Mon 2026-12-28 14:44:48 MST` and `date -d` refuses that bare timezone.  A file's
+mtime is not an install witness and is never used: `/usr/bin/cosmic-settings` carries mtime `2026-12-23` for a
+package built later, because dpkg preserves the tarball's timestamps.
+
+### Two defects found on the way, both mine
+
+1. **A parser written against a protocol its producer does not emit.**  `parse_branch_probe` read `SOURCE` and `PIN`
+   lines; the first draft of `apt_branch.sh probe` printed neither.  Caught only by running the probe on a box.
+2. **Shell quoting that `bash -n` cannot see.**  One echoed word was written `echo '… box\'s repolib'`; bash closes
+   the word at that apostrophe and reads the rest of the file inside a string.  The script ran, exited 0, and skipped
+   four lines of its own output — which on a hub page would have printed an absence as a fact about the box.
+
+Both classes are now gated by `scripts/check_probe_protocol.py`, wired into `hooks/pre-commit`: it holds each script
+to the key list its reader declares (`BRANCH_PROBE_KEYS`, `RESTART_KEYS`), and flags an escaped apostrophe inside
+single quotes or a single-quoted word spanning lines.  Its pins include the exact line that broke, so the gate cannot
+ quietly forget the bug it was written for.  New pins: `tests/test_apt_branch.py` (23), `tests/test_restart_effect.py`
+(16), `tests/test_probe_protocol_gate.py` (10) — 299 offline pins green, 2 parametrized ones waiting for a lab-box
+pytest.
+
+### Not done yet
+
+Nothing on this batch has touched a box's package state: no branch has been added, no full-upgrade run, no unit
+restarted.  That needs a go-ahead, and a password for a box where `sudo -n true` answers "a password is required".

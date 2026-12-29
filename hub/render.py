@@ -972,6 +972,22 @@ def _targets_form(document: dict[str, Any], *, host: str = "") -> str:
                  'recorded next to the verdict and not judged.</p>')
     parts.append('<p class=note>These settings stay on the hub.  A box that needs different values overrides '
                  'them in its own profile on this page.</p>')
+    parts.append('<p class=note><b>A side can be a branch instead of a remembered version.</b>  Pop publishes a '
+                 'staging archive per branch and per pull request at '
+                 '<code>http://apt.pop-os.org/staging/&lt;branch&gt;</code>, and this box&#39;s own '
+                 '<code>apt-manage add -y popdev:&lt;branch&gt;</code> registers it.  Write the branch name without '
+                 'the <code>popdev:</code> prefix (measured: the published index holds 278 branch names, using '
+                 'letters, digits, dots and dashes only).  A branch is rebuilt whenever the branch moves, so the '
+                 'version for that side is <b>read from the box</b> after the source is added and '
+                 '<code>apt-get update</code> has read it - the hub never installs a number it made up.  What '
+                 '<code>apt-cache policy</code> then shows for one package is both builds, which is the point: the '
+                 'release archive&#39;s version at priority 1001, and the branch&#39;s at 1002 once '
+                 '<code>apt-manage</code> writes its pin (measured: <code>cosmic-settings</code> '
+                 '1.12.0~1798041764~26.04~93fdf5e from the release archive beside '
+                 '1.12.0~1798469446~26.04~081599f from <code>testing-cosmic-settings-pr2378</code>).</p>')
+    parts.append('<p class=note>Left blank, the version and held-package slots work exactly as before.  A side may '
+                 'declare both; the version wins, because a declared version is a claim about one specific build and '
+                 'is checked against the box the same way.</p>')
     return "".join(parts)
 
 
@@ -1223,11 +1239,32 @@ def _submit_form(store: Store, boxes: list[dict[str, Any]]) -> str:
 compares it with the build declared for that side on the Settings page; when they disagree it refuses before the
 box is armed, and names both versions.  Declare both sides, run the suite once on each, and an item with a verdict
 on one side only shows up as what it is: one observation, not a comparison.</p>
-<p class=note>Ticking the box-switch authorises one specific thing: the hub runs
-<code>apt-get install --allow-downgrades &lt;package&gt;=&lt;declared version&gt;</code> on that box, proves the
-version from the box's own answer, reboots it, waits for the session, and records every step's exit code in the
-job.  If the archive no longer carries that version the job stops and says so - an A side that cannot be
-installed is a fact about the lab, not a result.  Nothing is installed without that tick.</p>
+<p class=note>Ticking the box-switch authorises one specific thing: the hub moves that box onto the build this hub
+declared for the side, proves the move from the box&#39;s own answer, and records every step&#39;s exit code in the
+job.  For a side declared by <b>version</b> that is one command,
+<code>apt-get install --allow-downgrades &lt;package&gt;=&lt;declared version&gt;</code>, plus whatever restart the
+package needs.  For a side declared by <b>branch</b> it is five rungs, in this order:
+<code>apt-get update &amp;&amp; apt-get full-upgrade -y</code>, reboot and wait for the session,
+<code>apt-manage add -y popdev:&lt;branch&gt;</code>, <code>apt-get update</code> - without which the branch has no
+versions to show - then install the version this box&#39;s own <code>apt-cache policy</code> answer says that branch
+offers.  The upgrade comes first because a branch archive is pinned <i>above</i> the release archive: upgrading
+afterwards would take branch builds of everything on the machine rather than of the package under test.  If the
+archive does not carry that version, or the branch is not published for this release, the job stops and says so - a
+side that cannot be installed is a fact about the lab, not a result.  Nothing is installed, upgraded, or added to a
+box&#39;s package sources without that tick.</p>
+<p class=note><b>What has to restart.</b> Installing a package and measuring it are two events, and how far apart
+they are depends on the package.  Measured on the lab boxes: <code>cosmic-settings</code> ships no systemd unit and
+the harness opens its own window, so the next launch is the new binary and nothing has to restart;
+<code>system76-power</code> ships <code>com.system76.PowerDaemon.service</code> and its own postinst restarts it, so
+the unit must come back before the daemon&#39;s answer means anything; <code>cosmic-settings-daemon</code> ships no
+unit and is started by the session, so only a session restart replaces it; a kernel or nvidia driver package is
+loaded at boot and nothing short of a reboot reaches it.  The hub plans the least restart that class asks for, and
+then asks the box to <b>prove</b> the new build is the running one - <code>systemctl show</code> for a unit,
+<code>stat -c %Y /proc/&lt;pid&gt;</code> for a process, compared with the moment the install finished.  A file&#39;s
+mtime is never the proof: measured on 26.04, <code>/usr/bin/cosmic-settings</code> carries a December 23 mtime for a
+package built later, because dpkg keeps the tarball&#39;s timestamps.  A package this project has not measured is
+treated as needing a <b>reboot</b>, and the job record says it was an assumption - guessing &quot;no restart
+needed&quot; is the mistake that measures the old binary and files the verdicts under the new one.</p>
 <p class=note>A box that runs the immutable overlay scheme can be freshened by the hub, <b>if it says so</b>: the
 hub asks the box (its mount, its kernel command line, its own <code>immutable</code> CLI), and only when that
 answer offers the action does the box page put a reprovision form there.  The plan is built from the verbs that

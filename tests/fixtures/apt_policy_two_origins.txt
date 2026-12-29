@@ -1,0 +1,16 @@
+cosmic-settings:
+  Installed: 1.12.0~1798041764~26.04~93fdf5e
+  Candidate: 1.12.0~1798041764~26.04~93fdf5e
+  Version table:
+     1.12.0~1798469446~26.04~081599f 500
+        500 http://apt.pop-os.org/staging/testing-cosmic-settings-pr2378 resolute/main amd64 Packages
+ *** 1.12.0~1798041764~26.04~93fdf5e 1001
+       1001 http://apt.pop-os.org/release resolute/main amd64 Packages
+        100 /var/lib/dpkg/status
+system76-power:
+  Installed: 1.2.8~1797592678~26.04~03dd74e
+  Candidate: 1.2.8~1797592678~26.04~03dd74e
+  Version table:
+ *** 1.2.8~1797592678~26.04~03dd74e 1001
+       1001 http://apt.pop-os.org/release resolute/main amd64 Packages
+        100 /var/lib/dpkg/status

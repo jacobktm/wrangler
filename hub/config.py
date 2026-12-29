@@ -122,6 +122,28 @@ FIELDS: tuple[dict[str, Any], ...] = (
      "label": "B · candidate system76-power held package", "default": "",
      "help": "a .deb published on the hub's Resources page, for a build the archives no longer carry"},
 
+    # A side can be a branch instead of a remembered version.  Measured on 2026-12-29: Pop publishes a staging
+    # archive at http://apt.pop-os.org/staging/<branch>, one directory per branch and per pull request, and
+    # `apt-manage add -y popdev:<branch>` (repolib 2.2.2 on this box) registers it for this release with a pin of
+    # 1002 - above the release archive's 1001, which is why the branch build wins afterwards.  The hub stores the
+    # branch name only: a branch is rebuilt whenever it moves, so its version is not knowable in advance and is
+    # read from the box's own `apt-cache policy` answer after the lists are read.
+    {"path": "targets.cosmic-settings.baseline.branch", "kind": "branch", "scope": "target",
+     "label": "A · baseline cosmic-settings branch", "default": "",
+     "help": "a Pop staging branch name, without the popdev: prefix - the release archive is usually the baseline, "
+             "so this is normally left blank and the version declared instead"},
+    {"path": "targets.cosmic-settings.candidate.branch", "kind": "branch", "scope": "target",
+     "label": "B · candidate cosmic-settings branch", "default": "",
+     "help": "a Pop staging branch name, without the popdev: prefix; the hub adds it with apt-manage, reads its "
+             "lists, and installs the version this box's own apt-cache policy answer says that branch offers"},
+    {"path": "targets.system76-power.baseline.branch", "kind": "branch", "scope": "target",
+     "label": "A · baseline system76-power branch", "default": "",
+     "help": "a Pop staging branch name, without the popdev: prefix"},
+    {"path": "targets.system76-power.candidate.branch", "kind": "branch", "scope": "target",
+     "label": "B · candidate system76-power branch", "default": "",
+     "help": "a Pop staging branch name, without the popdev: prefix; the version for it is read from the box after "
+             "the branch is added and apt-get update has read it"},
+
     {"path": "hub.bind_address", "label": "Address the hub calls a box from", "kind": "ip", "default": "",
      "scope": "hub",
      "help": "the source address every ssh and rsync to a lab box is bound to; blank lets the kernel route it. "
@@ -161,6 +183,10 @@ _ADDRESS_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
 #: compared exactly, so both are validated as text before they are ever allowed to disagree with a box.
 _VERSION_RE = re.compile(r"^[A-Za-z0-9._+~:-]+$")
 _COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
+#: Measured 2026-12-29 against the whole published index of Pop staging branches (278 of them): the names use
+#: letters, digits, dots and dashes only - no slash, no colon, no space.  repolib's own validator rejects a slash,
+#: and it builds the archive path from the branch, so anything outside this set cannot name a branch.
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 #: A held `.deb` published on the hub's Resources page.  A file **name**, never a path or a URL: the hub takes it
 #: out of its own resources directory, so anything that could climb out of that directory, or be read as something
 #: other than one file name at the remote end, is refused here rather than in an ssh error on a lab box.
@@ -429,6 +455,22 @@ def apply_fields(existing: dict[str, Any], submitted: dict[str, str], *,
                 what = "a package version (digits, dots, ~, +, :, -)" if kind == "version" \
                     else "a git commit of 7-40 hex characters"
                 errors.append(f"{spec['label']}: {raw!r} is not {what}")
+                continue
+            put(document, path, raw)
+            continue
+        if kind == "branch":
+            # A branch name is a URL fragment on other people's infrastructure, so it is checked the way the tool
+            # that consumes it checks it: repolib's `PopdevSource.validator` rejects a `/` and an empty branch, and
+            # builds the archive path as http://apt.pop-os.org/staging/<branch>.  The `popdev:` prefix is refused
+            # here because the hub adds it - storing "popdev:foo" would ask for /staging/popdev:foo, an archive
+            # that does not exist, and the failure would surface as an apt error minutes into a job.
+            if raw.startswith("popdev:"):
+                errors.append(f"{spec['label']}: write the branch name on its own ({raw.split(':', 1)[1]!r}); the "
+                              "hub adds the popdev: prefix when it calls apt-manage")
+                continue
+            if not _BRANCH_RE.match(raw):
+                errors.append(f"{spec['label']}: {raw!r} is not a branch name - letters, digits, dot, dash and "
+                              "underscore, with no slash and no popdev: prefix")
                 continue
             put(document, path, raw)
             continue

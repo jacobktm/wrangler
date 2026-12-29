@@ -96,10 +96,15 @@ def field_paths(suite: str) -> list[tuple[str, str]]:
 
     `deb` is a file name published on the hub's Resources page, for the case measured in this lab: Pop's archive
     carries only its current build, so the other side of a pair exists only as a package somebody kept.
+
+    `branch` is the other way to name a side, and the one the lab uses for new work: a Pop staging branch, written
+    the way `apt-manage` wants it (`testing-cosmic-settings-pr2378`).  A branch is not a version - it is rebuilt
+    whenever the branch moves - so the version for that side is read from the box's own `apt-cache policy` answer
+    after the branch is added and its lists are read.
     """
     return [(f"targets.{suite}.{side}.{leaf}", kind)
             for side in SIDES
-            for leaf, kind in (("version", "version"), ("commit", "commit"), ("deb", "file"))]
+            for leaf, kind in (("version", "version"), ("commit", "commit"), ("deb", "file"), ("branch", "branch"))]
 
 
 def subject_for(suite: str) -> str:
@@ -156,6 +161,11 @@ def job_slug(document: dict[str, Any] | None, job: dict[str, Any]) -> str:
     suite = str(job.get("suite") or "")
     side = side_of({"build": job.get("build")})
     expected = declared(document, suite, side, host=job.get("host"))
+    if not expected.get("version") and expected.get("branch"):
+        # A branch is a declaration, not a version: it is rebuilt whenever the branch moves, and the version only
+        # becomes knowable after the box's lists have been read.  Naming the branch in the id says what the job is a
+        # claim about without inventing the number that box will report later.
+        return _ident(f"{subject_for(suite)}-{side}-branch-{expected['branch']}")
     tail = version_tail(str(expected.get("version") or "")) or "no-version-declared"
     return _ident(f"{subject_for(suite)}-{side}-{tail}")
 
@@ -175,8 +185,18 @@ def compare(expected: dict[str, Any], collected: dict[str, Any] | None, *, subje
     Nothing here returns `matched` on an absence.  A missing declaration is `not declared`, a subject package
     absent from the box's answer is `not recorded`, and a box that did not answer at all is `unverifiable` at the
     call site - all four are different facts and three of them are not a pass.
+
+    A side declared by **branch** instead of version gets its version from the box's own answer, because that is the
+    only place a branch's current build is written down.  The measured shape is one package with two rows - the
+    release archive at priority 1001 (that number is a pin, not apt's default) and the branch at 500 until
+    `apt-manage add` writes its own pin at 1002 - so this function reads which row names the branch and compares the
+    installed version against that.  A branch with no row of its own is `unverifiable` with the origins the box did
+    mention, which is how "the source was added but its lists were never read" reads differently from "the branch
+    does not build this package".
     """
-    if not expected.get("version") and not expected.get("commit"):
+    from hub import store as hubstore
+
+    if not expected.get("version") and not expected.get("commit") and not expected.get("branch"):
         return {"verdict": "not declared", "subject": subject,
                 "detail": [f"nothing is declared for {subject} on this side: the run records the build it found, "
                            "and nothing validates it"],
@@ -189,6 +209,21 @@ def compare(expected: dict[str, Any], collected: dict[str, Any] | None, *, subje
                 "detail": [f"the box's version block says nothing about {subject} - the run cannot be checked "
                            "against the declaration, which is a collection gap, not a build mismatch"],
                 "expected": expected, "found": {}}
+
+    if not expected.get("version") and not expected.get("commit") and expected.get("branch"):
+        branch = str(expected["branch"])
+        reading = hubstore.branch_reading(block, subject, branch)
+        if not reading["found"]:
+            listed = ", ".join(reading["origins"][:4]) or "no archive at all"
+            return {"verdict": "unverifiable", "subject": subject,
+                    "detail": [f"this side is declared as the staging branch {branch}, and this box's version table "
+                               f"for {subject} has no row from it. The archives it does list: {listed}. Adding the "
+                               "source without reading its lists, or a branch that is not published for this "
+                               "release, both look like this"],
+                    "expected": {**expected, "version": "", "branch": branch}, "found": state}
+        expected = {**expected, "version": reading["best"],
+                    "version_source": f"read from this box's own policy answer: branch {branch} offers "
+                                      f"{reading['best']} at priority {reading['priority']}"}
 
     details: list[str] = []
     installed = str(state.get("installed") or "")
@@ -268,6 +303,36 @@ def install_hint(package: str, version: str, *, held: str = "") -> str:
     if held:
         return f"sudo dpkg -i {held}"
     return f"sudo apt install --allow-downgrades {package}={version}" if version else f"sudo apt install {package}"
+
+
+def branch_hint(package: str, branch: str, *, codename: str = "") -> list[str]:
+    """The commands that put a box on a declared staging branch, in the order that works.
+
+    Written down rather than summarised because the order is the substance:
+
+    1. upgrade and reboot **first**.  A branch's archive is pinned above the release archive (repolib writes 1002
+       for `o=pop-os-staging-<branch>`), so upgrading after the branch is added would pull branch builds of
+       everything on the machine, not the package under test;
+    2. `apt-manage add -y popdev:<branch>` - `-y` is repolib's terse flag, the one that makes the call
+       non-interactive;
+    3. `apt-get update`.  Adding a source writes two files and teaches apt nothing: until the lists are read,
+       `apt-cache policy` still shows only the release version and the branch appears to offer nothing;
+    4. read the box's own answer, which is where the branch's version lives;
+    5. install that version, named exactly, so an unrelated package cannot become the subject of the run.
+
+    This project's box-side script does all five and gives each failure its own exit code; the hint shows both
+    because a person working by hand needs to see what the script is doing.
+    """
+    return [
+        "sudo apt-get update && sudo apt-get full-upgrade -y   # then reboot: the release side is measured on an "
+        "up-to-date machine",
+        f"sudo apt-manage add -y popdev:{branch}",
+        "sudo apt-get update                                   # without this the branch has no versions to show",
+        f"apt-cache policy {package}                            # the release version and {branch}'s build, together",
+        f"sudo apt-get install -y {package}=<the version that answer says comes from {branch}>",
+        "# or all of it, with one exit code per rung: bash ~/gui-testing/scripts/apt_branch.sh install "
+        f"{branch} --packages {package}",
+    ]
 
 
 def pair_state(index: dict[str, list[dict[str, Any]]], *, suite: str | None = None,

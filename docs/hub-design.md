@@ -220,6 +220,93 @@ subvolume and id, CLI version), and the run page compares that with the previous
 comparison has a trap in it that only the subvolume id catches: `immutable reset` re-snapshots the **same overlay
 name** as a new subvolume, so two runs "in `@overlay-test`" can be a box that was wiped in between.
 
+### A side can be a branch, and then the box reports the version (wired 2026-12-29)
+
+Asked for the ability to name a side by branch instead of by a remembered version: *"we need to be able to specify
+the branch to test and it can check versions from that. Before running tests it should full-upgrade and reboot the
+target system then it can sudo apt-manage add -y popdev:<branch> to add the version to test to repos then apt policy
+can show both the release version and the version to test."*  And the correction that made the sequence work:
+*"after apt-manage it needs to apt update to pull the new packages."*
+
+Everything about the mechanism was read off the lab box and the tool installed on it, not from documentation:
+
+* `apt-manage` is `repolib` 2.2.2 (`python3-repolib`), and `popdev:<branch>` is its own shortcut: URI
+  `http://apt.pop-os.org/staging/<branch>`, Suites = the box's codename (`resolute` on the 26.04 box), Components
+  `main`, and it writes a pin file `/etc/apt/preferences.d/pop-os-staging-<branch>` with `Pin-Priority: 1002` for
+  `o=pop-os-staging-<branch>`, registering the source as `popdev-<branch>`;
+* `-y` on `add` is repolib's **terse** flag (skip the "here is what you are about to add" prompt) and on `remove`
+  it is `--assume-yes` - the same letter, two different flags, which is why the verb grammar was read from
+  `apt-manage add --help` on the box rather than assumed;
+* the priority arithmetic is the reason the order matters.  Measured with apt pointed at a scratch lists directory
+  (no root, nothing on the box changed): the release archive's entry sits at **1001** - a pin, not apt's default -
+  and a staging branch unpinned is **500**, so `apt-manage`'s 1002 pin is exactly what makes the branch build the
+  candidate.  The same answer, in one table:
+
+  ```
+   *** 1.12.0~1798041764~26.04~93fdf5e 1001     <- installed, from http://apt.pop-os.org/release
+         1001 http://apt.pop-os.org/release resolute/main amd64 Packages
+      1.12.0~1798469446~26.04~081599f 500       <- the branch's build, unpinned
+         500 http://apt.pop-os.org/staging/testing-cosmic-settings-pr2378 resolute/main amd64 Packages
+  ```
+
+  Those bytes are kept as `tests/fixtures/apt_policy_two_origins.txt`, and `parse_apt_policy` now keeps the whole
+  version table with each row's origins, because "which archive offered this version" is the question a branch run
+  turns on;
+* a branch's existence is askable read-only: `http://apt.pop-os.org/staging/` publishes 278 branch names, and
+  `.../staging/<branch>/dists/<codename>/Release` answers 200 for a real one (measured:
+  `testing-cosmic-settings-pr2378` → 200, publishing `cosmic-settings 1.12.0~1798469446~26.04~081599f`).  Those 278
+  names use letters, digits, dots and dashes only, which is what the settings field accepts, and a name carrying the
+  `popdev:` prefix is refused because the hub adds it - storing it would ask for `/staging/popdev:foo`.
+
+So `targets.<suite>.<side>.branch` names a side, and the sequence `scripts/apt_branch.sh` runs on the box is the
+asked-for order: **full-upgrade and reboot first** (a branch is pinned above the release archive, so upgrading
+afterwards would take branch builds of the whole machine), then `apt-manage add -y popdev:<branch>`, then
+**`apt-get update`** - without which the policy answer still shows one version and the branch looks empty - then the
+version is read from the box's own `apt-cache policy` answer and that exact version is installed.  A declared
+version still wins over a declared branch on the same side, because a version is a claim about one build.
+
+Nothing fills a slot the box has not answered.  A branch the box has never read is reported `unverifiable` with the
+archives it *does* list, which keeps "source added, lists not read" a different fact from "branch exists but does not
+build this package" (exit 15).  A box with no `apt-manage` (exit 10) or with a repolib too old to know `popdev:`
+(exit 11) is refused rather than having a deb line written by hand, and a job with no password stops before any
+step, because every rung here is privileged.  And a job id for a branch side says `…-branch-<name>`, never a version
+the hub guessed.
+
+### What has to restart, and what proves it (wired 2026-12-29)
+
+Asked to make the hub aware of *"what programs need a reboot after install to be available and which don't"*.  It
+used to reboot after every build switch - safe, slow, and silent about why, which teaches a reader that the reboot is
+what made a run valid.  The classes, all measured on the lab boxes on 2026-12-29:
+
+| package | class | how that was read |
+|---|---|---|
+| `cosmic-settings` | `launch` | `dpkg -L` ships **no** unit; the harness opens the window, so the next exec is the new binary |
+| `cosmic-settings-daemon` | `session` | ships only `/usr/bin/cosmic-settings-daemon` - no unit, no D-Bus activation file - so the session owns it |
+| `cosmic-settings-defaults` | `none` | data on disk, no running code of its own |
+| `system76-power` | `service` | ships `com.system76.PowerDaemon.service`, and its `postinst` calls `deb-systemd-invoke` on it |
+| kernel / nvidia / firmware | `reboot` | loaded at boot; no unit restart reaches them |
+| anything else | `reboot`, flagged unmeasured | assuming "no restart" is the failure that measures the old binary and files it under the new one |
+
+`needrestart`, Ubuntu's own tool for this question, is **not installed** on either lab box, so the questions are
+asked of the packages and `/proc` directly (`scripts/restart_effect.sh probe|witness|apply`).
+
+The class is only a plan; the **witness** is what a run may claim.  After the install the hub compares the running
+instance's start time with the moment the install finished - `systemctl show -p MainPID` then `stat -c %Y /proc/<pid>`
+(measured: pid 1245, `started=1798494288`), since `ExecMainStartTimestamp` prints
+`Mon 2026-12-28 14:44:48 MST` and `date -d` refuses the bare timezone.  A file's mtime is never the witness:
+measured, `/usr/bin/cosmic-settings` carries a December 23 mtime for a package built later, because dpkg preserves
+the tarball's timestamps.  The script's exit code and the hub's own reading of the same timestamps must **agree**;
+if they do not, the job stops with both notes rather than picking the friendlier one.  A session class reboots the
+box in this lab, and the page says why: restarting a COSMIC session over ssh is not something this project has
+measured a safe way to do.
+
+Both new scripts are held to the parsers that read them by `scripts/check_probe_protocol.py` (in `hooks/pre-commit`),
+which also flags the shell quoting that `bash -n` cannot see - an escaped apostrophe inside single quotes, or a
+single-quoted word spanning lines.  The first real instance of that defect was in `apt_branch.sh probe` itself: an
+echoed word containing `\'` silently turned the next four lines into a string, the script exited 0, and two probe
+keys vanished; a hub page would have printed their absence as a fact about the box.
+
+
 ### One setting, one form
 
 `apply_fields` treats a present-and-blank submission as **remove this setting** - that is how a person turns a

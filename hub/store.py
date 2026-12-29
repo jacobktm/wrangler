@@ -569,20 +569,43 @@ def parse_version_commit(version: str) -> str | None:
 
 
 def parse_apt_policy(text: str) -> dict[str, dict[str, Any]]:
-    """Read the `apt-cache policy <pkg>...` output into {package: {installed, candidate, commit}}.
+    """Read the `apt-cache policy <pkg>...` output into a per-package block.
 
     Verbatim output is what gets archived (store/…/versions.txt); this parser only makes it indexable.  A
     package line that is absent from the output stays absent here - "we did not record it" and "it is not
     installed" are different facts and the archive keeps both readable.
+
+    Besides `installed`, `candidate` and `commit`, each block carries `versions`: every row of the package's
+    version table, with the origins beneath it.  That is what makes a **branch** usable - the same package with
+    one version from the release archive and another from `http://apt.pop-os.org/staging/<branch>` - and the row
+    shapes are taken from measured bytes, not assumed.  Captured on 2026-12-29 on 10.17.91.235 with apt pointed at
+    a scratch lists directory (`Dir::State::lists`, `Dir::Etc::sourcelist`), which reads both archives without
+    touching the box's sources or needing root:
+
+        *** 1.12.0~1798041764~26.04~93fdf5e 1001         <- installed version, priority from the release pin
+              1001 http://apt.pop-os.org/release resolute/main amd64 Packages
+               100 /var/lib/dpkg/status
+           1.12.0~1798469446~26.04~081599f 500           <- the branch's build, unpinned
+              500 http://apt.pop-os.org/staging/testing-cosmic-settings-pr2378 resolute/main amd64 Packages
+
+    A table this parser does not recognise leaves `versions` empty.  Callers treat an empty list as "cannot read
+    it", never as "nothing offers it", and the branch step refuses and prints the verbatim answer rather than
+    installing a guess.
     """
     found: dict[str, dict[str, Any]] = {}
     current: str | None = None
+    pending: dict[str, Any] | None = None
     for line in text.splitlines():
         if not line.startswith(" ") and line.rstrip().endswith(":"):
             current = line.rstrip()[:-1].strip()
-            found[current] = {"installed": None, "candidate": None, "commit": None}
-        elif current and line.strip().startswith(("Installed:", "Candidate:")):
-            key, _, value = line.strip().partition(":")
+            found[current] = {"installed": None, "candidate": None, "commit": None, "versions": []}
+            pending = None
+            continue
+        if current is None:
+            continue
+        stripped = line.strip()
+        if stripped.startswith(("Installed:", "Candidate:")):
+            key, _, value = stripped.partition(":")
             value = value.strip()
             if value in ("", "none", "(none)"):
                 continue
@@ -590,7 +613,123 @@ def parse_apt_policy(text: str) -> dict[str, dict[str, Any]]:
             commit = parse_version_commit(value)
             if commit and not found[current]["commit"]:
                 found[current]["commit"] = commit
+            continue
+        # A version row: " *** <version> <priority>" for the installed one, "     <version> <priority>" for the
+        # rest.  The leading column is the only difference, so it is matched exactly rather than by stripping - and
+        # note the space after `***`, which is what makes the two forms the same width.
+        row = re.fullmatch(r"( \*\*\* | {5})(\S+) (\d+)", line)
+        if row:
+            pending = {"version": row.group(2), "priority": int(row.group(3)),
+                       "installed": row.group(1).strip() == "***", "origins": []}
+            found[current]["versions"].append(pending)
+            continue
+        # An origin row: right-aligned priority, then the archive URI and suite, or the dpkg status file.
+        origin = re.fullmatch(r" +(\d+) (\S+)(.*)", line)
+        if origin and pending is not None:
+            uri = origin.group(2)
+            rest = origin.group(3).split()
+            entry: dict[str, Any] = {"priority": int(origin.group(1)), "uri": uri}
+            if uri.startswith("/") or uri == "var":
+                entry["origin"] = uri  # /var/lib/dpkg/status and friends: an origin, not an archive
+            else:
+                if rest:
+                    entry["suite"] = rest[0]
+                if len(rest) > 1:
+                    entry["arch"] = rest[1]
+            pending["origins"].append(entry)
     return found
+
+
+def branch_versions(parsed: dict[str, dict[str, Any]] | None, package: str, branch: str) -> list[dict[str, Any]]:
+    """The versions this box's own lists say come from a Pop staging branch.
+
+    This is how a branch becomes a version without anybody typing one: the declaration is the branch, and the
+    box's `apt-cache policy` answer says what that branch currently offers.  An empty answer is not proof that the
+    branch has nothing - it usually means the source has not been added or `apt-get update` has not read it - so
+    callers ask `branch_reading` for the reason instead of treating empty as absent.
+    """
+    block = (parsed or {}).get(package) or {}
+    name = str(branch or "").strip()
+    if not name:
+        return []
+    needle = f"staging/{name}"
+    hits = []
+    for entry in block.get("versions") or []:
+        if any(needle in str(origin.get("uri") or "") for origin in entry.get("origins") or []):
+            hits.append(entry)
+    return sorted(hits, key=lambda entry: -int(entry.get("priority") or 0))
+
+
+def branch_reading(parsed: dict[str, dict[str, Any]] | None, package: str, branch: str) -> dict[str, Any]:
+    """What this box's policy answer says about that branch, and which archive it does mention.
+
+    The second half matters for honesty: a job that cannot find the branch's version has to say whether the box
+    listed the release archive only (the source is not configured, or its lists have not been read) or listed the
+    branch and offered something else (the branch does not build this package).
+    """
+    hits = branch_versions(parsed, package, branch)
+    block = (parsed or {}).get(package) or {}
+    origins = {str(origin.get("uri") or origin.get("origin") or "")
+               for entry in block.get("versions") or [] for origin in entry.get("origins") or []}
+    return {"found": bool(hits), "versions": [entry["version"] for entry in hits],
+            "best": hits[0]["version"] if hits else None,
+            "priority": hits[0]["priority"] if hits else None,
+            "origins": sorted(origins), "package": package, "branch": branch}
+
+
+#: The keys `parse_branch_probe` reads, named here so `scripts/check_probe_protocol.py` can hold
+#: `scripts/apt_branch.sh probe` to them.  A parser written against a protocol nobody verifies is a fiction: the
+#: first draft of this parser expected `SOURCE` and `PIN` lines that the script never printed, and only a run on a
+#: box showed it.
+BRANCH_PROBE_KEYS = ("CODENAME", "APT-MANAGE", "VERSION", "VERBS", "ADD-TERSE", "POPDEV-SHORTCUT", "SOURCE", "PIN",
+                     "INSTALLED", "CANDIDATE", "BRANCH", "BRANCH-ABSENT")
+
+
+def parse_branch_probe(text: str) -> dict[str, Any]:
+    """Read `scripts/apt_branch.sh probe` into a record about what this box can do about branches.
+
+    Every key is something the box said.  A missing key means the box did not say it, which is recorded as such -
+    the hub does not fill in "no apt-manage" from a blank line, because a probe that failed halfway and a box
+    without the tool are different facts and only one of them is a fact about the box.
+    """
+    record: dict[str, Any] = {"sources": [], "pins": [], "packages": {}, "lines": text.count("\n")}
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        key, _, rest = stripped.partition(" ")
+        if key == "CODENAME":
+            record["codename"] = rest.strip()
+        elif key == "APT-MANAGE":
+            record["apt_manage"] = None if rest.strip() == "missing" else rest.strip()
+        elif key == "VERSION":
+            record["apt_manage_version"] = rest.strip()
+        elif key == "VERBS":
+            record["verbs"] = [verb for verb in rest.split() if verb]
+        elif key == "ADD-TERSE":
+            record["add_terse"] = rest.strip().startswith("yes")
+        elif key == "POPDEV-SHORTCUT":
+            record["popdev_shortcut"] = None if "not in" in rest else (rest.strip() or None)
+        elif key == "SOURCE":
+            if rest.strip() != "none":
+                path, _, uri = rest.partition(" uri=")
+                record["sources"].append({"file": path.strip(), "uri": uri.strip()})
+        elif key == "PIN":
+            if rest.strip() != "none":
+                path, _, body = rest.partition(" ")
+                record["pins"].append({"file": path.strip(), "text": body.strip()})
+        elif key in ("INSTALLED", "CANDIDATE"):
+            package, _, version = rest.partition(" ")
+            record["packages"].setdefault(package.strip(), {})[key.lower()] = version.strip()
+        elif key == "BRANCH":
+            branch, _, tail = rest.partition(" ")
+            code = tail.rsplit("http=", 1)[-1].strip() if "http=" in tail else ""
+            record["branch"] = branch.strip()
+            record["branch_published"] = code == "200" if code else None
+            record["branch_http"] = code or None
+        elif key == "BRANCH-ABSENT":
+            record["branch_absent"] = rest.strip()
+    return record
 
 
 def version_evidence_text(packages: tuple[str, ...] = VERSION_PACKAGES) -> str:
