@@ -718,8 +718,12 @@ def _submit_form(store: Store, boxes: list[dict[str, Any]]) -> str:
 <div><label for=suite>suite</label><select id=suite name=suite>
   <option value=cosmic-settings>cosmic-settings</option>
   <option value=system76-power>system76-power</option></select></div>
-<div><label for=tests>selection (<span class=mono>-k</span>)</label><input id=tests name=tests size=28
-  placeholder='audio or sound'></div>
+<div><label for=tests>selection, passed verbatim to <span class=mono>pytest.sh</span></label><input id=tests name=tests size=28
+  placeholder='-k "audio or sound"'>
+  <span class=note>a <span class=mono>-k</span> expression must carry its own <span class=mono>-k</span> - a
+  bare phrase reaches pytest as a path and matches nothing; the driver then says so
+  (<span class=mono>NO TESTS COLLECTED</span>) and the hub files the run as unknown rather than collecting
+  a stale bundle</span></div>
 <div><label for=build>build this run is a claim about</label><select id=build name=build>
   <option value=candidate>B · candidate (the build under test)</option>
   <option value=baseline>A · baseline (the comparison it is measured against)</option></select></div>

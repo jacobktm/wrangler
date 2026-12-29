@@ -609,3 +609,50 @@ class TestThePagesSayTheSide:
         assert "A · baseline" in html
         assert "the archive does not carry" in html, \
             "a side that cannot be obtained is a lab fact, and it belongs on the page rather than in a log"
+
+
+class TestTheRunIdIsTheNewRun:
+    """A pointer that did not move is not a run.
+
+    Measured 2026-12-29, job-20261229T072509Z: a bare `touchpad` selection reached pytest as a path, matched
+    nothing, and lab-run.sh said `NO TESTS COLLECTED` in words - but its own pointer-before line carried an
+    old bundle id, and taking the last id in the output collected that stale bundle as if it were the new run
+    (which then surfaced on /coverage with hits nobody earned).
+    """
+
+    POINTER = "/home/system76/gui-testing/artifacts/20261229T072116Z-1020c6"
+
+    def test_a_pointer_that_did_not_move_is_not_a_run(self):
+        from hub.worker import new_run_id
+        out = (f"### pointer before this run: {self.POINTER}\n"
+               "VERDICT: NO TESTS COLLECTED - the selection matched nothing, so no bundle exists. "
+               "Selection was: touchpad\n")
+        assert new_run_id(out, self.POINTER) is None, ("the only id in the output is the pointer the job "
+                                                       "started from - collecting it files yesterday's "
+                                                       "evidence under today's job")
+
+    def test_a_new_bundle_named_after_the_pointer_is_the_run(self):
+        from hub.worker import new_run_id
+        out = (f"### pointer before this run: {self.POINTER}\n"
+               "watcher: run finished /home/system76/gui-testing/artifacts/20261229T073500Z-ab12cd\n")
+        assert new_run_id(out, self.POINTER) == "20261229T073500Z-ab12cd"
+
+    def test_no_id_anywhere_is_no_run(self):
+        from hub.worker import new_run_id
+        assert new_run_id("Connection to 10.17.90.120 closed by remote host.", None) is None
+
+
+class TestTheSelectionFieldMeansWhatTheWorkerDoes:
+    """The form must describe the field as the worker passes it: verbatim, -k included.
+
+    The old placeholder showed a bare `audio or sound` under a label naming -k, and the field is forwarded
+    verbatim - the bare phrase became a pytest path, matched nothing, and is what produced the incident
+    `TestTheRunIdIsTheNewRun` pins.
+    """
+
+    def test_the_index_form_shows_the_verbatim_shape(self, tmp_path):
+        from hub.render import index
+        from hub.store import Store
+        html = index(Store(tmp_path / "store"))
+        assert "passed verbatim" in html
+        assert '-k &quot;audio or sound&quot;' in html, "the placeholder is the real working value"

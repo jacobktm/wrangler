@@ -22,6 +22,23 @@ from hub.store import Store, parse_apt_policy, version_evidence_text
 
 RUN_ID_RE = re.compile(r"artifacts/(\d{8}T\d{6}Z-[0-9a-f]{6,12})")
 
+
+def new_run_id(driver_output: str, pointer_before: str | None) -> str | None:
+    """The bundle THIS launch created - never the bundle the pointer already held.
+
+    Measured 2026-12-29, job-20261229T072509Z: a bare `touchpad` selection reached pytest as a path, matched
+    nothing, and lab-run said in words - `NO TESTS COLLECTED - the selection matched nothing` - but its own
+    `pointer before this run: .../20261229T072116Z-1020c6` line carried a bundle id, and taking the LAST id in
+    the output collected that old bundle as if it were the new run.  A pointer that did not move is not a run;
+    "unknown" is the honest answer, and collecting yesterday's evidence under today's job is how a stale
+    verdict starts wearing a fresh timestamp.
+    """
+    started = Path(pointer_before).name if pointer_before else ""
+    for run_id in reversed(RUN_ID_RE.findall(driver_output)):
+        if run_id != started:
+            return run_id
+    return None
+
 #: A run id on its own: `<8 digits>T<6 digits>Z-<hex>`, which is what `harness/artifacts` names a bundle.
 #: Used to check the box's pointer before its contents are allowed to name a directory in the store.
 RUN_ID_SHAPE = re.compile(r"(\d{8}T\d{6}Z-[0-9a-f]{6,12})")
@@ -676,10 +693,15 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     driver = run_command(["bash", "scripts/lab-run.sh", target, run_name, tests], env=env, timeout=7200)
     meta["steps"].append({"step": "driver", "rc": driver["rc"], "tail": driver["output"][-1500:]})
     meta["driver_tail"] = driver["output"][-4000:]
-    found = RUN_ID_RE.findall(driver["output"])
-    run_id = found[-1] if found else None
+    run_id = new_run_id(driver["output"], pointer_before)
     meta["run_id"] = run_id
     meta["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    if run_id is None and pointer_before:
+        meta["note"] = ("the driver named no NEW bundle: a selection that matches nothing, or a launch that "
+                        "never started, must not collect the bundle the pointer already held - measured "
+                        "2026-12-29, job-20261229T072509Z with a bare `touchpad` selection: lab-run said "
+                        "`NO TESTS COLLECTED`, and the old pointer's id appeared in its own output and was "
+                        "mistaken for a run")
 
     if run_id:
         dest = store.run_dir(host, run_id) / "bundle"
