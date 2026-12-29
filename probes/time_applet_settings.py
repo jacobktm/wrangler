@@ -41,8 +41,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from harness.artifacts import RunArtifacts  # noqa: E402
 from harness.cosmic.displays import positions  # noqa: E402
 from harness.cosmic.rows import content_box, switch_aim_for, switch_shapes  # noqa: E402
-from harness.cosmic.state import (CONFIG_ROOT, read_config_value, run_witness,  # noqa: E402
-                                  snapshot_config)
+from harness.cosmic.state import (CONFIG_ROOT, read_config_value, restore_config_contents,  # noqa: E402
+                                  run_witness, snapshot_config, snapshot_config_contents)
 from harness.dotool import key  # noqa: E402
 from harness.gui.ocr import OcrUnavailable, words_in_region  # noqa: E402
 from workflows.cosmic_settings import CosmicSettingsWorkflow  # noqa: E402
@@ -180,6 +180,13 @@ def main() -> int:
     print(f"arrangement: {positions()}", flush=True)
 
     keys_before = applet_keys()
+    #: The whole config tree's bytes, not just the applet's keys: measured 2026-12-29 on the act path, a
+    #: toggle whose key was **absent** (the default) stores an override on its first click, so clicking it
+    #: twice leaves `show_weekday='false'` where the box had no file at all.  A second click is not a
+    #: restore for an absent default; removing the file is, and `restore_config_contents` is the harness's
+    #: own, already-pinned way to do exactly that.
+    tree_before = snapshot_config_contents(CONFIG_ROOT)
+    print(f"config tree before: {len(tree_before)} file(s)", flush=True)
     print("config keys before:", flush=True)
     # `stored_key`, not `key`: `key` is the dotool keystroke function this probe imports, and shadowing
     # it here is the kind of bug that only shows up on the branch that presses Escape.
@@ -270,8 +277,18 @@ def main() -> int:
             workflow.click_at(aim, item_id=f"{ITEM}.restore.{label}", note=f"restore the {label} switch")
             time.sleep(1.2)
             still = key_diff(before, applet_keys())
-            print(f"  restore: {'back where the box was' if not still else f'STILL DIFFERENT: {still}'}",
-                  flush=True)
+            if still:
+                print(f"  second click: STILL DIFFERENT: {still} - the tree restore below is what puts it back",
+                      flush=True)
+            else:
+                print("  second click: back where the box was", flush=True)
+
+        # Restore the tree, not just the values: an absent key is a default, and the only way back to a default
+        # is the absence.  The helper reports what it rewrote and what it removed, so "left no residue" is a
+        # measurement in the log rather than an intention.
+        restore = restore_config_contents(CONFIG_ROOT, tree_before)
+        print(f"\nconfig tree restore: rewrote={restore['rewrote']} removed={restore['removed']}"
+              + (f" note={restore['note']}" if restore["note"] else ""), flush=True)
 
     workflow.close_settings(item_id=ITEM)
     keys_after = applet_keys()
