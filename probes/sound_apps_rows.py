@@ -41,13 +41,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from harness.artifacts import RunArtifacts  # noqa: E402
 from harness.cosmic.audio import (STREAM_APPS, device_state, probe_streams, set_stream_volume,  # noqa: E402
-                                  start_streams, stop_streams)
+                                  start_streams, stop_streams, wait_for_streams)
 from harness.cosmic.rows import content_box  # noqa: E402
 from harness.gui.ocr import OcrUnavailable, words_in_region  # noqa: E402
 from workflows.cosmic_settings import CosmicSettingsWorkflow  # noqa: E402
 
 ITEM = "probe.sound_apps_rows"
-PAGE = "Sound"
+PAGE = "sound"  # the measured key: SIDEBAR_LABELS -> `Sound`, PAGE_IDS -> `sound` (the drawn label is not a key)
 SUBPAGE = "Applications"
 OPEN_MARKS = (">", "›", "v")
 BALANCE_WORDS = ("Balance", "balance", "Left", "Right")
@@ -160,15 +160,19 @@ def main() -> int:
     streams = start_streams(2)
     print(f"\n=== streams started: {streams} ===", flush=True)
     try:
-        inputs = probe_streams()
-        print(f"server sink inputs: {json.dumps({k: v for k, v in inputs.items() if k != '_note'})}",
-              flush=True)
+        # The players launch before the server has the inputs: measured 2026-12-29, the same box answered
+        # `{}` to an immediate read and named both streams two seconds later.  Asking once would have
+        # reported "no named streams on this box" about a box that was fine.
+        inputs = wait_for_streams(STREAM_NAMES)
+        print(f"server sink inputs (waited {inputs.get('_wait')}s): "
+              f"{json.dumps({k: v for k, v in inputs.items() if not k.startswith('_')})}", flush=True)
         if inputs.get("_note"):
             print(f"NOTE: {inputs['_note']} - rows the harness cannot name apart are rows it cannot aim at",
                   flush=True)
         names = [name for name in STREAM_NAMES if name in inputs]
         if not names:
-            print("VERDICT: no named streams on this box; the sub-page has nothing this probe can follow",
+            print(f"VERDICT: no named streams after {inputs.get('_wait')}s "
+                  f"(missing {inputs.get('_missing')}); the sub-page has nothing this probe can follow",
                   flush=True)
             return 0
         if args.set is not None:

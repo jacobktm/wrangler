@@ -73,3 +73,45 @@ class TestStopStreamsCannotMatchItself:
         body = src.split("def stop_streams")[1].split("def sink_states")[0]
         assert "pw-[p]lay" in body, ("the bracketed pattern keeps pkill -f from matching its own "
                                      "command line - the rule measured for pgrep everywhere else")
+
+
+class TestStreamPresenceIsWaitedForNotGuessed:
+    """A single read cannot tell "not yet" from "never", and the caller's skip is about to claim one.
+
+    Measured 2026-12-29 on 10.17.90.120: `start_streams()` returns when the players are launched and the
+    sink inputs exist two seconds later.  `probes/sound_apps_rows.py` read immediately, got `{}`, and
+    printed "no named streams on this box" about a box whose streams were starting fine.
+    """
+
+    def test_it_waits_and_says_how_long_it_waited(self, monkeypatch):
+        answers = [{}, {}, {"probe-stream-a": {"index": 1}, "probe-stream-b": {"index": 2}}]
+        calls = {"n": 0}
+
+        def fake_probe():
+            answer = answers[min(calls["n"], len(answers) - 1)]
+            calls["n"] += 1
+            return dict(answer)
+
+        monkeypatch.setattr(audio, "probe_streams", fake_probe)
+        out = audio.wait_for_streams(("probe-stream-a", "probe-stream-b"), timeout=6.0, interval=0.05)
+        assert "probe-stream-a" in out and "probe-stream-b" in out, \
+            f"a stream that appears 2 s later is present; the waiter saw {out}"
+        assert calls["n"] >= 3, "it re-asked rather than reading once"
+        assert out["_wait"] > 0, "the wait is reported, so a witness can be read in the state it was taken"
+        assert "_missing" not in out
+
+    def test_a_box_that_never_gets_them_names_what_is_missing(self, monkeypatch):
+        monkeypatch.setattr(audio, "probe_streams", lambda: {})
+        out = audio.wait_for_streams(("probe-stream-a", "probe-stream-b"), timeout=0.2, interval=0.05)
+        assert out["_missing"] == ["probe-stream-a", "probe-stream-b"], (
+            "an empty answer after the whole budget is a settled fact about the box, and the caller's "
+            "skip should cite it rather than a first read's silence")
+        assert out["_wait"] >= 0.2
+
+    def test_the_callers_use_the_waiter(self):
+        probe = (REPO / "probes" / "sound_apps_rows.py").read_text()
+        item = (REPO / "tests" / "cosmic-settings" / "test_sound_applications.py").read_text()
+        for name, text in (("probes/sound_apps_rows.py", probe),
+                           ("test_sound_applications.py", item)):
+            assert "wait_for_streams" in text, (f"{name} reads stream presence - it must use the waiter, "
+                                                "or the 2026-12-29 race comes back")

@@ -447,6 +447,33 @@ def probe_streams() -> dict:
     return streams
 
 
+def wait_for_streams(names: "tuple[str, ...] | list[str]", timeout: float = 12.0,
+                     interval: float = 1.5) -> dict:
+    """`probe_streams()` until every named input exists on the server, or the deadline passes.
+
+    Measured 2026-12-29 on 10.17.90.120: `start_streams()` returns as soon as the players are launched,
+    and the sink inputs exist **two seconds later** - a probe that asked immediately got `{}` and reported
+    "no named streams on this box" about a box whose streams were starting fine, while the suite's own
+    reads happened to land late enough to see them.  A single read cannot tell "not yet" from "never", and
+    the difference is exactly what the caller's skip text is about to claim.
+
+    Returns the last reading, plus `_wait` naming how long it took and, when something is still missing,
+    `_missing` with the names - so a caller's skip cites a settled server, not a race.
+    """
+    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    inputs = probe_streams()
+    while time.monotonic() < deadline and any(name not in inputs for name in names):
+        time.sleep(interval)
+        inputs = probe_streams()
+    inputs = dict(inputs)
+    inputs["_wait"] = round(time.monotonic() - started, 1)
+    missing = [name for name in names if name not in inputs]
+    if missing:
+        inputs["_missing"] = missing
+    return inputs
+
+
 def set_stream_volume(app_name: str, target: "int | dict") -> dict:
     """Write ONE stream's volume with the server's own command and re-read it (hygiene, not verdict).
 

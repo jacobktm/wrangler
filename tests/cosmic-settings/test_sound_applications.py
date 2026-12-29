@@ -40,7 +40,7 @@ from __future__ import annotations
 import pytest
 
 from harness.cosmic.audio import (STREAM_APPS, device_state, probe_streams, set_stream_volume,
-                                  settled_stream, stop_stream)
+                                  settled_stream, stop_stream, wait_for_streams)
 
 pytestmark = [pytest.mark.cosmic, pytest.mark.destructive]
 
@@ -58,13 +58,19 @@ SETUP_PCT = 50
 
 
 def _two_named_streams_or_skip() -> dict:
-    """Both probe streams, named apart on the server, or a skip that says what the box answered."""
-    inputs = probe_streams()
-    missing = [name for name in STREAM_NAMES if name not in inputs]
+    """Both probe streams, named apart on the server, or a skip that says what the box answered.
+
+    The read is a wait, not a glance: measured 2026-12-29, sink inputs exist ~2 s after the players are
+    launched, and one immediate read cannot tell "not yet" from "never".
+    """
+    inputs = wait_for_streams(STREAM_NAMES)
+    missing = inputs.get("_missing") or [name for name in STREAM_NAMES if name not in inputs]
     if missing:
-        pytest.skip(f"the probe streams are not distinguishable on this box (wanted {list(STREAM_NAMES)}, "
-                    f"the server answered {inputs}) - rows the harness cannot name are rows it cannot "
-                    f"aim at, and that is probe plumbing, not the sub-page's verdict")
+        answered = {k: v for k, v in inputs.items() if not k.startswith("_")}
+        pytest.skip(f"the probe streams are not distinguishable on this box after {inputs.get('_wait')}s "
+                    f"(wanted {list(STREAM_NAMES)}, missing {missing}, the server answered {answered}) - "
+                    f"rows the harness cannot name are rows it cannot aim at, and that is probe plumbing, "
+                    f"not the sub-page's verdict")
     return inputs
 
 
