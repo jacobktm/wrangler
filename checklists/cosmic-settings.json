@@ -378,9 +378,12 @@
       "n": 29,
       "section": "Applications",
       "checkbox": "changing the default terminal affects Super-T",
-      "mode": "not-automated",
-      "items": [],
-      "test": "",
+      "mode": "automated",
+      "items": [
+        "applications.default_terminal_writes_shortcuts",
+        "applications.default_terminal_super_t"
+      ],
+      "test": "tests/cosmic-settings/test_default_terminal.py",
       "manual_ids": [],
       "decision": "",
       "decided": "",

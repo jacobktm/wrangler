@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from harness.artifacts import RunArtifacts  # noqa: E402
 from harness.cosmic.state import run_witness  # noqa: E402
 from harness.dotool import send_keys  # noqa: E402
+from harness.screenshots import capture  # noqa: E402
 
 SUPER_T = ["keydown leftmeta", "key t", "keyup leftmeta"]
 #: one table, two candidate processes, counted in the SAME answer so the before/after pair is comparable
@@ -57,13 +58,17 @@ def main() -> int:
         now = read()
         print(f"after {wait:2d} s: {now}", flush=True)
         if now != before:
-            frame = artifacts.save_screenshot("super-t", "witness", "super-t-window")
-            print(f"CHANGED - screenshot: {frame}", flush=True)
-            print("VERDICT: a terminal followed the chord - window witness: compare this frame and the "
-                  "process delta", flush=True)
+            shot = Path(artifacts.run_dir) / "shots" / "super-t-window.png"
+            capture(shot)
+            saved = artifacts.save_screenshot("super-t", "witness", shot, step="chord-followed")
+            print(f"CHANGED - screenshot: {saved}", flush=True)
+            print("VERDICT: a terminal followed the chord - the process delta above is the witness, the "
+                  "frame shows which window", flush=True)
             return 0
-    frame = artifacts.save_screenshot("super-t", "witness", "super-t-nothing")
-    print(f"VERDICT: no terminal followed the chord - screenshot {frame}; item 29's chord is then a "
+    shot = Path(artifacts.run_dir) / "shots" / "super-t-nothing.png"
+    capture(shot)
+    saved = artifacts.save_screenshot("super-t", "witness", shot, step="nothing-followed")
+    print(f"VERDICT: no terminal followed the chord - screenshot {saved}; item 29's chord is then a "
           f"precondition to skip on, not an assertion to fail", flush=True)
     return 0
 
