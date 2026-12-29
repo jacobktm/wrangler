@@ -50,6 +50,7 @@ from workflows.cosmic_settings import CosmicSettingsWorkflow  # noqa: E402
 
 ITEM = "added.applications_page"
 PAGE = "Applications"
+SUBPAGE = "Default Applications"
 WITNESSES = (
     "xdg-settings get default-terminal-emulator 2>&1",
     "ls /usr/share/applications 2>/dev/null | grep -iE 'terminal' | head -8",
@@ -85,7 +86,12 @@ def main() -> int:
     try:
         nav = workflow.go_to_page(PAGE, item_id=ITEM)
         print(f"\n=== 2. page {PAGE!r}: {nav.summary} | active_page={active_page()!r} ===", flush=True)
-        frame, _ = workflow._shoot(ITEM, "detect", "applications-page")
+        # Measured 2026-12-29: the top-level Applications page lists rows only - "Default Applications",
+        # "Startup applications", "X11 applications compatibility" - and the default-terminal control lives
+        # one level down, so the survey has to open that row to read the option list a test would aim at.
+        sub = workflow.open_subpage(SUBPAGE, item_id=f"{ITEM}.subpage")
+        print(f"    sub-page {SUBPAGE!r}: {sub.summary} | active_page={active_page()!r}", flush=True)
+        frame, _ = workflow._shoot(ITEM, "detect", "applications-default-page")
         if frame is None or not workflow.window:
             print("VERDICT: no frame - the page could not be read; nothing was clicked", flush=True)
             return 0
@@ -116,15 +122,18 @@ def main() -> int:
                           flush=True)
                     continue
                 moved = 0
+                after_contents = {root: snapshot_config_contents(root) for root in (CONFIG_ROOT, STATE_ROOT)}
                 for root_name, diff in (report.get("config_diff") or {}).items():
                     for key in diff.get("appeared", []):
-                        print(f"    [{root_name}] wrote {key} -> {snapshot_config(root_name).get(key)!r}",
-                              flush=True)
+                        blob = (after_contents.get(Path(root_name)) or {}).get(key) or b""
+                        print(f"    [{root_name}] wrote {key} -> {snapshot_config(root_name).get(key)!r} "
+                              f"content={blob[:400]!r}", flush=True)
                         moved += 1
                     for key in diff.get("changed", []):
                         pair = diff.get("values", {}).get(key) or {}
+                        blob = (after_contents.get(Path(root_name)) or {}).get(key) or b""
                         print(f"    [{root_name}] changed {key}: {pair.get('before')!r} -> "
-                              f"{pair.get('after')!r}", flush=True)
+                              f"{pair.get('after')!r} content={blob[:400]!r}", flush=True)
                         moved += 1
                 after_xdg = run_witness(WITNESSES[0])
                 print(f"    xdg now: rc={after_xdg['returncode']} {_brief(after_xdg)[:120]} | "

@@ -150,15 +150,21 @@ def main() -> int:
                           flush=True)
                     continue
                 moved = 0
+                # A hash proves a key moved; only the bytes show the schema the test must assert.  Measured
+                # 2026-12-29: the click-behaviour radio wrote `com.system76.CosmicComp/v1/input_touchpad`
+                # (358 bytes at the time) - a name alone cannot tell a test which field is `click_method`.
+                after_contents = {root: snapshot_config_contents(root) for root in (CONFIG_ROOT, STATE_ROOT)}
                 for root_name, diff in (report.get("config_diff") or {}).items():
                     for key in diff.get("appeared", []):
+                        blob = (after_contents.get(Path(root_name)) or {}).get(key) or b""
                         print(f"    [{root_name}] wrote {key} -> "
-                              f"{snapshot_config(root_name).get(key)!r}", flush=True)
+                              f"{snapshot_config(root_name).get(key)!r} content={blob[:400]!r}", flush=True)
                         moved += 1
                     for key in diff.get("changed", []):
                         pair = diff.get("values", {}).get(key) or {}
+                        blob = (after_contents.get(Path(root_name)) or {}).get(key) or b""
                         print(f"    [{root_name}] changed {key}: {pair.get('before')!r} -> "
-                              f"{pair.get('after')!r}", flush=True)
+                              f"{pair.get('after')!r} content={blob[:400]!r}", flush=True)
                         moved += 1
                     for key in diff.get("gone", []):
                         print(f"    [{root_name}] removed {key}", flush=True)
