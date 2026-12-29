@@ -165,6 +165,27 @@ refused `pytest.sh` with `vision endpoint: host/port/model incomplete`.  Fixed a
 left the checkout, every harness rsync now excludes `config.json`, and the authorized channel for that
 file is `push_dut_config` - which restored the box (resolved sections plus the box's own `ollama` kept).
 
+## The arming contract, learned the expensive way again
+
+A direct `./pytest.sh tests/cosmic-settings/test_touchpad_settings.py` over ssh **rebooted the box out from
+under itself** (`rc=255`) and left it at the greeter.  Reading the scripts afterwards, that was not a fault
+but a contract:
+
+* `pytest.sh` with destructive tests on (the default) sets `NEEDS_REBOOT_SETUP=true` — its setup **arms
+  autologin and reboots the box at the end**, on purpose;
+* the box's recovery unit then force-restored greetd at the next boot — *"Undo GUI test harness leftovers
+  when no run is active"* — because the reboot killed pytest **before any run marker existed**, so recovery
+  correctly saw an unarmed reboot and un-armed the box;
+* the four tests ran anyway and **skipped with real evidence** (bundle `20261229T072116Z-1020c6`: aim and
+  navigate artifacts, failed-setup scratch screenshots) — the harness refusing to judge pages it could not
+  drive, at the cost of one wasted arm cycle.
+
+The sanctioned path is the hub job: `process_job` → `scripts/lab-run.sh`, which busy-gates, **hard-gates
+collect-only before arming**, arms through `arm_gui_session.sh` (its ssh being cut is *expected*), render-
+checks the compositor, launches detached, and collects.  A manual one-off GUI test on a lab box is not a
+shortcut around that flow — it is the flow's busy-gate enemy.  The touchpad settings run was resubmitted as
+a proper hub job (`-k touchpad`, candidate side), read back through `Store` rather than guessed JSON.
+
 ## Hub state at end of day
 
 
