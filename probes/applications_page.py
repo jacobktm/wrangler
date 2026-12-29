@@ -68,6 +68,11 @@ def main() -> int:
     parser.add_argument("--act", metavar="LABEL", action="append", default=[],
                         help="a control label printed by a prior survey; repeatable. Every tree is restored "
                              "at the end either way.")
+    parser.add_argument("--below", metavar="LABEL", action="append", default=[],
+                        help="per-act disambiguator, aligned by position with --act ('' to skip).  Measured "
+                             "2026-12-29: the terminal picker's second item reads `{$_] Terminal` to OCR - "
+                             "the label a person sees is not a phrase the matcher can demand, and the honest "
+                             "aim is 'the Terminal row BELOW COSMIC Terminal', which is what a person says.")
     args = parser.parse_args()
 
     artifacts = RunArtifacts.create("/tmp/opencode/applications-page-runs",
@@ -111,8 +116,9 @@ def main() -> int:
 
         if args.act:
             print("\n=== 4/5. act, diff, and re-ask xdg ===", flush=True)
-            for label in args.act:
-                result = workflow.act(label, item_id=f"{ITEM}.act",
+            for index, label in enumerate(args.act):
+                below = (args.below[index] or None) if index < len(args.below) else None
+                result = workflow.act(label, item_id=f"{ITEM}.act", below=below,
                                       config_roots=(CONFIG_ROOT, STATE_ROOT))
                 report = result.data or {}
                 print(f"\n  {label!r}: {result.summary}", flush=True)
