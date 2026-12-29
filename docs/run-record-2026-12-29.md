@@ -86,6 +86,30 @@ through exactly the state that happened.  The driver now refuses to submit unles
 and no `Dummy Output`; the run that hit this stopped itself before filing any verdict about a card that was not in
 the session's server.
 
+## The re-run with a real card: `20261229T051302Z-2fb718` — 115/115
+
+The audio driver rebooted the (armed) box, measured the card against PipeWire rather than the kernel, and
+submitted only when `wpctl` showed both `[alsa]` devices and no `Dummy Output`.  The run came back
+**115 items, all `passed`**, all attributed `build: candidate` + `build_verdict: matched`
+(`cosmic-settings 1.12.0~1798041764~24.04~93fdf5e`), and the item that the earlier run had recorded through
+my `TypeError` - `added.sound_output_volume` - now carries two real verdicts, both passed.
+
+The session's self-report came back too:
+
+    [residue] none: the config tree and the sound state are byte-for-byte and percent-for-percent where the run found them
+
+One `[residue]` line where the broken teardown had produced **zero**, which was the whole point of the guard:
+the absence of residue is now a claim the store can read, and the absence of the claim is visible as its own
+state.
+
+Two read-back faults of mine, same evening, both the "guessed the shape" mistake rather than a store fault:
+the raw-JSON index probe asked for `{"entries": …}` when `Store.item_index()` returns a name-keyed mapping
+(it printed a convincing `0`), and the job read-back's headline asked for `job["build_check"]`, which the
+worker only files when the preflight **refuses** - for a passing run the verdict lives in run meta.  Both
+scripts now read the real shapes.  The link record again says `wanted/used 10.17.90.225`, `device wlp129s0`:
+the hub's ssh and rsync bound to the copper address and the kernel still chose the radio - the routing-metric
+hook is still owed, and the run says so honestly.
+
 ## The manual registry, walked end-to-end before anyone used it
 
 Registering the first real manual session in the abstract turned out to be worth doing **before** registering
