@@ -10,7 +10,46 @@ Collection count: **53 items** for `./pytest.sh system76-power`
 (`tests/system76-power/`: 23 in `test_cli_full.py`, 24 in `test_gui_profile.py`,
 5 in `test_brightness.py`, 1 in `test_perf_profile.py`).
 
+## How this page becomes a dashboard page
+
+The tables above are the human record, and the hub reads them. `scripts/checklist_map.py` parses this document's
+`Checklist item | Test | Item id` tables and `docs/cosmic-settings-checklist.md`'s item map into
+`checklists/<suite>.json`, merging in the **mode decisions** recorded in `checklists/decisions.json` - each with
+a date and a reason, because "the touchpad half is manual" is a measurement about libinput's touch pipeline and
+not a preference. `python3 scripts/checklist_map.py --check` fails when the manifests no longer match the
+documents, and `tests/test_hub_checklist.py` pins the same agreement from the other side, so a checkbox edited
+here and not regenerated fails a test instead of becoming a wrong claim in front of a reviewer.
+
+`/coverage` on the hub then renders one row per checklist item: its mode, the test that covers it (or the words
+saying none does), the newest verdict the store holds for it, and the evidence behind that verdict. Three absences
+stay distinct - **no test covers this item**, **no verdict recorded**, **manual by decision** - because they are
+three different kinds of work.
+
+## The A/B rule: an item is a regression result when both builds have a verdict
+
+Added 2026-12-28 at the owner's request, because "the Sound items pass" is not a regression statement: it is a
+comparison, and a comparison needs both sides. For every suite, the hub holds a declared **baseline build (A)**
+and **candidate build (B)** - package version and source commit, editable per box on the Settings page - and:
+
+* each item's row on `/coverage` shows its newest verdict **on each side**, and the counts are split into
+  `paired on both builds` / `baseline (A) only` / `candidate (B) only`. A one-sided item is a single observation,
+  and the page says so rather than folding it into either total;
+* before a suite is armed, the worker asks the box `apt-cache policy` for the packages that suite is a claim
+  about and compares against the declaration: **matched**, **mismatched** (refused, before anything is launched),
+  **not declared**, **not recorded**, **unverifiable**. See `docs/hub-design.md`;
+* closing a gap means putting the box on the other build. Unticked, the hub names the command
+  (`sudo apt install --allow-downgrades cosmic-settings=<version>`) and leaves the machine alone. Ticked on the
+  submit form, the hub runs that install itself through `scripts/switch_build.sh`, proves the version from the
+  box's own answer, reboots, waits for the session, and records each step - including the case where the archive
+  no longer carries that version, which stops the pair with that sentence rather than running on a build nobody
+  declared. See `docs/hub-design.md`.
+
+Worth stating plainly: for most items, A is whatever was installed before the update under test, and the lab has
+not been recording both sides until now. Where only B has ever run, `/coverage` will say so - that is the point of
+the page.
+
 ## CLI checklist
+
 
 | Checklist item | Test | Item id recorded in the bundle |
 |---|---|---|

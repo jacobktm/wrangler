@@ -1,613 +1,1544 @@
-"""The hub's pages: index, per-box, per-run with per-item evidence, jobs, resources.
+"""The hub's pages: a browser for a store of verdicts.
 
-Two rules survive from the first version of this file, because they are the point of the hub:
+`hub.theme` holds the design system; this file holds what each page *claims*.  The claims are the part worth
+reading, because they are where the harness's honesty rules get enforced in HTML:
 
-1. **A page never claims more than the store holds.**  A run with no bundle collected says
-   "No bundle collected" as a banner, `not_run` is shown next to the totals, and `unknown` is rendered with the
-   same prominence as `passed` - never recoloured into something reassuring.
-2. **Everything is stdlib and self-contained.**  `html.escape` for anything from a box or a person, and no
-   third-party CSS, font, framework or script fetched from anywhere: the hub runs on a lab server that may be
-   offline, and a dashboard that renders as an unstyled page when a CDN is unreachable is a dashboard nobody
-   trusts at the moment they need it.
+* Every count says what it counted.  `30 passed` from `-k "audio or sound"` and `118 recorded` are both true of
+  the same run and mean different things, so they appear in different columns and never replace each other.
+* Absence is written as absence.  No bundle says "no bundle collected"; an item with no verdict says "not
+  recorded".  Neither is ever rendered in the colour of a pass.
+* The hub's own faults stay visible on the run page and stay the hub's.  A failed step, an unreadable settings
+  file, a settings push that did not land - shown, and worded so they cannot be read as results about a product.
+* Evidence is one click from the verdict it proves.  An item row links to the frames, witness text and logs that
+  the harness recorded for it; the item page links every verdict that item ever had to the files behind it.
 
-The presentation was rebuilt on 2026-12-28 into what is here in one place: a colour and spacing scale in `:root`,
-and components (`.badge`, `.strip`, `.banner`, `.panel`, `.facts`, `.tablewrap`) used by every page instead of
-each page inventing its own markup.  Two reasons that is a correctness change and not decoration:
-
-* the honesty markers are the same object everywhere, so a status cannot be `passed` in green on one page and
-  plain text on another - the reviewer reads colour the same way on every screen;
-* a reviewer scanning a 118-item run needs the status column to read at a glance, which is what the badge and
-  the summary strip are for.  The evidence links stay one click from every row.
-
-The only script on any page is 3 lines that mark the current section in the navigation and filter a table's rows
-in the browser.  Neither invents, hides, or reorders evidence: the row count in the served HTML is the number of
-items in the manifest, and filtering is a display convenience over rows that are all already in the document.
+Nothing here invents a verdict: a page reports what a bundle, manifest, witness or job record says, and when the
+record is silent it says the record is silent.
 """
+
 from __future__ import annotations
 
-import html
-import json
+from pathlib import Path
 from typing import Any
 
-from hub.store import Store, version_evidence_text
+from hub.store import Store
+from hub.theme import (CSS, SCRIPT, badge, banner, dot, esc, facts, page, progress, search_box, strip, table)
 
-#: One dark theme, defined once.  The status colours are the only saturated hues, and each status owns exactly
-#: one: a reviewer who has learned that red means failed must never find red meaning something else here.
-CSS = """
-:root {
-  --bg: #0e1116; --panel: #161a21; --panel-2: #1b2029; --line: #262d38; --line-soft: #20262f;
-  --ink: #e6e9ef; --ink-dim: #99a3b2; --ink-faint: #6b7482;
-  --accent: #7aa2f7; --accent-ink: #0e1116;
-  --ok: #64d98c; --bad: #ff7b72; --warn: #e3b341; --mute: #b6bec9;
-  --radius: 10px; --gap: 1rem;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg) radial-gradient(1100px 380px at 15% -8%, #1a2130 0%, transparent 62%)
-       no-repeat; color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
-h1 { font-size: 1.05rem; font-weight: 650; letter-spacing: .01em; margin: 0; }
-h2 { font-size: 1.02rem; font-weight: 600; margin: 2.1rem 0 .5rem; color: var(--ink);
-     padding-bottom: .35rem; border-bottom: 1px solid var(--line); }
-h2 .note { font-weight: 400; }
-h3 { font-size: .92rem; font-weight: 600; margin: 1.25rem 0 .4rem; color: var(--ink-dim); }
-p, ul, ol { margin: .55rem 0; }
-ul { padding-left: 1.15rem; }
-small, .note { color: var(--ink-dim); font-size: .87rem; }
-code, pre { font-family: var(--mono); font-size: .84rem; }
-code { background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: 4px; padding: .05rem .3rem; }
-pre { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: .7rem .85rem;
-      overflow-x: auto; margin: .6rem 0; }
+# Re-exported so callers (and the pins in tests/) keep the one name for "the hub's HTML".
+__all__ = ["CSS", "SCRIPT", "badge", "banner", "dot", "esc", "facts", "index", "history", "items", "item",
+           "page", "progress", "run", "box", "boxes", "jobs", "resources", "manual_list", "manual_entry",
+           "config_page", "directory_listing", "strip", "search_box", "table", "verdict_badge", "selected"]
 
-/* ---------- shell ---------- */
-header.masthead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap);
-  padding: 1rem 1.5rem; border-bottom: 1px solid var(--line); background: rgba(14,17,22,.72);
-  backdrop-filter: blur(6px); position: sticky; top: 0; z-index: 5; }
-.brand { display: flex; flex-direction: column; gap: .1rem; margin-right: auto; }
-.brand .sub { color: var(--ink-faint); font-size: .8rem; }
-nav { display: flex; flex-wrap: wrap; gap: .3rem; }
-nav a { color: var(--ink-dim); border: 1px solid transparent; border-radius: 999px; padding: .3rem .8rem;
-  font-size: .87rem; }
-nav a:hover { color: var(--ink); background: var(--panel-2); text-decoration: none; }
-nav a.active { color: var(--accent-ink); background: var(--accent); font-weight: 600; }
-main { max-width: 1180px; margin: 0 auto; padding: 1.5rem 1.5rem 4rem; }
-footer { color: var(--ink-faint); font-size: .82rem; border-top: 1px solid var(--line-soft);
-  margin-top: 2.5rem; padding-top: .8rem; }
+#: A run's row is only as good as its newest fact; these are the states that mean "still moving".
+LIVE_JOB_STATES = ("queued", "running", "recovering", "deploying")
 
-/* ---------- components ---------- */
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 1rem 1.1rem; margin: .9rem 0; }
-.cardgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--gap);
-  margin: 1rem 0 1.5rem; }
-.card { display: block; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
-  padding: .95rem 1.05rem; color: inherit; transition: border-color .12s, transform .12s; }
-.card:hover { border-color: #38414f; transform: translateY(-1px); text-decoration: none; }
-.card .heading { display: flex; align-items: baseline; gap: .5rem; margin-bottom: .45rem; }
-.card code { font-size: .95rem; background: none; border: none; padding: 0; color: var(--ink); font-weight: 600; }
-.card .strip { margin: 0; }
-.card .meta { display: block; color: var(--ink-faint); font-size: .8rem; margin-top: .5rem; }
 
-/* A status is always a badge, everywhere. */
-.badge { display: inline-flex; align-items: center; gap: .38rem; border-radius: 999px; padding: .12rem .6rem;
-  font-size: .8rem; font-weight: 600; white-space: nowrap; border: 1px solid transparent; }
-.badge::before { content: ""; width: .45rem; height: .45rem; border-radius: 50%; background: currentColor;
-  flex: none; }
-.badge.passed { color: var(--ok); background: rgba(100,217,140,.11); border-color: rgba(100,217,140,.28); }
-.badge.failed, .badge.error { color: var(--bad); background: rgba(255,123,114,.11);
-  border-color: rgba(255,123,114,.3); }
-.badge.skipped { color: var(--warn); background: rgba(227,179,65,.1); border-color: rgba(227,179,65,.28); }
-.badge.unknown, .badge.not_run { color: var(--mute); background: rgba(182,190,201,.09);
-  border-color: rgba(182,190,201,.26); }
-.badge.warn { color: var(--warn); background: rgba(227,179,65,.1); border-color: rgba(227,179,65,.28); }
-.badge.ok, .badge.recovered { color: var(--ok); background: rgba(100,217,140,.11);
-  border-color: rgba(100,217,140,.28); }
-.badge.running, .badge.pending, .badge.queued, .badge.claimed, .badge.collecting, .badge.delivered,
-.badge.recovering { color: var(--accent); background: rgba(122,162,247,.12);
-  border-color: rgba(122,162,247,.3); }
+def _when(value: Any) -> str:
+    """A timestamp for a table cell.  Unparseable stamps are shown as they are rather than dropped: a bundle
+    with a broken `created` is a fact about the bundle."""
+    text = str(value or "")
+    return text if text else '<span class=note>not recorded</span>'
 
-/* Totals, where a truncation cannot be missed: `not run` keeps its own slot instead of folding into a count. */
-.strip { display: flex; flex-wrap: wrap; gap: .35rem; margin: .5rem 0 .9rem; }
-.chip { display: inline-flex; align-items: baseline; gap: .35rem; border: 1px solid var(--line);
-  border-radius: 999px; padding: .18rem .7rem; background: var(--panel-2); font-size: .82rem;
-  color: var(--ink-dim); }
-.chip b { color: var(--ink); font-weight: 650; font-size: .95rem; }
-.chip.passed b { color: var(--ok); } .chip.failed b { color: var(--bad); } .chip.error b { color: var(--bad); }
-.chip.skipped b { color: var(--warn); } .chip.warn { border-color: rgba(227,179,65,.4); }
-.chip.warn b { color: var(--warn); }
 
-.banner { border: 1px solid rgba(255,123,114,.35); border-left: 3px solid var(--bad);
-  background: rgba(255,123,114,.08); border-radius: var(--radius); padding: .8rem 1rem; margin: 1rem 0; }
-.banner.ok { border-color: rgba(100,217,140,.35); border-left-color: var(--ok);
-  background: rgba(100,217,140,.07); }
-.banner b { color: var(--bad); } .banner.ok b { color: var(--ok); }
+def _verdict_of(meta: dict[str, Any]) -> str:
+    return str(meta.get("run_status") or meta.get("status") or "unknown")
 
-.tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); margin: .7rem 0; }
-table { border-collapse: collapse; width: 100%; }
-th, td { text-align: left; padding: .5rem .7rem; border-bottom: 1px solid var(--line-soft);
-  vertical-align: top; }
-th { background: var(--panel-2); color: var(--ink-faint); font-size: .74rem; font-weight: 600;
-  text-transform: uppercase; letter-spacing: .07em; white-space: nowrap; }
-tbody tr:last-child td { border-bottom: none; }
-tbody tr:hover { background: rgba(255,255,255,.025); }
-td .note { display: block; }
 
-.facts { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1.1rem; margin: .6rem 0; }
-.facts dt { color: var(--ink-faint); font-size: .78rem; text-transform: uppercase; letter-spacing: .06em;
-  padding-top: .18rem; }
-.facts dd { margin: 0; }
+def _bundle_root(host: str, run_id: str) -> str:
+    return f"/bundle/{esc(host)}/{esc(run_id)}"
 
-form { margin: 1rem 0 1.5rem; }
-input, select, textarea { font: inherit; font-size: .9rem; color: var(--ink); background: var(--panel-2);
-  border: 1px solid var(--line); border-radius: 7px; padding: .4rem .55rem; }
-input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(122,162,247,.18); }
-input[type=checkbox] { accent-color: var(--accent); }
-button { font: inherit; font-size: .88rem; font-weight: 600; color: var(--accent-ink); background: var(--accent);
-  border: 1px solid transparent; border-radius: 7px; padding: .45rem .95rem; cursor: pointer; }
-button:hover { filter: brightness(1.08); }
-button.secondary { background: var(--panel-2); color: var(--ink); border-color: var(--line); }
-.filter { display: flex; align-items: center; gap: .5rem; margin: .6rem 0; color: var(--ink-dim);
-  font-size: .85rem; }
-details { border: 1px solid var(--line); border-radius: var(--radius); padding: .55rem .9rem; margin: .7rem 0;
-  background: var(--panel); }
-summary { cursor: pointer; color: var(--ink-dim); font-size: .88rem; }
-summary:hover { color: var(--ink); }
-.field { width: 100%; }
-@media (prefers-reduced-motion: reduce) { * { transition: none; } }
-@media (max-width: 720px) { header.masthead { position: static; } .facts { grid-template-columns: 1fr; } }
-"""
 
-#: Three lines, no dependencies, and no page logic: the nav names the section you are in, and the item table
-#: can be narrowed while you read it.  Both only touch what is already in the served HTML.
-SCRIPT = """
-document.querySelectorAll('nav a').forEach(function (a) {
-  var href = a.getAttribute('href'), here = location.pathname;
-  if (href === here || (href !== '/' && here.indexOf(href) === 0)) a.classList.add('active');
-});
-document.querySelectorAll('input[data-filter]').forEach(function (box) {
-  box.addEventListener('input', function () {
-    var q = box.value.toLowerCase();
-    document.querySelectorAll(box.dataset.filter + ' tbody tr').forEach(function (row) {
-      row.hidden = q && row.textContent.toLowerCase().indexOf(q) < 0;
-    });
+def _progress_link(meta: dict[str, Any]) -> str:
+    """How far a run got, as the record shows it: items recorded, and how many of them have a verdict."""
+    recorded = int(meta.get("items") or 0)
+    summary = meta.get("summary") or {}
+    counted = sum(int(summary.get(key) or 0) for key in ("passed", "failed", "skipped", "deselected", "error"))
+    return progress(min(counted, recorded) if recorded else counted, recorded or counted)
+
+
+# ---------------------------------------------------------------------------------
+# dashboard
+# ---------------------------------------------------------------------------------
+
+def index(store: Store, *, checklists: Path | None = None) -> str:
+    """The front door, and it opens on the store rather than on the submit form.
+
+    The hub's purpose is to be asked "what has this rig proved, and where is the proof", so the first screen is
+    the store's own state - newest runs, what is running now, what last failed, what is waiting on a person.
+    The form to start a run is on `/history` too, and in the page's last block here: a hub that only shows a
+    form invites runs; a hub that shows history gets read.
+    """
+    runs = store.runs()
+    boxes = store.boxes()
+    jobs = store.jobs()
+    totals = store.item_totals()
+    live = [job for job in jobs if str(job.get("state")) in LIVE_JOB_STATES]
+    open_manual = [entry for entry in store.manuals() if str(entry.get("state")) != "closed"]
+    attention = _items_needing_attention(store)
+
+    body: list[str] = []
+
+    # ---- what the store holds, in one line, each number labelled with what it counted
+    passed_runs = sum(1 for meta in runs if _verdict_of(meta) == "passed")
+    failed_runs = sum(1 for meta in runs if _verdict_of(meta) == "failed")
+    body.append('<div class=cards>')
+    body.append(_metric(len(runs), "runs collected"))
+    body.append(_metric(totals["items"], "items with a verdict"))
+    body.append(_metric(totals["verdicts"], "verdicts recorded"))
+    body.append(_metric(f'{len(boxes)}', "boxes reporting"))
+    body.append('</div>')
+    body.append(
+        f'<p class=note>{passed_runs} run(s) ended passed and {failed_runs} ended failed; the rest are '
+        f'<span class=mono>unknown</span> because their bundle never arrived or never finalised. A run that was '
+        f'never collected is not a run that passed.</p>')
+
+    # ---- in flight
+    if live:
+        body.append("<h2>In flight</h2>")
+        rows = [[badge(job.get("state")),
+                 f'<a href="/jobs">{esc(job.get("id"))}</a>',
+                 f'<code>{esc(job.get("host"))}</code>',
+                 esc(job.get("suite")),
+                 _when(job.get("started") or job.get("created")),
+                 f'<span class=note>{esc((job.get("note") or "")[:120])}</span>'] for job in live]
+        body.append(table(["state", "job", "box", "suite", "started", "latest step"], rows))
+        body.append('<p class=note>The Jobs page refreshes itself while a job is in flight; this one does not, so '
+                    'a job that started after this page was rendered is not shown as finished.</p>')
+
+    # ---- newest activity, item by item: the store's own pulse
+    body.append("<h2>Latest verdicts</h2>")
+    body.append(_latest_verdicts(store, runs))
+
+    # ---- what a person should look at
+    body.append("<h2>Needs a look</h2>")
+    if attention:
+        rows = [[dot(verdict),
+                 f'<a href="/item?name={esc(name)}"><code>{esc(name)}</code></a>',
+                 f'<code>{esc(latest.get("host"))}</code>',
+                 badge(verdict),
+                 _when(latest.get("started")),
+                 _evidence_links(latest)]
+                for name, latest, verdict in attention]
+        body.append(table(["", "item", "box", "last verdict", "when", "evidence"], rows, compact=True))
+        body.append('<p class=note>Items whose <b>most recent</b> recorded verdict is not a pass. A non-pass here '
+                    'is a verdict the harness recorded from machine state; it is not a judgement about the item, '
+                    'and an item with no verdict at all is not on this list - it is simply not recorded.</p>')
+    else:
+        body.append('<p class=note>No item\'s most recent verdict is a failure. That is a statement about the '
+                    'store: it holds no failed verdict right now.</p>')
+
+    # ---- runs, newest first
+    body.append("<h2>Runs</h2>")
+    body.append(_run_rows(runs[:12]))
+    body.append(f'<p class=note>Showing the newest {min(12, len(runs))} of {len(runs)} collected runs. '
+                f'<a href=/history>Every run, filterable</a>.</p>')
+    body.append('<p class=note>This page does not push: nothing here talks to a box, and the footer says when the '
+                'store was read. A page that quietly refreshed would make an old snapshot look like a current '
+                'one.</p>')
+
+    # ---- boxes
+    body.append("<h2>Boxes</h2>")
+    rows = []
+    for row in boxes:
+        rows.append([f'<a href="/box/{esc(row["host"])}"><code>{esc(row["host"])}</code></a>',
+                     f'<span class=n>{esc(row["runs"])}</span>',
+                     badge(row.get("last_status")),
+                     _when(row.get("last")),
+                     f'<span class=n>{esc(row.get("passed", 0))}</span>',
+                     f'<span class=n>{esc(row.get("failed", 0))}</span>',
+                     f'<span class=n>{esc(row.get("unknown", 0))}</span>'])
+    body.append(table(["box", "#runs", "last run", "last run started", "#passed", "#failed", "#not recorded"],
+                      rows, empty="no runs have been collected yet"))
+
+    # ---- waiting on a person
+    if open_manual:
+        body.append("<h2>Manual runs left open</h2>")
+        rows = [[f'<a href="/manual/{esc(entry.get("id"))}">{esc(entry.get("id"))}</a>',
+                 f'<code>{esc(entry.get("box"))}</code>', esc(entry.get("operator")),
+                 _when(entry.get("started")), f'{len(entry.get("items") or [])} items recorded',
+                 badge(entry.get("state"))] for entry in open_manual]
+        body.append(table(["entry", "box", "operator", "started", "items", "state"], rows))
+        body.append('<p class=note>A manual entry is a person\'s record of something the harness cannot observe '
+                    'by itself - a touchpad gesture, for example. It is never shown as a harness verdict.</p>')
+
+    # ---- the store's own condition
+    body.append("<h2>The hub's own state</h2>")
+    config = store.load_config()
+    body.append(facts([
+        ("settings", ("unreadable - the hub will not run a job until it can read them"
+                      if config.get("_unreadable") else
+                      ("saved" if config else "not configured: boxes keep their own config.json"))),
+        ("hosts with their own settings", esc(", ".join(_host_names(config)) or "none - universal defaults only")),
+        ("jobs", f'{len(jobs)} recorded, {len(live)} in flight'),
+        ("resources", f'{len(store.resources())} files served to boxes'),
+        ("open manual entries", esc(len(open_manual))),
+    ]))
+
+    # ---- what the checklists still do not settle: the reason the runs exist
+    body.append("<h2>Checklist coverage</h2>")
+    body.append(_coverage_block(store, checklists))
+
+    # ---- start a run, last rather than first
+    body.append("<h2>Start a run</h2>")
+    body.append(_submit_form(store, boxes))
+    return page("Test results", "\n".join(body), current="/",
+                subtitle="Every verdict the harness has recorded from machine state, with the files behind it.")
+
+
+def checklist_dir(store: Store, override: Path | None = None) -> Path:
+    """Where the manifests live: the hub's own checkout, because a checklist is code-adjacent - it changes in the
+    same commit as the tests that cover it, and a run's code digest already names that tree.  The override exists
+    so a test or a non-default layout can point at another directory without inventing a second hub."""
+    return Path(override) if override else Path(store.root).parent / "checklists"
+
+
+def _coverage_rows(store: Store, directory: Path) -> list[tuple[str, dict[str, Any], list[dict[str, Any]]]]:
+    """One entry per suite: its manifest, and its items joined to the verdicts this store holds."""
+    from hub import checklist
+
+    index = store.item_index()
+    manuals = store.manuals()
+    out: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
+    for suite in checklist_suites(directory):
+        manifest = checklist.load_manifest(directory, suite)
+        if manifest.get("_unreadable"):
+            out.append((suite, manifest, []))
+            continue
+        out.append((suite, manifest,
+                    checklist.paired(checklist.rows(manifest, index, manuals), index, suite=suite)))
+    return out
+
+
+def checklist_suites(directory: Path) -> list[str]:
+    """Suites that have a manifest, sorted.  Derived from the directory so a new suite appears when its file
+    does, with no list to remember.  `decisions.json` is not a suite: it is the reviewable decisions the
+    manifests draw on."""
+    directory = Path(directory)
+    if not directory.is_dir():
+        return []
+    return sorted(path.stem for path in directory.glob("*.json")
+                  if not path.stem.startswith("_") and path.stem != "decisions")
+
+
+def coverage(store: Store, *, checklists: Path | None = None) -> str:
+    """Every checklist item, its mode, the test that covers it, and the verdict the harness recorded.
+
+    This is the page that makes a run report mean something: it answers "what does the checklist still not
+    settle" rather than "how many items passed".  Three kinds of absence are kept apart because they are three
+    different facts - no test covers the item, a test exists but this store holds no verdict for it, and the item
+    is a person's check with a manual entry beside it.
+    """
+    from hub import checklist
+
+    body: list[str] = []
+    directory = checklist_dir(store, checklists)
+    rows_by_suite = _coverage_rows(store, directory)
+    if not rows_by_suite:
+        body.append(banner("No checklist manifests in this hub's tree",
+                           "The hub reads checklists/<suite>.json from its own checkout. Without them the "
+                           "coverage page has nothing to report - which is a statement about the hub's files, "
+                           "not about whether the project has a checklist."))
+        return page("Coverage", "\n".join(body), current="/coverage")
+
+    for suite, manifest, rows in rows_by_suite:
+        body.append(f"<h2>{esc(suite)}</h2>")
+        if manifest.get("_unreadable"):
+            body.append(banner("This suite's manifest could not be read", str(manifest["_unreadable"])))
+            continue
+        tally = checklist.counts(rows)
+        body.append(strip({}, extra={
+            "checklist items": tally["checklist items"],
+            "automated": tally["automated"],
+            "manual by decision": tally["manual"],
+            "checked with a stand-in app": tally["user-stand-in"],
+            "not automated yet": tally["not-automated"],
+            "mode not stated": tally["unknown"],
+            "with a recorded verdict": tally["with a verdict"],
+            "latest verdict passed": tally["passed"],
+            "latest verdict failed": tally["failed"],
+            "paired on both builds": tally["paired on both builds"],
+            "one build only": tally["baseline (A) only"] + tally["candidate (B) only"],
+        }))
+        body.append(f'<p class=note>Source: <code>{esc(manifest.get("source"))}</code>, parsed from '
+                    f'<code>{esc(manifest.get("parsed_from"))}</code>. The item text is the document&#39;s own; '
+                    'the '
+                    'modes and the item-to-id mapping are reviewed decisions in <code>checklists/</code>.</p>')
+        body.append(search_box(placeholder="filter by item, mode or section"))
+        rows_html = []
+        for row in rows:
+            evidence = ""
+            if row.get("run_id"):
+                root = _bundle_root(str(row.get("host")), str(row.get("run_id")))
+                evidence = (f'<a href="/run/{esc(row["host"])}/{esc(row["run_id"])}">run</a>'
+                            + "".join(f'<a href="{root}/{esc(path)}">{esc(path.rsplit("/", 1)[-1])}</a>'
+                                      for path in (row.get("paths") or [])[:4]))
+            manual = "".join(f'<a href="/manual/{esc(record["entry"])}">{esc(record["verdict"] or "open")}</a>'
+                             for record in (row.get("manual") or [])[:3])
+            test = (f'<a href="/item?name={esc(row["item_ids"][0])}"><code>{esc(row["test"])}</code></a>'
+                    if row.get("test") and row.get("item_ids") else
+                    (f'<code>{esc(row["test"])}</code>' if row.get("test") else
+                     '<span class=note>no test covers this item</span>'))
+            rows_html.append([
+                f'<span class=mono>{esc(row.get("n"))}</span>',
+                badge(row.get("verdict")) if row.get("verdict") else
+                '<span class=note>no verdict recorded</span>',
+                _side_cell((row.get("sides") or {}).get("baseline")),
+                _side_cell((row.get("sides") or {}).get("candidate")),
+                f'<span class=chip>{esc(row["mode"])}</span>',
+                f'<b>{esc(row["checkbox"])}</b>'
+                + (f'<div class=note>{esc(row["section"])}</div>' if row.get("section") else "")
+                + (f'<div class=note>decision ({esc(row.get("decided"))}): {esc(row["decision"])}</div>'
+                   if row.get("decision") else "")
+                + (f'<div class=note>needs: {esc(row["needs"])}</div>' if row.get("needs") and
+                   row["mode"] != "automated" else ""),
+                test,
+                f'<span class=note>{esc(", ".join(row["item_ids"]))}</span>' if row.get("item_ids") else "",
+                f'<span class=evid>{evidence or '<span class=note>nothing collected</span>'}</span>',
+                manual])
+        body.append(table(["#", "latest verdict", "A · baseline", "B · candidate", "mode",
+                           "the checklist asks", "test", "bundle ids", "evidence", "manual entry"],
+                          rows_html, compact=True))
+        body.append(f'<p class=note>{tally["checklist items"]} items listed, which is the whole checklist for '
+                    f'this suite: no row is hidden and no row is invented. A "no verdict recorded" cell means this '
+                    'store holds no collected bundle that recorded that id - it does not mean the item passed or '
+                    'failed.</p>')
+    return page("Coverage", "\n".join(body), current="/coverage",
+                subtitle="The upstream checklists, this project's coverage of each item, and the verdicts on record.")
+
+
+def _coverage_block(store: Store, checklists: Path | None = None) -> str:
+    """A short per-suite summary on the dashboard, with the coverage page one click away.
+
+    The counts are split by *kind of absence* - not automated yet, mode not stated, no verdict on record - because
+    "23 of 36 covered" is the number that hides the useful information: whether the rest are unwritten tests,
+    deliberate human checks, or tests that ran and were never collected.
+    """
+    from hub import checklist
+
+    directory = checklist_dir(store, checklists)
+    suites = checklist_suites(directory)
+    if not suites:
+        return ("<p class=note>No checklist manifests in this hub's tree, so nothing here is measured against the "
+                "upstream checklists. That is a fact about the hub's files: put the manifests in "
+                "<code>checklists/</code> and this block fills in.</p>")
+    cards = []
+    for suite in suites:
+        manifest = checklist.load_manifest(directory, suite)
+        if manifest.get("_unreadable"):
+            cards.append(f'<div class=card><b>{esc(suite)}</b>'
+                         f'<p class=note>manifest unreadable: {esc(manifest["_unreadable"])}</p></div>')
+            continue
+        index = store.item_index()
+        tally = checklist.counts(checklist.paired(checklist.rows(manifest, index, store.manuals()),
+                                                index, suite=suite))
+        without = tally["checklist items"] - tally["with a verdict"]
+        cards.append(
+            f'<div class=card><b><a href=/coverage>{esc(suite)}</a></b><div class=strip>'
+            f'<span class="chip"><b>{tally["checklist items"]}</b> checklist items</span>'
+            f'<span class="chip"><b>{tally["passed"]}</b> latest verdict passed</span>'
+            f'<span class="chip"><b>{tally["failed"]}</b> latest verdict failed</span>'
+            f'<span class="chip"><b>{without}</b> no verdict on record</span>'
+            f'<span class="chip"><b>{tally["manual"]}</b> manual by decision</span>'
+            f'<span class="chip"><b>{tally["not-automated"]}</b> not automated yet</span>'
+            f'<span class="chip"><b>{tally["paired on both builds"]}</b> paired on both builds</span>'
+            f'<span class="chip"><b>{tally["baseline (A) only"] + tally["candidate (B) only"]}</b> one build '
+            'only</span>'
+            f'</div><p class=note>Upstream: <code>{esc(manifest.get("source"))}</code></p></div>')
+    return f'<div class=cards>{"".join(cards)}</div>'
+
+
+def _build_chip(build: Any) -> str:
+    """A run's side of the pair, in a table cell."""
+    from hub import builds
+
+    if not isinstance(build, dict) or not build:
+        return '<span class=note>side not recorded</span>'
+    side = str(build.get("side") or "candidate")
+    return (f'<span class="chip">{esc(builds.SIDE_LABEL.get(side, side))}</span>'
+            + f' {badge(build.get("verdict"))}')
+
+
+def _build_cell(build: Any) -> str:
+    """Which side a run belongs to, and whether the box agreed with the declaration."""
+    from hub import builds
+
+    if not isinstance(build, dict) or not build:
+        return '<span class=note>not recorded: this run predates the hub naming a build</span>'
+    side = str(build.get("side") or "candidate")
+    return (f'<b>{esc(builds.SIDE_LABEL.get(side, side))}</b> ' + badge(build.get("verdict"))
+            + (' <span class=note>(run anyway, by request)</span>' if build.get("overridden") else ""))
+
+
+def _build_block(store: Store, build: dict[str, Any], meta: dict[str, Any]) -> str:
+    """What was declared, what the box said, and what that means for the verdicts on this page.
+
+    Five verdicts, five sentences, because they are five different facts: `matched` is the comparison a
+    regression result needs; `mismatched` means these verdicts belong to a build nobody intended; `not declared`
+    means nothing validated them; `not recorded` is a collection gap; `unverifiable` is the hub admitting it
+    could not ask.  None of them is rendered as a pass.
+    """
+    from hub import builds
+
+    if not build:
+        return ('<p class=note>No build record: this run predates the hub comparing a box against a declared '
+                'build, so nothing here validates which build produced these verdicts.</p>')
+    verdict = str(build.get("verdict") or "")
+    details = [str(line) for line in (build.get("detail") or [])]
+    head = {
+        "matched": "The box was on the build this run is a claim about",
+        "mismatched": "The box was not on the build this run was supposed to be about",
+        "not declared": "No build is declared for this side, so nothing validated this run",
+        "not recorded": "The box did not report the packages this suite is about",
+        "unverifiable": "The hub could not ask the box which build it was on",
+    }.get(verdict, "The build comparison returned something unrecognised")
+    out = [banner(head, "; ".join(details) or "(no detail recorded)", ok=verdict == "matched")]
+    expected = build.get("expected") or {}
+    found = build.get("found") or {}
+    subject = str(build.get("subject") or builds.subject_for(str(meta.get("suite") or "")))
+    rows = []
+    for name in sorted(found):
+        judged = name == subject
+        state = found.get(name) or {}
+        rows.append([f'<code>{esc(name)}</code>' + ('' if judged else ' <span class=note>context</span>'),
+                     f'<code>{esc(expected.get("version") or "—")}</code>' if judged
+                     else '<span class=note>not judged</span>',
+                     f'<code>{esc(expected.get("commit") or "—")}</code>' if judged
+                     else '<span class=note>not judged</span>',
+                     f'<code>{esc(state.get("installed") or "not recorded")}</code>',
+                     f'<code>{esc(state.get("commit") or "not recorded")}</code>'])
+    if not rows:
+        rows = [[f'<code>{esc(name)}</code>', f'<code>{esc(expected.get("version") or "—")}</code>',
+                 f'<code>{esc(expected.get("commit") or "—")}</code>',
+                 f'<code>{esc(state or "not recorded")}</code>', '<span class=note>not recorded</span>']
+                for name, state in sorted((build.get("labels") or {}).items())]
+    out.append(table(["package", "declared version", "declared commit", "installed", "its commit"], rows,
+                     compact=True, empty="neither a declaration nor a box answer to compare"))
+    out.append(_left_on_line(meta))
+    out.append(_pair_gap_note(store, meta))
+    return "".join(out)
+
+
+def _left_on_line(meta: dict[str, Any]) -> str:
+    """Which side the box was left on, in the box's own words, after this run.
+
+    A pair job ends with the machine on the other build, and the next submission's expectation depends on that.
+    An empty record is not "nothing changed": it means the box's version answer matched neither declaration, or
+    matched both because the two sides were declared identically - and the sentence says so instead of guessing.
+    """
+    from hub import builds
+
+    if "left_on" not in meta:
+        return ('<p class=note>Which build the box was left on was not recorded for this run, so a later run on '
+                'this machine cannot be read against it.</p>')
+    side = str(meta.get("left_on") or "")
+    if side in builds.SIDES:
+        return (f'<p class=note>After this run the box is on <b>{esc(builds.SIDE_LABEL[side])}</b>, as its own '
+                '<code>apt-cache policy</code> answer says. A run submitted against this machine next is measured '
+                'against that build unless somebody moves it.</p>')
+    return ('<p class=note>After this run the box&#39;s version answer matches neither declared side - or both, '
+            'if the two sides were declared the same build. Either way a later run here cannot be labelled A or B '
+            'from the box&#39;s own answer.</p>')
+
+
+def _pair_gap_note(store: Store, meta: dict[str, Any]) -> str:
+    """How much of this suite has a verdict on the other side of the pair.
+
+    The store exists to make this sentence possible: not "this run passed 30 items" but "these 30 items have
+    never been checked against the other build", with the command that would close the gap.  The hub runs that
+    command only for a job whose submitter ticked the box-switch, and records it; otherwise it names the command
+    and leaves the machine alone, because what a machine has installed is a decision about the machine.
+    """
+    from hub import builds
+
+    suite = str(meta.get("suite") or "")
+    side = str((meta.get("build") or {}).get("side") or "candidate")
+    other = "baseline" if side == "candidate" else "candidate"
+    pairs = builds.pair_state(store.item_index(), suite=suite or None)
+    only_here = sum(1 for entry in pairs.values() if entry.get(side) and not entry.get(other))
+    both = sum(1 for entry in pairs.values() if entry.get(side) and entry.get(other))
+    expected = builds.declared(store.load_config(), suite, other, host=str(meta.get("host") or ""))
+    words = [f"{both} item(s) in this suite have a verdict on both builds; {only_here} have one on "
+             f"{builds.SIDE_LABEL[side]} only, and those are single observations rather than comparisons."]
+    if expected.get("version"):
+        package = builds.subject_for(suite)
+        words.append(f"To close a gap, put this box on {builds.SIDE_LABEL[other]} ({expected['version']}) "
+                     f"and submit a run for that side: {builds.install_hint(package, expected['version'])}. "
+                     "The hub does not install anything on a lab box.")
+    else:
+        words.append(f"Nothing is declared for {builds.SIDE_LABEL[other]} of this suite, so there is no other "
+                     "side to run yet.")
+    return f'<p class=note>{esc(words[0])} {esc(words[1])}</p>'
+
+
+def _side_cell(entry: Any) -> str:
+    """An item's newest verdict on one side of the pair, or the words saying there is none."""
+    if not entry:
+        return '<span class=note>none</span>'
+    return (badge(entry.get("verdict")) + f' <span class=note>{esc(entry.get("host"))} '
+            f'{esc(_when(entry.get("started")))}</span>')
+
+
+def _targets_form(document: dict[str, Any]) -> str:
+    """The A/B declaration: the expected version and commit per suite, per side.
+
+    These stay in the hub's document and are **not** delivered to a box: "which build do we believe this machine
+    is on" is a claim about the lab, and writing it into a box's own config would let the box's file be read as
+    the hub's belief.  A box that needs different values - a 24.04 machine and a 26.04 machine genuinely differ
+    - sets them in its own profile, which is why these fields are editable per host.
+    """
+    from hub import builds, config as hubconfig
+
+    effective = hubconfig.effective(document)
+    parts = ['<p class=note>The version and commit a box is expected to be running, per suite and per side.  A '
+             'run on a side the box is not on is refused before the box is armed, and the record names both '
+             'versions.  Left blank, runs still happen and record what they found, with nothing validating them '
+             '- which the run page says out loud.</p>']
+    parts.append('<form method=post action=/settings>')
+    for suite, subject in sorted(builds.SUITE_SUBJECT.items()):
+        parts.append(f'<div class=row><b class=note>{esc(suite)}</b>'
+                     f'<span class=note>judged package: <code>{esc(subject)}</code>'
+                     + (f'; recorded but not judged: '
+                        f'{", ".join(f"<code>{esc(name)}</code>" for name in builds.context_for(suite))}'
+                        if builds.context_for(suite) else '') + '</span>')
+        for path, _kind in builds.field_paths(suite):
+            spec = hubconfig.field(path) or {}
+            parts.append(_input_for(spec, hubconfig.dig(effective, path)))
+        parts.append('</div>')
+    parts.append('<div class=row><input type=submit value="Save the declared builds">'
+                 '<a class=quiet href=/settings>reload</a></div></form>')
+    parts.append('<p class=note>One version per suite and side, and it is the <b>subject</b> package that is '
+                 'judged. A COSMIC build stamps each package from its own build - measured on the 24.04 lab box: '
+                 '<code>cosmic-settings 1.12.0~1798041764~24.04~93fdf5e</code> beside '
+                 '<code>cosmic-settings-daemon 1.12.0~1797612346~24.04~966416c</code> - so judging the daemon '
+                 'against the app&#39;s declaration would refuse a box that is exactly right. Companions are '
+                 'recorded next to the verdict and not judged.</p>')
+    parts.append('<p class=note>These settings stay on the hub.  A box that needs different values overrides '
+                 'them in its own profile on this page.</p>')
+    return "".join(parts)
+
+
+def _checklist_cell(record: Any) -> str:
+    """The checklist revision a run was measured against."""
+    if not isinstance(record, dict) or not record:
+        return '<span class=note>not recorded: this run predates the hub naming a checklist</span>'
+    suites = record.get("suites") or {}
+    if not suites:
+        return (f'<code>{esc(record.get("digest") or "no digest")}</code> '
+                f'<span class=note>{esc(record.get("note") or "no suite listed")}</span>')
+    parts = ", ".join(f'{name} {spec.get("items", "?")}' for name, spec in suites.items())
+    return f'<code>{esc(record.get("digest") or "no digest")}</code> <span class=note>{esc(parts)}</span>'
+
+
+def _metric(value: Any, label: str) -> str:
+    return f'<div class=card><div class=metric>{esc(value)}<small>{esc(label)}</small></div></div>'
+
+
+def _host_names(document: dict[str, Any]) -> list[str]:
+    from hub import config as hubconfig
+    return hubconfig.host_names(document)
+
+
+def _latest_verdicts(store: Store, runs: list[dict[str, Any]]) -> str:
+    """The newest verdicts across every run, item by item.
+
+    This is the reason the store keeps an item index: the question "what has this rig done lately" is about
+    items, not about run directories, and answering it from run summaries alone would make a reader open a dozen
+    run pages to find one answer.
+    """
+    recent = [run_meta for run_meta in runs if run_meta.get("has_bundle")][:6]
+    if not recent:
+        return '<p class=note>No collected bundle yet, so there are no item verdicts to list. Runs without a ' \
+               'bundle are listed above with their status.</p>'
+    entries: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    for meta in recent:
+        manifest = store.read_manifest(str(meta["host"]), str(meta["run_id"]))
+        for test in (manifest or {}).get("tests") or []:
+            entries.append((str(meta["run_id"]), test, meta))
+    entries.sort(key=lambda item: str((item[2].get("started")) or ""), reverse=True)
+    rows = []
+    for run_id, test, meta in entries[:20]:
+        host = str(meta["host"])
+        name = str(test.get("id") or "?")
+        evidence = test.get("evidence") or []
+        rows.append([dot(test.get("status")),
+                     f'<a href="/item?name={esc(name)}"><code>{esc(name)}</code></a>',
+                     f'<a href="/run/{esc(host)}/{esc(run_id)}">{esc(run_id)}</a>',
+                     f'<code>{esc(host)}</code>',
+                     badge(test.get("status")),
+                     f'{len(evidence)} file(s)' if evidence else '<span class=note>no evidence files</span>'])
+    return table(["", "item", "run", "box", "verdict", "evidence"], rows, compact=True)
+
+
+def _items_needing_attention(store: Store) -> list[tuple[str, dict[str, Any], str]]:
+    """Items whose newest recorded verdict is a failure or unknown.
+
+    Deliberately not "items that are broken": the list is generated from the newest verdict in the store and
+    nothing else, and the wording on the page says the same.  An item with no verdict at all is not here, because
+    "no verdict" is not a verdict of "bad".
+    """
+    out: list[tuple[str, dict[str, Any], str]] = []
+    for name, entries in store.item_index().items():
+        if not entries:
+            continue
+        latest = entries[0]
+        verdict = str(latest.get("verdict") or "unknown")
+        if verdict in ("failed", "unknown", "error"):
+            out.append((name, latest, verdict))
+    out.sort(key=lambda item: str(item[1].get("started") or ""), reverse=True)
+    return out[:25]
+
+
+def _evidence_links(entry: dict[str, Any]) -> str:
+    """Direct links to the files behind one verdict, when the store's index knows them.
+
+    Falls back to the item's evidence folder inside the bundle, and then to the run page.  All three say what
+    they are linking to, because "files" without a count is a claim a reader cannot check.
+    """
+    root = _bundle_root(str(entry.get("host")), str(entry.get("run_id")))
+    paths = entry.get("paths") or []
+    if paths:
+        return '<span class=evid>' + "".join(
+            f'<a href="{root}/{esc(str(path))}">{esc(str(path).rsplit("/", 1)[-1])}</a>' for path in paths[:6]) + \
+            (f'<span class=note>+{len(paths) - 6} more</span>' if len(paths) > 6 else "") + '</span>'
+    return f'<a href="{root}/{esc(entry.get("folder") or "")}/">evidence folder</a>'
+
+
+def _run_rows(runs: list[dict[str, Any]]) -> str:
+    rows = []
+    for meta in runs:
+        host, run_id = str(meta.get("host")), str(meta.get("run_id"))
+        build = meta.get("build") if isinstance(meta.get("build"), dict) else {}
+        rows.append([badge(_verdict_of(meta)),
+                     f'<a href="/run/{esc(host)}/{esc(run_id)}"><code>{esc(run_id)}</code></a>',
+                     f'<code>{esc(host)}</code>', esc(meta.get("suite")),
+                     _build_chip(build),
+                     _when(meta.get("started")),
+                     _progress_link(meta),
+                     _link_cell(meta.get("link"))])
+    return table(["run", "bundle", "box", "suite", "build", "started", "items recorded", "hub link used"],
+                 rows, empty="no runs collected yet")
+
+
+def _link_cell(link: Any) -> str:
+    """One cell: the address the hub used and the interface the kernel named for it.
+
+    Both, because they are different facts.  A run collected in nine seconds and one collected in forty read
+    differently once the reader knows the traffic went out the wireless radio while the copper address was bound.
+    """
+    if not isinstance(link, dict) or not link:
+        return '<span class=note>not recorded</span>'
+    used = str(link.get("used") or "not recorded")
+    device = str(link.get("device") or "")
+    wanted = str(link.get("wanted") or "")
+    text = f"<code>{esc(used)}</code>" + (f' <code>{esc(device)}</code>' if device else "")
+    if wanted and wanted != used:
+        text += f' <span class=note>(asked for {esc(wanted)})</span>'
+    return text
+
+
+def _submit_form(store: Store, boxes: list[dict[str, Any]]) -> str:
+    """Ask for a run.  A box the hub has never seen is still allowed, because a new box has no runs yet - the
+    note says what the hub will do with an unknown address rather than hiding the option."""
+    hosts = "".join(f'<option value="{esc(row["host"])}">{esc(row["host"])}</option>' for row in boxes)
+    return f"""<form class=inline method=post action=/submit>
+<div><label for=host>box</label><input list=known-hosts id=host name=host required
+  placeholder="10.17.90.120"><datalist id=known-hosts>{hosts}</datalist></div>
+<div><label for=suite>suite</label><select id=suite name=suite>
+  <option value=cosmic-settings>cosmic-settings</option>
+  <option value=system76-power>system76-power</option></select></div>
+<div><label for=tests>selection (<span class=mono>-k</span>)</label><input id=tests name=tests size=28
+  placeholder='audio or sound'></div>
+<div><label for=build>build this run is a claim about</label><select id=build name=build>
+  <option value=candidate>B · candidate (the build under test)</option>
+  <option value=baseline>A · baseline (the comparison it is measured against)</option></select></div>
+<div><label for=pair>sides to run</label><select id=pair name=pair>
+  <option value=one>this side only</option>
+  <option value=both>both sides - this one, then the other as a second job</option></select></div>
+<div><label class=note><input type=checkbox name=switch_build value=1> let the hub install the other build on
+  this box (apt install, then a reboot)</label></div>
+<div><label for=password>sudo password for that box</label><input id=password name=password type=password
+  size=12 autocomplete=off placeholder="only for an install or reboot"></div>
+<input type=submit value="Start run"></form>
+<p class=note>A regression result is a pair.  The hub asks the box its own <code>apt-cache policy</code> answer and
+compares it with the build declared for that side on the Settings page; when they disagree it refuses before the
+box is armed, and names both versions.  Declare both sides, run the suite once on each, and an item with a verdict
+on one side only shows up as what it is: one observation, not a comparison.</p>
+<p class=note>Ticking the box-switch authorises one specific thing: the hub runs
+<code>apt-get install --allow-downgrades &lt;package&gt;=&lt;declared version&gt;</code> on that box, proves the
+version from the box's own answer, reboots it, waits for the session, and records every step's exit code in the
+job.  If the archive no longer carries that version the job stops and says so - an A side that cannot be
+installed is a fact about the lab, not a result.  Nothing is installed without that tick.</p>
+<p class=note>A fresh immutable overlay is <b>not</b> something this hub does yet: a run is submitted to a box as
+it stands.  To test on a clean overlay, do it on the box first
+(<code>sudo immutable delete &lt;name&gt;; sudo immutable create &lt;name&gt;</code>, reboot, redeploy) and submit
+against the box afterwards; the run record then names the box it ran on, not an overlay the hub believes in.</p>"""
+
+
+# ---------------------------------------------------------------------------------
+# history: every run, filterable
+# ---------------------------------------------------------------------------------
+
+def history(store: Store, *, query: str = "", host: str = "", verdict: str = "") -> str:
+    """The whole history in one place, with the filters kept in the URL.
+
+    A data store's history has to be reachable in one click and shareable as a link, which is why filtering here
+    is both: the text box narrows this table immediately, and the host/verdict links are real URLs a person can
+    paste into a bug report.  Pagination is deliberately absent: the store is runs on disk, and a page that hides
+    the older half of a lab's results is worse than a long table.
+    """
+    runs = store.runs()
+    needle = (query or "").strip().lower()
+    every = runs
+    if host:
+        runs = [meta for meta in runs if str(meta.get("host")) == host]
+    if verdict:
+        runs = [meta for meta in runs if _verdict_of(meta) == verdict]
+    shown = [meta for meta in runs
+             if not needle or needle in " ".join(str(meta.get(key) or "") for key in
+                                                 ("host", "run_id", "suite", "selection", "run_status")).lower()]
+
+    # Counted over the whole store, before any filter: a strip that changed with the filter would make "3 runs
+    # ended failed" mean "3 of the runs on this page", which is a different claim.
+    counts = {key: sum(1 for meta in every if _verdict_of(meta) == key)
+              for key in ("passed", "failed", "unknown")}
+    body: list[str] = [strip({}, extra={
+        "runs ended passed": counts["passed"],
+        "runs ended failed": counts["failed"],
+        "runs never finalised": counts["unknown"],
+        "runs in the store": len(store.runs()),
+    })]
+    body.append(f"""<form class=inline method=get action=/history>
+<div><label for=q>search</label><input id=q type=search name=query value="{esc(query)}"
+  placeholder="host, bundle id, suite or selection"></div>
+<div><label for=host>box</label><input id=host name=host value="{esc(host)}" size=14></div>
+<div><label for=verdict>run status</label><select id=verdict name=verdict>
+{''.join(f'<option value="{esc(value)}"{" selected" if verdict == value else ""}>{esc(value)}</option>'
+         for value in ("", "passed", "failed", "unknown"))}</select></div>
+<input type=submit value=Filter><a class=quiet href=/history>clear</a></form>""")
+
+    body.append("<h2>Runs</h2>")
+    body.append(search_box(placeholder="narrow these rows as you type"))
+    body.append(_run_rows(shown))
+    body.append(f'<p class=note>{len(shown)} of {len(store.runs())} runs shown. "items recorded" counts items in '
+                'the bundle\'s manifest; a run with no bundle shows no items because the hub has no bundle to '
+                'count.</p>')
+
+    body.append("<h2>Items</h2>")
+    body.append(f'<p class=note>The store holds verdicts for {store.item_totals()["items"]} items. '
+                f'<a href=/items>Browse them by name</a>, or search an item below.</p>')
+    body.append(f"""<form class=inline method=get action=/items>
+<div><label for=item>item contains</label><input id=item name=q value="{esc(query)}" size=32></div>
+<input type=submit value="Search items"></form>""")
+
+    body.append("<h2>Jobs the hub was asked to run</h2>")
+    body.append(_job_rows(store.jobs()[:40]))
+    return page("History", "\n".join(body), current="/history",
+                subtitle="Everything the hub has collected, and everything it was asked to collect.")
+
+
+# ---------------------------------------------------------------------------------
+# items: the store's other axis - a verdict per item per run
+# ---------------------------------------------------------------------------------
+
+def items(store: Store, *, query: str = "", host: str = "") -> str:
+    """Every item the store has a verdict for, newest verdict first.
+
+    This is the page that makes the store answer "has this ever failed".  It reads the item index rather than the
+    bundles, so it stays usable as the store grows; the index is rebuilt whenever a bundle on disk post-dates it,
+    so a run that exists is never missing from this list.
+    """
+    index = store.item_index()
+    needle = (query or "").strip().lower()
+    names = [name for name in sorted(index) if not needle or needle in name.lower()]
+    rows = []
+    for name in names:
+        entries = store.item_history(name, host=host or None)
+        if host and not entries:
+            continue
+        latest = entries[0] if entries else {}
+        failures = sum(1 for entry in entries if str(entry.get("verdict")) == "failed")
+        rows.append([dot(latest.get("verdict")),
+                     f'<a href="/item?name={esc(name)}"><code>{esc(name)}</code></a>',
+                     f'<span class=n>{esc(len(entries))} verdicts</span>',
+                     badge(latest.get("verdict")),
+                     f'<code>{esc(latest.get("host"))}</code>',
+                     _when(latest.get("started")),
+                     f'<span class=n>{esc(failures)} failed</span>',
+                     "yes" if any(entry.get("has_evidence") for entry in entries)
+                     else '<span class=note>none recorded</span>'])
+    body: list[str] = [
+        strip({}, extra={
+            "items with a verdict": store.item_totals()["items"],
+            "verdicts recorded": store.item_totals()["verdicts"],
+            "item names shown": len(names),
+        }),
+        f"""<form class=inline method=get action=/items>
+<div><label for=q>item contains</label><input id=q name=q value="{esc(query)}" size=34></div>
+<div><label for=host>box</label><input id=host name=host value="{esc(host)}" size=14></div>
+<input type=submit value=Filter><a class=quiet href=/items>clear</a></form>""",
+        search_box(placeholder="narrow these rows as you type"),
+        table(["", "item", "#verdicts", "latest verdict", "latest box", "latest run", "#failed",
+               "evidence files"], rows, empty="no item name matches", compact=True),
+        f'<p class=note>{len(names)} of {len(index)} item names shown. A verdict count is the number of '
+        'collected runs that recorded this item; a run that was never collected contributes nothing, and that is '
+        'the run\'s record, not the item\'s.</p>']
+    return page("Items", "\n".join(body), current="/items",
+                subtitle="One row per item the harness has ever recorded a verdict for.")
+
+
+def item(store: Store, name: str, *, host: str = "") -> str:
+    """One item, every verdict it has, each linked to the files that were its proof.
+
+    The point of the hub is here: an item's history is the sequence of states a machine was in, and each entry
+    links to the frames and witness text from that state.  Where a run recorded no evidence files for an item,
+    that is written rather than left blank, because "no evidence recorded" and "no such file" are different
+    statements and neither is a verdict.
+    """
+    entries = store.item_history(name, host=host or None)
+    body: list[str] = []
+    if not entries:
+        anywhere = store.item_history(name)
+        if anywhere:
+            body.append(banner("Nothing recorded for this item on that box",
+                               f"The store holds {len(anywhere)} verdict(s) for it from other boxes, and none "
+                               f"from {host or '(no box selected)'}. That is a fact about which runs were "
+                               "collected here, not about the item."))
+        else:
+            body.append(banner("No verdict recorded for this item",
+                               "No collected bundle in this store has recorded this item id. That is not the "
+                               "same as the item not existing, or not passing: the runs that ran it may never "
+                               "have been collected, or the id may be spelled differently here."))
+        body.append(f'<p class=note><a href=/items>every item</a> · <a href=/history>every run</a></p>')
+        return page(name, "\n".join(body), current="/items")
+
+    body.append(strip({}, extra={
+        "verdicts for this item": len(entries),
+        "of them passed": sum(1 for e in entries if str(e.get("verdict")) == "passed"),
+        "of them failed": sum(1 for e in entries if str(e.get("verdict")) == "failed"),
+        "boxes reported it": len({e.get("host") for e in entries}),
+    }))
+    if host:
+        body.append(f'<p class=note>Filtered to <code>{esc(host)}</code>. '
+                    f'<a href="/item?name={esc(name)}">all boxes</a></p>')
+
+    body.append("<h2>Verdicts, newest first</h2>")
+    rows = []
+    for entry in entries:
+        host_name, run_id = str(entry.get("host")), str(entry.get("run_id"))
+        root = _bundle_root(host_name, run_id)
+        # The index files an entry's files under "paths" - the manifest's `evidence` dicts are flattened when the
+        # index is built.  Reading a key that does not exist here produced "no evidence files in this bundle" on
+        # every item page, which is a claim about our index rather than about the run.
+        evidence = entry.get("paths") or [str(item.get("path")) for item in (entry.get("evidence") or [])
+                                          if isinstance(item, dict) and item.get("path")]
+        rows.append([dot(entry.get("verdict")),
+                     f'<a href="/run/{esc(host_name)}/{esc(run_id)}">{esc(run_id)}</a>',
+                     f'<code>{esc(host_name)}</code>',
+                     _when(entry.get("started")),
+                     f'<span class=evid>' + ("".join(
+                         f'<a href="{root}/{esc(str(path))}">{esc(str(path).rsplit("/", 1)[-1])}</a>'
+                         for path in evidence[:8]) if evidence else
+                         '<span class=note>no evidence files in this bundle</span>') + '</span>'])
+    body.append(table(["", "run", "box", "started", "evidence recorded"], rows, compact=True))
+
+    body.append("<h2>Same item, other boxes</h2>")
+    per_host: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        per_host.setdefault(str(entry.get("host")), []).append(entry)
+    rows = [[f'<code>{esc(host_name)}</code>', f'<span class=n>{esc(len(the))}</span>',
+             badge(the[0].get("verdict")), _when(the[0].get("started")),
+             f'<a href="/item?name={esc(name)}&amp;host={esc(host_name)}">this box only</a>']
+            for host_name, the in sorted(per_host.items())]
+    body.append(table(["box", "#verdicts", "latest", "latest run", "filter"], rows, compact=True))
+    body.append('<p class=note>Two boxes disagreeing about the same item is the most useful thing in this store: '
+                'it usually means the boxes are not in the same state, and the evidence links above are how that '
+                'gets checked.</p>')
+    return page(name, "\n".join(body), current="/items",
+                subtitle="Every verdict this store holds for one item.")
+
+
+# ---------------------------------------------------------------------------------
+# one run: the record, and the files behind every verdict in it
+# ---------------------------------------------------------------------------------
+
+def run(store: Store, host: str, run_id: str) -> str:
+    """One collected run.
+
+    Ordered the way a reviewer reads it: the verdict and its counts, then what the run was asked to do and under
+    what settings and over which wire, then the items with their evidence, then the hub's own steps.  The last
+    block is deliberately the hub's and labelled as such - a failed deploy step or an undelivered settings push
+    is a hub fault and must never look like a result about a product.
+    """
+    try:
+        meta = store.read_meta(host, run_id)
+    except Exception as error:  # a run directory that cannot be read is reported, not rendered as absent
+        return page("run not readable", banner("This run's record could not be read",
+                                               f"{type(error).__name__}: {error}") +
+                    f'<p class=note><a href="/history">every run</a></p>', current="/history")
+    manifest = store.read_manifest(host, run_id)
+    root = _bundle_root(host, run_id)
+    status = (manifest or {}).get("status") or meta.get("run_status") or "unknown"
+    summary = (manifest or {}).get("summary") or meta.get("summary") or {}
+    tests = (manifest or {}).get("tests") or []
+
+    body: list[str] = []
+    body.append(strip(summary, extra={"items in this bundle's manifest": len(tests), "run status": status}))
+    if not manifest:
+        body.append(banner("No manifest in this bundle",
+                           "The hub has the run's own record, but the bundle has no manifest, so per-item "
+                           "verdicts and evidence cannot be shown. This is a collection or bundle problem, not a "
+                           "result about the software under test."))
+    elif not tests:
+        body.append('<p class=note>The manifest recorded no items: the selection matched nothing, or the run '
+                    'stopped before recording. Neither is a pass.</p>')
+
+    # ---- what was asked, and under what conditions
+    link = meta.get("link") if isinstance(meta.get("link"), dict) else {}
+    dut = meta.get("dut_config") if isinstance(meta.get("dut_config"), dict) else {}
+    versions = meta.get("versions") if isinstance(meta.get("versions"), dict) else {}
+    profile = meta.get("profile") if isinstance(meta.get("profile"), dict) else {}
+    body.append("<h2>How it was asked</h2>")
+    body.append(facts([
+        ("box", f'<code>{esc(host)}</code>'),
+        ("suite", esc(meta.get("suite"))),
+        ("selection", f'<code>{esc(meta.get("selection") or "(none - whole suite)")}</code>'),
+        ("started / finished", f'{_when(meta.get("started"))} → {_when(meta.get("finished"))}'),
+        ("run status", badge(status)),
+        ("hub's link to this box", f'<code>{esc(link.get("used") or "not recorded")}</code>'
+                                   + (f' via <code>{esc(link.get("device"))}</code>' if link.get("device") else "")
+                                   + (f' <span class=note>(asked for <code>{esc(link.get("wanted"))}</code>)</span>'
+                                      if link.get("wanted") and link.get("wanted") != link.get("used") else "")),
+        ("code on the box", f'<code>{esc(versions.get("code_digest") or versions.get("commit")
+                                        or "not recorded")}</code>'),
+        ("settings", f'<code>{esc(dut.get("sha256") or "not recorded")}</code>'
+                     + (f' <span class=note>from host profile <code>{esc(profile.get("profile"))}</code></span>'
+                        if profile.get("profile") else "")),
+        ("vision model", esc(f'{dut.get("provider")} · {dut.get("address")}:{dut.get("port")} · '
+                             f'{dut.get("model")}' if dut.get("provider") else "not recorded")),
+        ("measured against", _checklist_cell(meta.get("checklist"))),
+        ("build this run is a claim about", _build_cell(meta.get("build"))),
+        ("sections the hub does not model",
+         ", ".join(f'<code>{esc(section)}</code>' for section in (dut.get("box_sections_kept") or []))
+         or '<span class=note>none recorded</span>'),
+    ]))
+    if link.get("note"):
+        body.append(f'<p class=note>{esc(link["note"])}</p>')
+    body.append(_build_block(store, meta.get("build") if isinstance(meta.get("build"), dict) else {}, meta))
+    if dut:
+        if dut.get("pushed"):
+            body.append(banner("Settings as delivered to the box by this hub", str(dut.get("note") or "pushed")))
+        else:
+            body.append(banner("The settings this box ran under are not the hub's",
+                               str(dut.get("note") or "the hub has no delivery record for this run")))
+            body.append('<p class=note>These settings are not the hub\'s: whatever vision endpoint that box used, '
+                        'it is not what this hub\'s Settings page holds. Read this run\'s verdicts against the '
+                        'box\'s own <code>config.json</code>, not against this page.</p>')
+    if profile.get("host_overrides"):
+        body.append(f'<p class=note>This box ran with settings of its own: '
+                    + ", ".join(f'<code>{esc(path)}</code>' for path in profile["host_overrides"])
+                    + '. Everything else came from the universal defaults.</p>')
+
+    # ---- items, each with its evidence one click away
+    body.append("<h2>Items in this run</h2>")
+    if tests:
+        body.append(search_box(placeholder="filter by item name"))
+        rows = []
+        for test in tests:
+            name = str(test.get("id") or "?")
+            evidence = test.get("evidence") or []
+            cells = "".join(
+                f'<a href="{root}/{esc(str(item.get("path")))}" title="{esc(str(item.get("phase")))} '
+                f'{esc(str(item.get("step") or ""))}">{esc(str(item.get("kind") or "file"))}: '
+                f'{esc(str(item.get("path")).rsplit("/", 1)[-1])}</a>'
+                for item in evidence[:8])
+            cell_text = cells or '<span class=note>no files recorded</span>'
+            rows.append([dot(test.get("status")),
+                         f'<a href="/item?name={esc(name)}"><code>{esc(name)}</code></a>',
+                         badge(test.get("status")),
+                         esc((test.get("summary") or "")[:180]),
+                         f'<span class=evid>{cell_text}</span>',
+                         f'<a href="{root}/items/{esc(name)}/">item folder</a>'])
+        body.append(table(["", "item", "verdict", "what the record says", "evidence", ""], rows, compact=True))
+        body.append(f'<p class=note>{len(tests)} item(s) in this bundle. The evidence column lists the files the '
+                    'harness recorded for that item, in the order it recorded them; "no files recorded" is what '
+                    'the bundle says about that item, not that no file exists elsewhere in it.</p>')
+
+    # ---- evidence by kind: the same files, grouped, for when you want "show me every frame"
+    files = _bundle_files(store, host, run_id)
+    if files:
+        body.append("<h2>Evidence in this bundle</h2>")
+        by_kind: dict[str, list[str]] = {}
+        for path in files:
+            kind = path.split("/")[-2] if "/" in path else "bundle root"
+            by_kind.setdefault(kind, []).append(path)
+        rows = [[f'<code>{esc(kind)}</code>', f'<span class=n>{esc(len(paths))}</span>',
+                 '<span class=evid>' + "".join(
+                     f'<a href="{root}/{esc(path)}">{esc(path.rsplit("/", 1)[-1])}</a>' for path in paths[:12])
+                 + (f'<span class=note>+{len(paths) - 12} more in this folder</span>'
+                    if len(paths) > 12 else "") + "</span>"]
+                for kind, paths in sorted(by_kind.items())]
+        body.append(table(["folder", "#files", "files"], rows, compact=True))
+        body.append(f'<p class=note>{len(files)} file(s) in the bundle, counted from the collected copy on the '
+                    'hub. The bundle itself is the record: this hub serves it, and it is what a claim should be '
+                    'checked against.</p>')
+
+    # ---- the hub's own steps, kept separate and labelled as the hub's
+    body.append("<h2>The hub's own steps</h2>")
+    steps = meta.get("steps") or []
+    rows = [[esc(step.get("step")), badge("done" if step.get("rc") == 0 else "failed"),
+             esc(step.get("rc")), f'<span class=note>{esc(str(step.get("tail") or "")[-300:])}</span>']
+            for step in steps]
+    body.append(table(["step", "hub", "rc", "output tail"], rows, compact=True,
+                      empty="this run's record has no steps: it was collected by hand, not driven by a hub job"))
+    body.append('<p class=note>These are the hub\'s actions - deploy, launch, wait, collect. A failure here is a '
+                'problem with the harness or the hub and is never a statement about the software under test.</p>')
+
+    # ---- raw records, collapsed: they are the audit trail, not the reading order
+    body.append("<h2>Raw records</h2>")
+    body.append(_raw("Versions and package state on the box",
+                     meta.get("versions_command"), meta.get("versions_raw"),
+                     "collected from the box after the run"))
+    body.append(_raw("Driver output", f'tail -f logs/{meta.get("run_name")}.log while it ran',
+                     meta.get("driver_tail"),
+                     "the launching driver's own output; a silent stretch is normal while a probe stream is "
+                     "playing"))
+    body.append(facts([("this run's record on the hub", f'<a href="{root}/meta.json"><code>meta.json</code></a>'),
+                       ("the bundle's manifest", (f'<a href="{root}/manifest.json"><code>manifest.json</code></a>'
+                                                  if manifest else
+                                                  '<span class=note>not in the bundle</span>')),
+                       ("collected file listing", f'<a href="{root}/">browse the bundle</a>')]))
+    if meta.get("_unreadable"):
+        body.append(banner("This run's record could not be read in full", str(meta.get("_unreadable"))))
+    return page(f"{run_id} · {host}", "\n".join(body), current="/history",
+                subtitle="One collected run: its verdicts, the conditions it ran under, and the files behind them.")
+
+
+def _bundle_files(store: Store, host: str, run_id: str) -> list[str]:
+    """Every file in the collected copy of a bundle, as paths relative to the bundle root.
+
+    Read from disk each time rather than indexed: this is one page about one run, and a listing that could be out
+    of date would be worse than a slow one.
+    """
+    directory = store.run_dir(host, run_id)
+    if not directory.is_dir():
+        return []
+    out: list[str] = []
+    for path in sorted(directory.rglob("*")):
+        if path.is_file() and path.name not in ("meta.json", "manifest.json", "results.json"):
+            out.append(str(path.relative_to(directory)))
+    return out[:600]
+
+
+def _raw(title: str, command: Any, text: Any, note: str) -> str:
+    """A collapsed block of raw text.  Collapsed because it is long, present because it is the evidence a
+    summary was written from."""
+    if not text:
+        return f'<details><summary>{esc(title)}</summary><p class=note>not recorded</p></details>'
+    return f'<details><summary>{esc(title)}</summary><p class=note>{esc(note)}' \
+           f'{f" · command: <span class=mono>{esc(command)}</span>" if command else ""}</p>' \
+           f'<pre>{esc(text)}</pre></details>'
+
+
+def box(store: Store, host: str) -> str:
+    """One box: its runs, and the items it has recently not passed."""
+    runs = store.runs(host)
+    body: list[str] = [strip({}, extra={
+        "runs collected from this box": len(runs),
+        "ended passed": sum(1 for meta in runs if _verdict_of(meta) == "passed"),
+        "ended failed": sum(1 for meta in runs if _verdict_of(meta) == "failed"),
+    })]
+    if not runs:
+        body.append(banner("No runs collected from this box",
+                           "The hub has no bundle from this address. That is not a statement about the box or "
+                           "about any test: it means nothing has been collected here yet.", info=True))
+    body.append("<h2>Runs</h2>")
+    body.append(_run_rows(runs))
+    body.append("<h2>Items with a non-pass here</h2>")
+    attention = []
+    for name in store.item_names():
+        entries = store.item_history(name, host=host)
+        if not entries:
+            continue
+        latest = entries[0]
+        if str(latest.get("verdict")) in ("failed", "unknown", "error"):
+            attention.append((name, latest, str(latest.get("verdict"))))
+    rows = [[dot(verdict), f'<a href="/item?name={esc(name)}&amp;host={esc(host)}"><code>{esc(name)}</code></a>',
+             badge(verdict), _when(latest.get("started"))] for name, latest, verdict in attention[:40]]
+    body.append(table(["", "item", "latest here", "when"], rows, compact=True,
+                      empty="every item this box has recorded most recently has a pass"))
+    return page(host, "\n".join(body), current="/boxes",
+                subtitle="Everything this store holds about one machine.")
+
+
+def boxes(store: Store) -> str:
+    rows = []
+    for row in store.boxes():
+        rows.append([f'<a href="/box/{esc(row["host"])}"><code>{esc(row["host"])}</code></a>',
+                     f'<span class=n>{esc(row["runs"])}</span>', badge(row.get("last_status")),
+                     _when(row.get("last")), f'<span class=n>{esc(row.get("passed", 0))}</span>',
+                     f'<span class=n>{esc(row.get("failed", 0))}</span>',
+                     f'<span class=n>{esc(row.get("unknown", 0))}</span>',
+                     f'<a href="/items?host={esc(row["host"])}">items recorded here</a>'])
+    body = [strip({}, extra={
+        "boxes reporting": len(rows),
+        "runs total": sum(int(row["runs"]) for row in store.boxes()),
+    }),
+            search_box(placeholder="filter by address"),
+            table(["box", "#runs", "last run", "last run started", "#passed", "#failed", "#not recorded", ""],
+                  rows, empty="no box has reported a run to this hub yet"),
+            '<p class=note>A box appears here because a run was collected from it; there is no separate registry '
+            'to drift out of date. A box that is merely configured on the Settings page but has never reported is '
+            'not listed, because it has said nothing.</p>']
+    return page("Boxes", "\n".join(body), current="/boxes",
+                subtitle="One row per machine that has reported results here.")
+
+
+# ---------------------------------------------------------------------------------
+# jobs: what the hub was asked to do
+# ---------------------------------------------------------------------------------
+
+def _job_build_cell(job: dict[str, Any]) -> str:
+    """Which side of the A/B pair this job was asked for, and what the hub had to do about that.
+
+    Three facts, kept apart because they are three different claims: `build` is the side a person chose when
+    they submitted, `build_check` is what the box said about itself, and `build_switch` is what the hub did when
+    the two disagreed.  A job's failure is usually explained by one of them, and a page that shows only the state
+    word makes someone go and read the log to find out which.
+    """
+    from hub import builds
+
+    side = str(job.get("build") or "")
+    if side not in builds.SIDES:
+        return '<span class=note>side not recorded</span>'
+    out = [f'<span class="chip">{esc(builds.SIDE_LABEL[side])}</span>']
+    check = job.get("build_check")
+    if isinstance(check, dict) and check.get("verdict"):
+        out.append(f' {badge(check["verdict"])}')
+    move = job.get("build_switch")
+    if isinstance(move, dict):
+        out.append(f'<br><span class=note>box moved: {"yes" if move.get("ok") else "no"} (rc '
+                   f'{esc(move.get("rc"))}) {esc(str(move.get("note") or ""))[:160]}</span>')
+    if job.get("parent_job"):
+        out.append(f'<br><span class=note>the other half of <code>{esc(job["parent_job"])}</code></span>')
+    return "".join(out)
+
+
+def _job_rows(jobs: list[dict[str, Any]]) -> str:
+    rows = []
+    for job in jobs:
+        state = str(job.get("state"))
+        run_id, host = job.get("run_id"), job.get("host")
+        if run_id:
+            link = f'<a href="/run/{esc(host)}/{esc(run_id)}">the run</a>'
+        elif job.get("run_name"):
+            # The job named a run on the box, so a bundle may exist there even though nothing was collected.
+            link = '<a href="/jobs">retry</a>'
+        else:
+            link = '<span class=note>no bundle yet</span>'
+        rows.append([badge(state), f'<code>{esc(job.get("id"))}</code>', f'<code>{esc(host)}</code>',
+                     esc(job.get("suite")), _job_build_cell(job),
+                     f'<code>{esc(job.get("tests") or "")}</code>',
+                     _when(job.get("started") or job.get("created")), link,
+                     f'<span class=note>{esc(str(job.get("note") or "")[:200])}</span>'])
+    return table(["state", "job", "box", "suite", "build", "selection", "started", "run", "note"], rows,
+                 compact=True, empty="the hub has not been asked to run anything yet")
+
+
+def jobs(store: Store) -> str:
+    """The queue and its history.  Self-refreshing while something is genuinely in flight, with the stamp in the
+    footer saying when each read happened - the page is a snapshot that reloads, not a claim to be live."""
+    everything = store.jobs()
+    live = [job for job in everything if str(job.get("state")) in LIVE_JOB_STATES]
+    body: list[str] = [strip({}, extra={
+        "jobs in the store": len(everything),
+        "finished and collected": sum(1 for job in everything if str(job.get("state")) == "done"),
+        "need the hub's attention": sum(1 for job in everything
+                                        if str(job.get("state")) in ("failed", "abandoned", "recovering",
+                                                                     "recover failed")),
+    })]
+    if live:
+        body.append(banner(f"{len(live)} job(s) in flight",
+                           "This page reloads while a job is running. A quiet stretch is not a dead run: a probe "
+                           "stream plays for three minutes without writing anything.", info=True))
+    body.append("<h2>In flight</h2>")
+    body.append(_job_rows(live))
+    body.append("<h2>Every job</h2>")
+    body.append(search_box(placeholder="filter by job, box or selection"))
+    body.append(_job_rows(everything))
+    body.append('<p class=note>A job is a request the hub was sent; a run is the evidence that came back. A job '
+                'with no run linked produced no bundle, and the note column says why. "abandoned" means the hub '
+                'lost track of it - usually because the hub was restarted - and the recovery button asks the box '
+                'what that job launched rather than guessing.</p>')
+    return page("Jobs", "\n".join(body), current="/jobs", refresh=15 if live else None,
+                subtitle="Deploy, launch, wait, collect - each step recorded with its exit code.")
+
+
+def resources(store: Store) -> str:
+    files = store.resources()
+    rows = [[f'<a href="/resources/{esc(row["name"])}"><code>{esc(row["name"])}</code></a>',
+             f'<span class=n>{esc(row.get("size"))}</span>', esc(row.get("sha256", "")[:16]),
+             _when(row.get("modified"))] for row in files]
+    from hub import config as hubconfig
+    base = hubconfig.dig(store.load_config(), "resources.base_url")
+    body = [strip({}, extra={"files published": len(files)}),
+            facts([("served from", f'<code>{esc(store.resource_dir())}</code>'),
+                   ("base URL boxes are told to use",
+                    f'<code>{esc(base)}</code>' if base else
+                    '<span class=note>not set on the Settings page: boxes fall back to their own copy</span>')]),
+            table(["file", "bytes", "sha256 (first 16)", "on disk"], rows,
+                  empty="no resource files are published yet"),
+            '<p class=note>These are inputs the harness fetches on a box - probe audio, fixture images. Both '
+            'boxes pulled the same bytes by sha256, which is the claim that matters: an input that differs '
+            'between boxes makes a differing verdict meaningless.</p>']
+    return page("Resources", "\n".join(body), current="/resources",
+                subtitle="The inputs a box fetches, so a verdict does not depend on what happened to be on that box.")
+
+
+# ---------------------------------------------------------------------------------
+# manual entries: what a person observed
+# ---------------------------------------------------------------------------------
+
+def _verdict_strip(verdicts: list[str]) -> str:
+    """A person's verdicts in a table cell, labelled as verdicts.
+
+    Deliberately not the pytest-shaped `strip()`: that helper's labels are pytest's ("items passed"), and a
+    manual entry is not a pytest run.  The colours match, because the claim about the machine is the same kind of
+    claim; the words say who made it.
+    """
+    return strip({}, extra={
+        "passed by the observer": verdicts.count("passed"),
+        "failed for the observer": verdicts.count("failed"),
+        "not run": verdicts.count("not_run"),
+    })
+
+
+def verdict_badge(verdict: Any) -> str:
+    """A person's verdict, coloured with the same vocabulary as a harness verdict but labelled as theirs.
+
+    The colour is shared deliberately - "the touchpad two-finger scroll worked" and "the sound test passed" are
+    the same kind of claim about the same machine - and the page says in words that the observer is a person,
+    because conflating the two would let a hand check be counted as an automated one.
+    """
+    return badge(verdict)
+
+
+def manual_list(store: Store) -> str:
+    entries = store.manuals()
+    rows = []
+    for entry in entries:
+        items = entry.get("items") or []
+        verdicts = [str(item.get("verdict")) for item in items if item.get("verdict")]
+        rows.append([f'<a href="/manual/{esc(entry.get("id"))}"><code>{esc(entry.get("id"))}</code></a>',
+                     f'<code>{esc(entry.get("box"))}</code>', esc(entry.get("operator")),
+                     _when(entry.get("started")), f'<span class=n>{esc(len(items))}</span>',
+                     _verdict_strip(verdicts),
+                     badge(entry.get("state"))])
+    body = [strip({}, extra={
+        "manual entries": len(entries),
+        "left open": sum(1 for entry in entries if str(entry.get("state")) != "closed"),
+    }),
+            table(["entry", "box", "operator", "started", "#items", "verdicts recorded", "state"], rows,
+                  empty="no manual observations recorded"),
+            '<p class=note>A manual entry is for what the harness cannot settle from machine state - a touchpad '
+            'gesture feeling right, a sound being audible. It is stored beside the automated verdicts and never '
+            'merged into their counts.</p>',
+            "<h2>Open an entry</h2>",
+            f"""<form class=inline method=post action=/manual/register>
+<div><label for=box>box</label><input id=box name=box required placeholder=10.17.90.120></div>
+<div><label for=operator>who is observing</label><input id=operator name=operator required></div>
+<div><label for=items>items</label><input id=items name=items size=40
+  placeholder="touchpad.two_finger_scroll, touchpad.clickpad"></div>
+<input type=submit value="Open entry"></form>"""]
+    return page("Manual observations", "\n".join(body), current="/manual",
+                subtitle="What a person checked, on which box, with what they saw.")
+
+
+def manual_entry(store: Store, entry_id: str) -> str:
+    entry = store.manual(entry_id)
+    if entry.get("_unreadable"):
+        return page("entry not readable", banner("This manual entry could not be read",
+                                                 str(entry.get("_unreadable"))), current="/manual")
+    items = entry.get("items") or []
+    rows = []
+    for item in items:
+        rows.append([f'<code>{esc(item.get("item"))}</code>', verdict_badge(item.get("verdict") or "not run"),
+                     _when(item.get("recorded")), esc(item.get("note") or ""),
+                     f'<a href="{esc(item.get("evidence"))}">file</a>' if item.get("evidence")
+                     else '<span class=note>no file</span>'])
+    body = [strip({}, extra={
+        "items in this entry": len(items),
+        "verdicts recorded": sum(1 for item in items if item.get("verdict")),
+        "observed by": entry.get("operator"),
+    }),
+            facts([("box", f'<code>{esc(entry.get("box"))}</code>'),
+                   ("started", _when(entry.get("started"))), ("state", badge(entry.get("state"))),
+                   ("evidence root", f'<code>{esc(entry.get("evidence_root"))}</code>'
+                                     if entry.get("evidence_root") else "")])]
+    body.append("<h2>Items</h2>")
+    body.append(table(["item", "verdict", "recorded", "what was seen", "evidence"], rows, compact=True,
+                      empty="nothing recorded for this entry yet"))
+    if str(entry.get("state")) != "closed":
+        rows_html = "".join(
+            f"""<tr><td><code>{esc(item.get("item"))}</code></td>
+<td><select name="verdict:{esc(item.get("item"))}">{''.join(
+    f'<option value="{esc(value)}"{" selected" if str(item.get("verdict")) == value else ""}>{esc(value)}</option>'
+    for value in ("passed", "failed", "not_run"))}</select></td>
+<td><input name="note:{esc(item.get("item"))}" size=42 value="{esc(item.get("note") or "")}"
+     placeholder="what happened"></td>
+<td><input name="evidence:{esc(item.get("item"))}" size=28 value="{esc(item.get("evidence") or "")}"
+     placeholder="file on the box"></td></tr>""" for item in items)
+        body.append(f"""<h2>Record what you saw</h2>
+<form method=post action="/manual/{esc(entry_id)}/record"><table class=compact>
+<thead><tr><th>item</th><th>verdict</th><th>what was seen</th><th>evidence file</th></tr></thead>
+<tbody>{rows_html}</tbody></table>
+<input type=submit value="Save verdicts"></form>
+<form class=inline method=post action="/manual/{esc(entry_id)}/close">
+<input type=hidden name=operator value="{esc(entry.get("operator"))}">
+<input type=submit class=quiet value="Close this entry"></form>
+<p class=note>A verdict here is what a person concluded, and the note column is where the difference between
+"as expected" and "not as expected" is written down. The harness never fills this in.</p>""")
+    return page(f"manual · {entry_id}", "\n".join(body), current="/manual")
+
+
+def directory_listing(title: str, base_url: str, names: list[str]) -> str:
+    """A directory inside a bundle, as links all the way down.
+
+    The hrefs are absolute paths under this bundle's own root: a relative href resolves against whatever URL the
+    browser is showing, and a listing whose links resolve to the wrong folder is how a reviewer ends up looking at
+    a different run's frame and believing it is the one under discussion.
+    """
+    rows = []
+    for name in names:
+        target = f"{base_url}/{esc(name)}"
+        rows.append([f'<a href="{target}"><code>{esc(name)}</code></a>',
+                     "folder" if name.endswith("/") else "file"])
+    return page(title, table(["name", "kind"], rows, empty="this folder is empty") +
+                f'<p class=note>Served from the hub\'s copy of the bundle at <code>{esc(base_url)}</code>. The '
+                'bundle is the record: this is the whole of it, and nothing outside it is reachable.</p>',
+                current="/history")
+
+
+# ---------------------------------------------------------------------------------
+# settings: universal defaults, then the exceptions a machine needs
+# ---------------------------------------------------------------------------------
+
+#: Fields grouped by the provider they belong to, so the form can show one provider's rows at a time.  The value
+#: is still submitted when hidden, which is what makes switching provider a one-field change instead of a
+#: re-typing exercise - and what keeps a hidden field from being mistaken for a cleared one.
+PROVIDER_SECTIONS = {"ollama": "llm.ollama.", "strata": "llm.strata."}
+
+
+def _provider_of(path: str) -> str | None:
+    for provider, prefix in PROVIDER_SECTIONS.items():
+        if path.startswith(prefix):
+            return provider
+    return None
+
+
+def _input_for(spec: dict[str, Any], current: Any, *, inherited: Any = None) -> str:
+    """One field's control, plus what the universal defaults say when this is a host form."""
+    path, kind = spec["path"], spec["kind"]
+    value = "" if current is None else current
+    note = ""
+    if inherited is not None and not isinstance(inherited, dict):
+        shown = "• kept as a secret on the hub" if kind == "secret" else inherited
+        if str(inherited or "") == str(current or ""):
+            note = f'<span class=note>default: {esc(shown)}</span>'
+        else:
+            note = f'<span class=note>overrides default {esc(shown)}</span>'
+    label = f'{esc(spec["label"])}{f" {note}" if note else ""}'
+    if kind == "choice":
+        options = "".join(f'<option value="{esc(choice)}"{" selected" if str(current or "") == str(choice) else ""}'
+                          f'>{esc(choice or "(unset)")}</option>' for choice in spec["choices"])
+        return f'<div><label for="{esc(path)}">{label}</label><select id="{esc(path)}" name="{esc(path)}">' \
+               f'{options}</select></div>'
+    if kind == "secret":
+        from hub import config as hubconfig
+        if current:
+            stored = (f'<span class=note>stored, fingerprint {esc(hubconfig.fingerprint(current))} - the value is '
+                      'never shown on a page or in /config.json</span>')
+            label = f'{esc(spec["label"])} {stored}'
+        return f'<div><label for="{esc(path)}">{label}</label><input id="{esc(path)}" type=password ' \
+               f'name="{esc(path)}" placeholder="unchanged - type to replace" ' \
+               f'autocomplete=off><label class=note><input type=checkbox name="clear:{esc(path)}"> remove</label>' \
+               f'</div>'
+    attrs = 'type=int inputmode=numeric' if kind == "int" else "type=text"
+    extra = ""
+    if kind == "int":
+        extra = f' min="{esc(spec.get("minimum"))}" max="{esc(spec.get("maximum"))}"'
+    size = 40 if kind in ("text", "ip", "version", "commit") else 10
+    return f'<div><label for="{esc(path)}">{label}</label><input id="{esc(path)}" {attrs} name="{esc(path)}" ' \
+           f'size={size} value="{esc(value)}"{extra}></div>'
+
+
+def _form_body(document: dict[str, Any], *, per_host: bool, effective: dict[str, Any],
+               defaults: dict[str, Any]) -> str:
+    """The fields, grouped so the vision-provider rows follow the dropdown.
+
+    Only the selected provider's rows are shown: the other provider's fields stay in the document (and in the
+    form, hidden), because a person switching from strata to ollama should not have to retype an address, and a
+    hidden field must not read as a cleared one.
+    """
+    from hub import config as hubconfig
+
+    provider = str(hubconfig.dig(document, "llm.provider") or "ollama")
+    common: list[str] = []
+    groups: dict[str, list[str]] = {name: [] for name in PROVIDER_SECTIONS}
+    for spec in hubconfig.editable_fields(per_host=per_host):
+        if spec.get("scope") == "hub" and not per_host:
+            # The hub's own socket has its own form.  Rendering it here too would put two inputs with the same
+            # name on one page, and which form was submitted last would silently decide a networking setting.
+            continue
+        inherited = hubconfig.dig(defaults, spec["path"]) if per_host else None
+        current = hubconfig.dig(effective, spec["path"])
+        control = _input_for(spec, current, inherited=inherited)
+        owner = _provider_of(spec["path"])
+        if owner:
+            groups[owner].append(control)
+        else:
+            common.append(control)
+    parts = ['<div class=row>' + "".join(common) + '</div>']
+    for name, controls in groups.items():
+        hidden = "" if name == provider else " hidden"
+        parts.append(f'<div class="row provider-fields"{hidden} data-provider={esc(name)}>'
+                     f'<div class=row><b class=note>vision provider: {esc(name)}</b></div>' + "".join(controls) +
+                     '</div>')
+    return "".join(parts)
+
+
+def config_page(store: Store, document: dict[str, Any], *, errors: list[str] | None = None,
+                saved: bool = False, editing: str = "") -> str:
+    """The settings page: defaults, the hub's own link, and one profile per box.
+
+    Three separate forms, because the three things mean different things: a defaults change reaches every box
+    that never overrode it; a host form records only that box's **differences**; and the hub's own source address
+    never leaves the hub at all.  A host's form is pre-filled with what that box would actually receive - the
+    defaults with its overrides on top - and each field says whether the value is inherited or an override,
+    because "this box runs the default" is the answer a reviewer needs and it is invisible in a form that shows
+    only exceptions.
+    """
+    from hub import config as hubconfig
+
+    body: list[str] = []
+    for error in errors or []:
+        body.append(banner("Not saved", error))
+    if saved:
+        body.append(banner("Saved", "Every box that follows the defaults will use them on its next run; a box "
+                                    "with an override of its own keeps that override.", ok=True))
+    if document.get("_unreadable"):
+        body.append(banner("The settings file could not be read",
+                           f'{document["_unreadable"]} - the page shows nothing rather than showing an empty '
+                           'settings form, because saving an empty form over an unreadable file would turn "we '
+                           'cannot read this" into "nothing is configured".'))
+        return page("Settings", "\n".join(body), current="/settings")
+
+    defaults = hubconfig.defaults_of(document)
+    host_names = hubconfig.host_names(document)
+    body.append(strip({}, extra={
+        "boxes with their own settings": len(host_names),
+        "settings the hub knows": len(hubconfig.editable_fields()),
+        "of them editable per box": len(hubconfig.editable_fields(per_host=True)),
+    }))
+    body.append('<p class=note>Settings are universal defaults plus a difference per box. Change a default and '
+                'every box that never overrode it follows; a box that overrode it keeps its own value, and its '
+                'run record names the override.</p>')
+
+    # ---- per-box profiles
+    body.append("<h2>Boxes with their own settings</h2>")
+    rows = []
+    for host in host_names:
+        overrides = hubconfig.overrides_for(document, host)
+        leaves = hubconfig.flatten_paths(overrides)
+        effective = hubconfig.effective(document, host)
+        rows.append([f'<code>{esc(host)}</code>',
+                     ", ".join(f'<code>{esc(leaf)}</code>' for leaf in leaves) or "—",
+                     f'<span class=note>model {esc(hubconfig.dig(effective, "llm.strata.model")
+                                                   or hubconfig.dig(effective, "llm.ollama.model")
+                                                   or "not set")}</span>',
+                     f'<a href="/settings?host={esc(host)}">edit</a>',
+                     ])
+    body.append(table(["box", "its own settings", "vision model it will use", ""], rows, compact=True,
+                      empty="no box has settings of its own - every box gets the defaults below"))
+    body.append(f"""<form class=inline method=post action=/settings/host>
+<div><label for=newhost>add a box (address or name)</label><input id=newhost name=host required
+  placeholder="10.17.90.120"></div>
+<input type=submit value="Edit that box"></form>
+<p class=note>A box name is the same address a job is submitted for, so a profile cannot drift onto a machine
+the hub never talks to. Names are checked against the shape the store accepts, and the hub still refuses to
+touch a box it is not allowed to touch.</p>""")
+
+    # ---- the builds a run is a claim about
+    body.append("<h2>Builds under test (A/B)</h2>")
+    body.append(_targets_form(document))
+
+    # ---- the hub's own link
+    body.append("<h2>The hub's own link</h2>")
+    body.append('<p class=note>These are the hub\'s settings and are never sent to a box: they say which of the '
+                'hub\'s own addresses its ssh and rsync use. It matters because this hub has a lab wire, a QA '
+                'wire and Wi-Fi, and the kernel picks between two addresses on the same /22 by a tie-break that '
+                'changed when an interface was bounced. A run\'s timings are only readable against a stated '
+                'path.</p>')
+    hub_fields = "".join(_input_for(spec, hubconfig.dig(document, spec["path"]))
+                         for spec in hubconfig.FIELDS if spec.get("scope") == "hub")
+    body.append(f'<form method=post action=/settings/hub><div class=row>{hub_fields}'
+                '<input type=submit value="Save the hub link"></div></form>')
+
+    # ---- the universal defaults
+    body.append("<h2>Universal defaults</h2>")
+    body.append('<form method=post action=/settings>' +
+                _form_body(document, per_host=False, effective=defaults, defaults=defaults) +
+                '<div class=row><input type=submit value="Save defaults">'
+                '<a class=quiet href=/settings>reload</a></div></form>')
+    body.append(_effective_json(defaults, defaults))
+    body.append('<p class=note>The JSON below is what a box with no overrides receives, and the run record of '
+                'every run names this document by hash. Secrets are stored on the hub and are never shown in a '
+                'page or in <code>/config.json</code>; a run that used one records its fingerprint, not the '
+                'value.</p>')
+    # ---- one box's own settings, last, because it is the section that changes one machine and not the others
+    if editing:
+        effective = hubconfig.effective(document, editing)
+        body.append(f"<h2>{esc(editing)} — its own settings</h2>")
+        body.append(banner(f"Showing what {editing} would receive",
+                           "Each field says whether the value comes from the defaults or from this box. Saving "
+                           "writes only the differences; a field set back to the default value stops being an "
+                           "override, so the box follows that default again from then on.", info=True))
+        body.append(f'<form method=post action="/settings/host">'
+                    f'<input type=hidden name=host value="{esc(editing)}">'
+                    + _form_body(effective, per_host=True, effective=effective, defaults=defaults) +
+                    '<div class=row><input type=submit value="Save this box">'
+                    f'<a class=quiet href=/settings>back</a></div></form>')
+        body.append(_effective_json(effective, defaults))
+        body.append(f'<form class=inline method=post action=/settings/host/remove>'
+                    f'<input type=hidden name=host value="{esc(editing)}">'
+                    f'<input type=submit class=quiet value="Remove this box\'s settings"></form>')
+    return page("Settings", "\n".join(body) + f"<script>{TOGGLE_JS}</script>", current="/settings",
+                subtitle="Universal defaults, and the exceptions each machine needs.")
+
+
+def _effective_json(effective: dict[str, Any], defaults: dict[str, Any]) -> str:
+    """The resolved document, redacted.  Shown because "what will this box actually get" should be readable
+    somewhere other than by reasoning about which form wrote which key."""
+    from hub import config as hubconfig
+
+    return f'<details><summary>What a box receives (redacted JSON)</summary>' \
+           f'<pre>{esc(hubconfig.dumps_redacted(effective))}</pre></details>'
+
+
+def selected(value: Any, choice: Any) -> str:
+    """Helper kept for the pins: the `selected` attribute when a value and a choice agree."""
+    return " selected" if str(value or "") == str(choice or "") else ""
+
+
+#: Provider-conditional visibility on the settings page.  The server renders the current provider's fields and
+#: hides the other provider's; this makes switching in the dropdown reveal them without a page load.  Nothing is
+#: removed from the form, so a hidden field is a hidden field, not a cleared one.
+TOGGLE_JS = """
+document.addEventListener('change', function (e) {
+  if (!e.target.matches('select[name="llm.provider"]')) { return; }
+  document.querySelectorAll('.provider-fields').forEach(function (group) {
+    group.hidden = group.getAttribute('data-provider') !== e.target.value;
   });
 });
 """
 
 
-def page(title: str, body: str, *, subtitle: str = "") -> str:
-    nav = "".join(f"<a href='{href}'>{label}</a>" for href, label in [
-        ("/", "dashboard"), ("/jobs", "jobs"), ("/runs", "runs"), ("/manual", "manual"),
-        ("/resources", "resources"), ("/config", "settings")])
-    brand = f"<div class='brand'><h1>{html.escape(title)}</h1>"
-    brand += f"<span class='sub'>{html.escape(subtitle)}</span>" if subtitle else ""
-    brand += "</div>"
-    return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
-            "<meta name=viewport content='width=device-width,initial-scale=1'>"
-            f"<title>{html.escape(title)}</title><style>{CSS}</style></head>"
-            f"<body><header class=masthead>{brand}<nav>{nav}</nav></header>"
-            f"<main>{body}</main>"
-            "<footer>cosmic-settings / system76-power verification hub · evidence lives on the pooled dataset "
-            "and on the box that produced it · a verdict is only as good as the witness under it</footer>"
-            f"<script>{SCRIPT}</script></body></html>")
-
-
-def esc(value: Any) -> str:
-    """Anything that came from a box, a person, or a file goes through this."""
-    return html.escape("" if value is None else str(value))
-
-
-def badge(status: Any) -> str:
-    """One status, one shape, one colour - on every page that shows a status."""
-    return f"<span class='badge {esc(status)}'>{esc(status)}</span>"
-
-
-def strip(summary: dict[str, Any], *, extra: dict[str, Any] | None = None) -> str:
-    """Totals as chips, with `not run` and `deselected` in their own slots.
-
-    A suite that answered 30 of 449 questions has to say so in the same visual voice as its pass count, or the
-    first number a reviewer sees is the reassuring one.  `not run` gets the attention colour when it is nonzero.
-    """
-    chips = [f"{key} {esc(summary.get(key, 0))}" for key in
-             ("passed", "failed", "error", "skipped", "not_run", "deselected")]
-    chips += [f"{key} {esc(value)}" for key, value in (extra or {}).items()]
-    out = []
-    for chip in chips:
-        key, _, count = chip.partition(" ")
-        if count == "0" and key in ("failed", "error", "not_run", "deselected"):
-            continue        # a zero is not a finding; hiding it would be, though, so nonzero always shows
-        out.append(f"<span class='chip {esc(key)}{' warn' if key in ('not_run', 'deselected') else ''}'>"
-                   f"{esc(key)}<b>{esc(count)}</b></span>")
-    return "<div class=strip>" + "".join(out) + "</div>"
-
-
-def banner(head: str, detail: str = "", *, ok: bool = False) -> str:
-    """The loud block, always with a reason.  `head` and `detail` are markup the caller has already escaped -
-    escaping again here would double-escape anything that came out of `esc()`.
-    """
-    return f"<div class='banner{' ok' if ok else ''}'><b>{head}</b>{detail}</div>"
-
-
-def table(headers: list[str], rows: list[list[str]]) -> str:
-    head = "".join(f"<th>{esc(h)}</th>" for h in headers)
-    body = "".join("<tr>" + "".join(cell for cell in row) + "</tr>" for row in rows)
-    return f"<div class=tablewrap><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
-
-
-def facts(pairs: list[tuple[str, str]]) -> str:
-    return "<dl class=facts>" + "".join(f"<dt>{esc(k)}</dt><dd>{v}</dd>" for k, v in pairs) + "</dl>"
-
-
-def _counts(summary: dict[str, Any]) -> str:
-    """Kept for callers that want the counts as plain text; the pages use `strip()`."""
-    return " ".join(f"{k} {summary.get(k, 0)}" for k in ("passed", "failed", "error", "skipped", "not_run"))
-
-
-def index(store: Store) -> str:
-    """The dashboard: what is known about each box, and the way to ask for more."""
-    boxes = store.boxes()
-    body = ["<h2>Boxes</h2>",
-            "<p class=note>Every run collected here is the archive the producing box wrote, byte for byte, with a "
-            "driver log from the hub's own run of it.  Every run links to its evidence; nothing on this page is a "
-            "substitute for looking.</p>"]
-    cards = []
-    for row in boxes:
-        counts = {key: row.get(key, 0) for key in ("passed", "failed", "skipped", "unknown")}
-        cards.append(
-            f"<a class=card href=\"/box/{esc(row['host'])}\"><div class=heading><code>{esc(row['host'])}</code>"
-            f"{badge(row['last_status'])}</div>"
-            f"<div class=meta>{esc(row['runs'])} run(s), last {esc(row['last'])}</div>{strip(counts)}</a>")
-    if cards:
-        body.append("<div class=cardgrid>" + "".join(cards) + "</div>")
-    else:
-        body.append("<p class=note>Nothing collected yet.  Submit a run below, or use "
-                    "<code>scripts/lab-run.sh</code> directly and the hub will collect it when asked.</p>")
-
-    body.append("<h2>Submit a run</h2>"
-                "<p class=note>The hub deploys the harness, arms the box, launches the selection, waits for "
-                "the bundle, and pulls the evidence back.  The password is used once for that run and then "
-                "forgotten from the job record.</p>")
-    body.append("<form method=post action=/submit class=panel>"
-                "<input name=host placeholder='host (10.17.x.x)' size=22 required> "
-                "<input name=user value=system76 size=12 required> "
-                "<input name=password type=password placeholder='ssh password' size=16 required "
-                "autocomplete=off> "
-                "<select name=suite><option>cosmic-settings</option><option>system76-power</option></select> "
-                "<input name=tests placeholder='pytest args, e.g. -k \"audio or sound\"' size=40><br>"
-                "<button type=submit>submit</button></form>")
-
-    body.append("<h2>Recent runs</h2>")
-    rows = []
-    for meta in store.runs()[:40]:
-        bundle = ("<span class='badge passed'>yes</span>" if meta.get("has_bundle")
-                  else "<span class='badge failed'>NO BUNDLE</span>")
-        rows.append([f"<a href=\"/run/{esc(meta.get('host'))}/{esc(meta.get('run_id'))}\">"
-                     f"<code>{esc(meta.get('run_id'))}</code></a>", esc(meta.get("host")),
-                     esc(meta.get("started")), badge(meta.get("run_status")),
-                     strip(meta.get("summary") or {}), bundle])
-    body.append(table(["run", "box", "started", "status", "counts", "bundle"], rows))
-
-    body.append("<h2>Manual runs</h2><p class=note>The <i>as expected</i> half of some items is manual by "
-                "decision, and it is tracked rather than dropped: <a href=/manual>the registry</a> starts the "
-                "box's evidence collector so an observation is attributed to a build.</p>")
-    body.append("<h2>Known gaps <span class=note>(not defects, and not conclusions)</span></h2><ul>"
-                "<li>touchpad <i>as expected</i> - manual by decision: synthetic events bypass the libinput "
-                "pipeline being tested</li>"
-                "<li>system76-power - no item wired yet, so its checklist stays unverified here</li>"
-                "<li>items needing a second physical display, or a device no lab box has</li></ul>")
-    return page("boxes & runs", "".join(body), subtitle="evidence for system76-power and cosmic-settings")
-
-
-def box(store: Store, host: str) -> str:
-    runs = store.runs(host)
-    body = [f"<h2>Runs on <code>{esc(host)}</code></h2>",
-            f"<p class=note>{len(runs)} collected run(s).  Version evidence is on each run page: the package "
-            "version suffix is the source commit.</p>"]
-    rows = []
-    for meta in runs:
-        rows.append([f"<a href=\"/run/{esc(host)}/{esc(meta.get('run_id'))}\"><code>{esc(meta.get('run_id'))}"
-                     f"</code></a>", esc(meta.get("started")), badge(meta.get("run_status")),
-                     strip(meta.get("summary") or {}),
-                     f"<code>{esc(meta.get('selection') or '(whole suite)')}</code>", esc(meta.get("items"))])
-    body.append(table(["run", "started", "status", "counts", "selection", "items"], rows))
-    return page(f"box {host}", "".join(body), subtitle="runs collected from this machine")
-
-
-def run(store: Store, host: str, run_id: str) -> str:
-    """One run: how it was asked, what build it ran against, what it concluded, and the files under that."""
-    meta = store.read_meta(host, run_id)
-    manifest = store.read_manifest(host, run_id)
-    body: list[str] = []
-    if not manifest:
-        body.append(banner("No bundle collected for this run.",
-                          " The verdicts below are not available - what is here is only what the hub recorded "
-                          "about asking for the run."))
-    elif manifest.get("status") in ("unknown", None) or (manifest.get("summary") or {}).get("not_run"):
-        counts = manifest.get("summary") or {}
-        body.append(banner(f"Run status {esc(manifest.get('status'))}",
-                           f" - not_run {esc(counts.get('not_run', 0))}, deselected "
-                           f"{esc(counts.get('deselected', 0))}. Counts here do not mean the suite answered "
-                           "every question."))
-    body.append("<h2>How it was asked</h2>")
-    body.append(facts([
-        ("host", f"<code>{esc(meta.get('host'))}</code>"),
-        ("suite", esc(meta.get("suite"))),
-        ("selection", f"<code>{esc(meta.get('selection') or '(none - whole suite)')}</code>"),
-        ("started", esc(meta.get("started"))),
-        ("finished", esc(meta.get("finished"))),
-        ("status", badge(manifest.get("status") if manifest else meta.get("run_status"))),
-    ]))
-
-    versions = meta.get("versions") or {}
-    if versions:
-        body.append("<h2>Version evidence <span class=note>(the commit is the version suffix)</span></h2>")
-        rows = []
-        for package, entry in versions.items():
-            commit = entry.get("commit")
-            link = (f"<a href='https://github.com/pop-os/cosmic-{package.removeprefix('cosmic-')}/commit/"
-                    f"{esc(commit)}'><code>{esc(commit)}</code></a>") if commit and package.startswith("cosmic") \
-                else f"<code>{esc(commit)}</code>"
-            rows.append([esc(package), f"<code>{esc(entry.get('installed'))}</code>", link])
-        body.append(table(["package", "installed", "commit"], rows))
-        if meta.get("versions_raw"):
-            body.append(f"<details><summary>{esc(version_evidence_text())} - verbatim</summary>"
-                        f"<pre>{esc(meta['versions_raw'])}</pre></details>")
-    else:
-        body.append("<p class=note>No version evidence recorded for this run.</p>")
-
-    # What the rig itself was set to.  This belongs on the run page because some verdicts are only meaningful
-    # with it: an item that had to find a control through the vision model rested on whatever endpoint these
-    # settings named, and a hub that hid that would be asking a reviewer to trust an unrecorded dependency.
-    settings = meta.get("dut_config") or {}
-    if settings:
-        body.append("<h2>Rig settings <span class=note>(what the box could not know about its own test "
-                    "rig)</span></h2>")
-        if settings.get("pushed"):
-            body.append(f"<p>Pushed to the box before the suite started; document "
-                        f"<code>{esc(settings.get('sha256'))}</code>.</p>")
-            if settings.get("box_sections_kept"):
-                body.append(f"<p class=note>Left alone because the hub does not model them: "
-                            f"{esc(', '.join(settings['box_sections_kept']))} - facts about that machine, "
-                            "which belong on the box.</p>")
-        else:
-            fallback = "the hub did not deliver its settings to this box"
-            body.append(banner(esc(settings.get("note") or fallback),
-                               " - read this run's results as the box's own configuration, not the hub's."))
-        seen = settings.get("settings") or {}
-        if seen:
-            body.append(f"<pre>{esc(json.dumps(seen, indent=2, sort_keys=True))}</pre>")
-    elif meta.get("run_id"):
-        body.append("<p class=note>No rig-settings record for this run: it was not started by this hub, or "
-                    "it predates the settings page.</p>")
-
-    if manifest:
-        items = manifest.get("tests") or []
-        body.append(f"<h2>Items ({len(items)})</h2>")
-        body.append("<label class=filter>filter items <input data-filter='#items' size=32 "
-                    "placeholder='status, id, or summary'></label>")
-        rows = []
-        for entry in items:
-            item_id = entry.get("id") or ""
-            status = entry.get("status") or "unknown"
-            evidence = f"<a href=\"/bundle/{esc(host)}/{esc(run_id)}/items/{esc(item_id)}/\">files</a>"
-            tests = entry.get("tests") or []
-            note = f"<span class=note>{esc(tests[0])}</span>" if tests else ""
-            rows.append([badge(status), f"<code>{esc(item_id)}</code>{note}",
-                         esc((entry.get("summary") or "")[:300]), evidence])
-        body.append(table(["status", "item", "summary", "evidence"], rows).replace("<table>", "<table id=items>", 1))
-        body.append(f"<p><a href=\"/bundle/{esc(host)}/{esc(run_id)}/\">whole bundle</a> &middot; "
-                    f"<a href=\"/bundle/{esc(host)}/{esc(run_id)}/test_report.txt\">test_report.txt</a> &middot; "
-                    f"<a href=\"/bundle/{esc(host)}/{esc(run_id)}/manifest.json\">manifest.json</a></p>")
-    if meta.get("driver_tail"):
-        body.append(f"<details><summary>driver output (tail)</summary><pre>{esc(meta['driver_tail'])}</pre>"
-                    "</details>")
-    return page(f"run {run_id}", "".join(body), subtitle=f"{host} &middot; {esc(meta.get('suite'))}")
-
-
-def jobs(store: Store) -> str:
-    body = ["<h2>Jobs</h2><p class=note>One job at a time: a lab box runs one suite at a time, and two "
-            "runs in one desktop produce interleaved evidence, which the harness refuses locally and the hub "
-            "refuses here.</p>"]
-    rows = []
-    for job in store.jobs():
-        # A job that was claimed but never finished may still have a real run sitting on the box: the hub's
-        # worker can die or be restarted mid-suite, and the suite it launched was detached and keeps going.
-        # The button asks the box, rather than assuming.
-        action = ""
-        if job.get("run_name") and job.get("state") in ("abandoned", "failed", "recover failed", "recovered"):
-            verb = "collect the run this job launched" if job["state"] != "recovered" else "collect again"
-            action = (f"<form method=post action=\"/jobs/{esc(job.get('id'))}/recover\">"
-                      f"<button type=submit class=secondary>{verb}</button></form>")
-        rows.append([badge(job.get("state")), f"<code>{esc(job.get('id'))}</code>",
-                     f"<code>{esc(job.get('host'))}</code>", esc(job.get("suite")),
-                     f"<code>{esc(job.get('tests'))}</code>", esc(job.get("created")),
-                     f"<a href='/run/{esc(job.get('host'))}/{esc(job.get('run_id'))}'>"
-                     f"{esc(job.get('run_id'))}</a>{action}" if job.get("run_id") else action,
-                     esc(job.get("error") or job.get("note"))])
-    body.append(table(["state", "job", "host", "suite", "selection", "created", "run", "note"], rows))
-    return page("jobs", "".join(body), subtitle="what the hub has been asked to run")
-
-
-def resources(store: Store) -> str:
-    body = ["<h2>Resources</h2><p class=note>Boxes resolve a resource as "
-            "<code>cache &rarr; hub &rarr; repo copy &rarr; synthesized fallback</code>.  The hashes let a box's "
-            "cached copy be compared with the hub's copy, which is the difference between 'the same file' and "
-            "'a file with the same name'.</p>"]
-    rows = [[f"<a href=\"/resources/{esc(e['name'])}\"><code>{esc(e['name'])}</code></a>", esc(e["bytes"]),
-             f"<code>{esc(e['sha256'])}</code>"] for e in store.resources()]
-    body.append(table(["name", "bytes", "sha256"], rows) if rows else "<p class=note>Nothing seeded.</p>")
-    return page("resources", "".join(body), subtitle="binary inputs the suites play or place")
-
-
-def manual_list(store: Store) -> str:
-    body = ["<h2>Manual test registry</h2>",
-            "<p class=note>Some checklist items stay manual <b>by decision</b> - a touchpad's 'works as "
-            "expected' half is not something a virtual mouse can answer.  Registering here starts the box's "
-            "evidence collector (witnesses + version block) for the duration of the human session, and the "
-            "finding is recorded against it.</p>",
-            "<form method=post action=/manual/register class=panel>"
-            "<input name=box placeholder='box (10.17.x.x)' size=18 required> "
-            "<input name=operator placeholder='who is testing' size=16 required> "
-            "<input name=items placeholder='item ids, comma separated' size=48 required> "
-            "<button type=submit>register and start evidence</button></form>"]
-    rows = []
-    for entry in store.manuals():
-        verdicts = entry.get("verdicts") or {}
-        summary = " ".join(f"{item}={verdict}" for item, verdict in sorted(verdicts.items())) or "-"
-        rows.append([f"<a href=\"/manual/{esc(entry.get('id'))}\"><code>{esc(entry.get('id'))}</code></a>",
-                     f"<code>{esc(entry.get('box'))}</code>", esc(entry.get("operator")),
-                     esc(entry.get("started")), esc(entry.get("ended")), badge(entry.get("state")),
-                     esc(summary), esc(", ".join(entry.get("items") or []))])
-    body.append(table(["id", "box", "operator", "started", "ended", "state", "verdicts", "items"], rows)
-                if rows else "<p class=note>Nothing registered.</p>")
-    return page("manual tests", "".join(body), subtitle="the half that needs a person")
-
-
-def verdict_badge(verdict: Any) -> str:
-    """A person's word for what they saw, coloured by meaning - and `cannot tell` stays grey."""
-    kind = {"works": "passed", "broken": "failed"}.get(str(verdict), "unknown")
-    return f"<span class='badge {kind}'>{esc(verdict)}</span>"
-
-
-def manual_entry(store: Store, entry_id: str) -> str:
-    entry = store.manual(entry_id)
-    if not entry:
-        return page(f"manual {entry_id}", banner("no such manual session",
-                                                " - it was never registered, or its file cannot be read"))
-    versions = entry.get("versions") or {}
-    body = [f"<h2>Manual session <code>{esc(entry_id)}</code> {badge(entry.get('state'))}</h2>"]
-    body.append(facts([
-        ("box", f"<code>{esc(entry.get('box'))}</code>"),
-        ("operator", esc(entry.get("operator"))),
-        ("started", esc(entry.get("started"))),
-        ("ended", esc(entry.get("ended"))),
-        ("state", badge(entry.get("state"))),
-        ("items", f"<code>{esc(', '.join(entry.get('items') or []))}</code>"),
-    ]))
-    if versions:
-        body.append("<h2>Version evidence at registration</h2>")
-        body.append(table(["package", "installed", "commit"],
-                          [[esc(package), f"<code>{esc(item.get('installed'))}</code>",
-                            f"<code>{esc(item.get('commit'))}</code>"]
-                           for package, item in versions.items()]))
-    body.append(f"<details><summary>{esc(entry.get('versions_command') or version_evidence_text())}"
-                f" - verbatim</summary><pre>{esc(entry.get('versions_raw'))}</pre></details>")
-    if entry.get("witnesses"):
-        body.append("<h2>Witnesses collected during the session</h2><pre>"
-                    + esc("\n".join(f"{k}: {v}" for k, v in entry["witnesses"].items())) + "</pre>")
-    body.append("<h2>Findings</h2>")
-    finding_rows = [[f"<code>{esc(item_id)}</code>", verdict_badge(verdict),
-                     esc((entry.get("notes") or {}).get(item_id))]
-                    for item_id, verdict in sorted((entry.get("verdicts") or {}).items())]
-    if finding_rows:
-        body.append(table(["item", "verdict", "note"], finding_rows))
-    else:
-        body.append("<p class=note>No finding recorded yet: this is a session in progress, not a result.</p>")
-    body.append("<form method=post action=\"/manual/" + esc(entry_id) + "/record\" class=panel>"
-                "<input name=item placeholder='item id' size=40 required> "
-                "<select name=verdict><option>works</option><option>broken</option>"
-                "<option>cannot tell</option></select> "
-                "<input name=note placeholder='what you saw' size=40> "
-                "<button type=submit>record finding</button></form>")
-    if entry.get("state") != "closed":
-        body.append(f"<form method=post action=\"/manual/{esc(entry_id)}/close\">"
-                    "<button type=submit class=secondary>close session (stops the box collector)</button>"
-                    "</form>")
-    body.append(f"<p><a href=\"/bundle/{esc(entry.get('box'))}/{esc(entry.get('evidence_run'))}/\">"
-                "evidence bundle</a></p>")
-    return page(f"manual {entry_id}", "".join(body), subtitle="one observed item")
-
-
-def directory_listing(title: str, base_url: str, names: list[str]) -> str:
-    body = [f"<h2>{esc(title)} <span class=note>({len(names)} files)</span></h2>",
-            "<ul>" + "".join(f"<li><a href=\"{base_url}/{esc(name)}\"><code>{esc(name)}</code></a></li>"
-                             for name in names) + "</ul>"]
-    return page(title, "".join(body), subtitle="files in this directory")
-
-
-def config_page(store: Store, document: dict[str, Any], *, errors: list[str] | None = None,
-                saved: bool = False) -> str:
-    """The hub's settings: what a run needs that no box can answer about itself.
-
-    The honesty rule is the same one the run pages follow.  A field that has never been set is shown as
-    **not set**, next to the default the harness would use instead - not as a value the hub is pretending to
-    have.  A secret is shown as its fingerprint or as not set, never as its characters.  And the page says what
-    it does NOT control, so nobody hunts through forms for the lab allow-list.
-    """
-    from hub import config as hubconfig
-
-    body: list[str] = []
-    if errors:
-        body.append("<div class='banner'><b>not saved</b> - nothing was changed, because a half-applied "
-                    "settings change is how a box ends up pointed at a model that does not exist:"
-                    "<ul>" + "".join(f"<li>{esc(error)}</li>" for error in errors) + "</ul></div>")
-    if saved:
-        body.append(banner("saved.", " The next job pushed to a box carries these values, and that job's run "
-                                    "page records them.", ok=True))
-    path = store.config_path()
-    if document.get("_unreadable"):
-        body.append(f"<div class='banner'>{esc(document['_unreadable'])} - every value below reads as unset, "
-                    "which is what an unreadable file looks like from here.  Fix the file before trusting a "
-                    "run's vision results.</div>")
-    else:
-        body.append(f"<p class=note>Stored at <code>{esc(path)}</code> (mode 0600, on the pooled dataset, so "
-                    "it is in the store's snapshots).  This is the document a box receives as "
-                    "<code>~/gui-testing/config.json</code> before a hub job starts its suite.</p>")
-
-    rows = []
-    for spec in hubconfig.FIELDS:
-        value = hubconfig.dig(document, spec["path"])
-        label = f"{esc(spec['label'])}<br><code>{esc(spec['path'])}</code>"
-        if spec["kind"] == "secret":
-            fingerprint = hubconfig.secret_fingerprint(document, spec["path"])
-            if fingerprint:
-                current = (f"<code>set ({esc(fingerprint)})</code><br>"
-                           "<input type=password name=" + esc(spec["path"]) + " placeholder='replace' "
-                           "autocomplete=off> "
-                           "<label><input type=checkbox name=clear:" + esc(spec["path"]) + "> remove</label>")
-            else:
-                current = ("<em>not set</em><br><input type=password name=" + esc(spec["path"]) +
-                           " placeholder='set' autocomplete=off>")
-        elif spec["kind"] == "choice":
-            options = "".join(f"<option value='{esc(choice)}'{selected(value, choice)}>"
-                              f"{esc(choice or '(harness default)')}</option>"
-                              for choice in spec["choices"])
-            current = f"<select name={esc(spec['path'])}>{options}</select>"
-        else:
-            shown = "" if value is None else value
-            current = f"<input name={esc(spec['path'])} value=\"{esc(shown)}\" size=32>"
-            if value is None:
-                current += (f"<br><span class=note>not set - the harness uses its own default"
-                            + (f" ({esc(spec['default'])})" if spec.get("default") else "") + "</span>")
-        rows.append([label, current, f"<span class=note>{esc(spec['help']) or '&nbsp;'}</span>"])
-    body.append("<h2>Settings</h2>")
-    body.append(table(["setting", "value", "what it is for"], rows))
-    body.append("<form method=post action=\"/config\"><button type=submit>save settings</button> "
-                "<span class=note>blank removes a setting; the provider's address must be non-empty for "
-                "the selected provider, and the page says so rather than saving a run that would fail</span>"
-                "</form>")
-
-    body.append("<h2>Not settable here, on purpose</h2><ul>"
-                "<li><b>the lab address allow-list</b> (<code>hub/store.py: ALLOWED_HOST_PATTERNS</code>) - the "
-                "boundary that decides which machine the hub will ever ssh to, changed in reviewed code, not "
-                "through a form</li>"
-                "<li><b>a box's sudo passphrase</b> - submitted with the job, held in that job's 0600 file, "
-                "dropped when the job ends; it is not a hub setting</li>"
-                "<li><b>the store root and mount points</b> - <code>GUI_TESTING_HUB_ROOT</code> in "
-                "<code>/etc/guitesting-hub/env</code>, because moving the store is a filesystem operation that "
-                "a web form cannot do safely</li></ul>")
-
-    body.append("<h2>What a box receives</h2><pre>"
-                f"{esc(json.dumps(hubconfig.redact(document), indent=2, sort_keys=True))}</pre>"
-                f"<p class=note>Redacted: secrets never leave the store over HTTP.  The ssh push to a lab box "
-                f"carries the whole document, because the box's harness is what reads the key.  Hash of the "
-                f"redacted document: <code>{esc(hubconfig.document_sha256(document))}</code>, which is recorded "
-                "in every run this hub starts.</p>")
-    seen_by_run = json.dumps(hubconfig.summary(document), sort_keys=True)
-    body.append(f"<p class=note>As a run sees it: {esc(seen_by_run)}</p>")
-    return page("settings", "".join(body), subtitle="the rig every job runs against")
-
-
-def selected(value: Any, choice: Any) -> str:
-    return " selected" if (value or "") == (choice or "") else ""

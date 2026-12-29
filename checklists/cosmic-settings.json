@@ -1,0 +1,432 @@
+{
+  "suite": "cosmic-settings",
+  "source": "https://github.com/pop-os/cosmic-settings/blob/master/TESTING.md",
+  "parsed_from": "docs/cosmic-settings-checklist.md (## Item map)",
+  "items": [
+    {
+      "n": 1,
+      "section": "Network & Wireless - Wi-Fi",
+      "checkbox": "disconnect from and connect to a network",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "the Wi-Fi connect/disconnect item would take the hub's own network away mid-run: no runner that survives its own network being switched off.",
+      "decided": "2026-12-28",
+      "needs": "a runner that survives its own network being switched off, or a second control path"
+    },
+    {
+      "n": 2,
+      "section": "Bluetooth",
+      "checkbox": "device connects",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**blocked**: adapter is powered (`Powered: yes`) but `bluetoothctl devices` is empty - nothing is paired or in range"
+    },
+    {
+      "n": 3,
+      "section": "Bluetooth",
+      "checkbox": "paired device disconnect & reconnect",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**blocked** as above"
+    },
+    {
+      "n": 4,
+      "section": "Bluetooth",
+      "checkbox": "paired device forget & reconnect",
+      "mode": "automated",
+      "items": [
+        "appearance.color_mode_applies_per_app_type"
+      ],
+      "test": "tests/cosmic-settings/test_appearance_mode.py",
+      "decision": "",
+      "decided": "",
+      "needs": "**blocked** as above"
+    },
+    {
+      "n": 5,
+      "section": "Desktop - Wallpaper",
+      "checkbox": "clicking a different wallpaper switches to it immediately",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**"
+    },
+    {
+      "n": 6,
+      "section": "Desktop - Wallpaper",
+      "checkbox": "leaving the page and coming back does not change the wallpaper",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**"
+    },
+    {
+      "n": 7,
+      "section": "Desktop - Appearance",
+      "checkbox": "dark/light: COSMIC app switches immediately, GNOME app after restart",
+      "mode": "automated",
+      "items": [
+        "desktop.panel_autohide_immediate"
+      ],
+      "test": "tests/cosmic-settings/test_panel_autohide.py",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable** (slow: the restart half needs a second pass)"
+    },
+    {
+      "n": 8,
+      "section": "Desktop - Appearance",
+      "checkbox": "accent colour",
+      "mode": "automated",
+      "items": [
+        "desktop.panel_autohide_immediate"
+      ],
+      "test": "tests/cosmic-settings/test_panel_autohide.py",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**"
+    },
+    {
+      "n": 9,
+      "section": "Desktop - Appearance",
+      "checkbox": "roundness, and that it does not change colour mode",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**"
+    },
+    {
+      "n": 10,
+      "section": "Desktop - Appearance",
+      "checkbox": "interface density",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**"
+    },
+    {
+      "n": 11,
+      "section": "Desktop - Panel (2) and Dock",
+      "checkbox": "enable tiling; \"automatically hide panel\" takes effect immediately",
+      "mode": "automated",
+      "items": [
+        "desktop.dock_autohide_immediate"
+      ],
+      "test": "tests/cosmic-settings/test_dock_autohide.py",
+      "decision": "",
+      "decided": "",
+      "needs": "**automated, passed on 24.04 and 26.04** (`test_panel_autohide.py`)"
+    },
+    {
+      "n": 12,
+      "section": "Desktop - Panel (2) and Dock",
+      "checkbox": "disable tiling; maximize a window; auto-hide still immediate",
+      "mode": "automated",
+      "items": [
+        "desktop.dock_autohide_immediate"
+      ],
+      "test": "tests/cosmic-settings/test_dock_autohide.py",
+      "decision": "",
+      "decided": "",
+      "needs": "**automated, passed on both**"
+    },
+    {
+      "n": 13,
+      "section": "Desktop - Panel (2) and Dock",
+      "checkbox": "enable tiling; \"automatically hide dock\" immediate",
+      "mode": "automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automated, passed on both** (`test_dock_autohide.py`)"
+    },
+    {
+      "n": 14,
+      "section": "Desktop - Panel (2) and Dock",
+      "checkbox": "disable tiling; maximize; dock auto-hide immediate",
+      "mode": "automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automated, passed on both**"
+    },
+    {
+      "n": 15,
+      "section": "Desktop - Panel (2) and Dock",
+      "checkbox": "changing position on screen",
+      "mode": "automated",
+      "items": [
+        "displays.rearrange_by_dragging"
+      ],
+      "test": "tests/cosmic-settings/test_display_rearrange.py",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**"
+    },
+    {
+      "n": 16,
+      "section": "Desktop - Panel (2) and Dock",
+      "checkbox": "all Style settings take effect as expected",
+      "mode": "automated",
+      "items": [
+        "displays.rearrange_by_dragging"
+      ],
+      "test": "tests/cosmic-settings/test_display_rearrange.py",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**, and it is *N* assertions, not one - the harness must enumerate the controls it found on the page"
+    },
+    {
+      "n": 17,
+      "section": "Displays",
+      "checkbox": "plug in a second display; rearrange by dragging",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**. Note the recursion: dragging *changes the layout*, so the click geometry has to be re-read after the drag, not cached."
+    },
+    {
+      "n": 18,
+      "section": "Displays",
+      "checkbox": "display mirroring works",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**"
+    },
+    {
+      "n": 19,
+      "section": "Sound",
+      "checkbox": "output and input volume sliders work independently",
+      "mode": "automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automated** as `added.sound_output_volume`, `added.sound_input_volume`, `added.sound_volumes_independent` (`tests/cosmic-settings/test_sound_volume.py`)"
+    },
+    {
+      "n": 20,
+      "section": "Sound",
+      "checkbox": "output balance works and not reset by the volume slider",
+      "mode": "unknown",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "not automated yet: the row prints no number, so the aim has to come from the track's ends and the assertion has to compare channels, not a percent"
+    },
+    {
+      "n": 21,
+      "section": "Sound",
+      "checkbox": "amplification toggles work",
+      "mode": "automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automated** as `added.sound_amplification_switch` and `added.sound_amplification_ceiling` (`tests/cosmic-settings/test_sound_amplification.py`)"
+    },
+    {
+      "n": 22,
+      "section": "Sound",
+      "checkbox": "device profiles change and reflect on the main Sound page",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**"
+    },
+    {
+      "n": 23,
+      "section": "Sound",
+      "checkbox": "applications using sound appear on the Applications sub-page",
+      "mode": "unknown",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**wired** as `added.sound_apps_streams_visible` (`tests/cosmic-settings/test_sound_applications.py`), first run pending"
+    },
+    {
+      "n": 24,
+      "section": "Sound",
+      "checkbox": "application volume/mute affects only the selected stream",
+      "mode": "unknown",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**wired** (volume half) as `added.sound_app_volume_only_selected`; the mute control is unmeasured and stays unwired"
+    },
+    {
+      "n": 25,
+      "section": "Sound",
+      "checkbox": "closing a playback stream removes it from the sub-page",
+      "mode": "unknown",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**wired** as `added.sound_apps_stream_removal`, first run pending"
+    },
+    {
+      "n": 26,
+      "section": "Power & Battery",
+      "checkbox": "changing power mode takes effect and is reflected by the top panel applet",
+      "mode": "automated",
+      "items": [
+        "power.mode_applies_and_shows_in_applet"
+      ],
+      "test": "tests/cosmic-settings/test_power_mode.py",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable** - and this is the item where this harness already has system76-power coverage, so the GUI half and the CLI half meet here"
+    },
+    {
+      "n": 27,
+      "section": "Input Devices - Touchpad",
+      "checkbox": "all click behaviour settings work as expected",
+      "mode": "manual",
+      "items": [
+        "input.touchpad_click_settings_write",
+        "input.touchpad_scroll_settings_write"
+      ],
+      "test": "tests/cosmic-settings/test_touchpad_settings.py",
+      "decision": "finger/touchpad events - manual by decision (2026-12-28, on instruction): dotool injects keyboard and virtual-mouse events, and a virtual mouse is not a touch device; click/scroll behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing these proves a claim about a path no hand ever takes. A uinput multi-touch device was considered and rejected: it would exercise libinput, never the sensor. The settings half (write, read-back, radio-disc witness) stays automated; the effect stays a human check.",
+      "decided": "2026-12-28",
+      "needs": "a human at the touchpad, recording the verdict in a manual entry on the hub"
+    },
+    {
+      "n": 28,
+      "section": "Input Devices - Touchpad",
+      "checkbox": "all scrolling settings work as expected",
+      "mode": "manual",
+      "items": [
+        "input.touchpad_scroll_settings_write"
+      ],
+      "test": "tests/cosmic-settings/test_touchpad_settings.py",
+      "decision": "two-finger/natural scrolling behaviour - manual by decision (2026-12-28, on instruction), for the same measured reason as item 27: dotool injects keyboard and virtual-mouse events, and scrolling behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing this proves a claim about a path no hand ever takes. The settings half (write, read-back, radio-disc witness) stays automated; the 'as expected' half is a person's judgement about the hardware stack.",
+      "decided": "2026-12-28",
+      "needs": "a human at the touchpad, recording the verdict in a manual entry on the hub"
+    },
+    {
+      "n": 29,
+      "section": "Applications",
+      "checkbox": "changing the default terminal affects Super-T",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**"
+    },
+    {
+      "n": 30,
+      "section": "Applications",
+      "checkbox": "global shortcuts in X11 applications work (e.g. Discord)",
+      "mode": "user-stand-in",
+      "items": [
+        "applications.default_terminal",
+        "applications.x11_global_shortcut"
+      ],
+      "test": "tests/cosmic-settings/test_default_terminal.py",
+      "decision": "the global-shortcut item names an application (Discord). The harness's own Xlib grabber (probes/x11_grab_witness.py, chord Super+Ctrl+Alt+F10, chosen to dodge the wlroots VT-switch family) proves the compositor delivers the chord; the application-shaped version the box's owner uses by hand is OBS Studio start/stop recording, recorded as a substitute and never reported as the checklist's example app.",
+      "decided": "2026-12-28",
+      "needs": "a first-boot measurement of OBS on a lab box: the wizard, global.ini chords, and a recording-file witness"
+    },
+    {
+      "n": 31,
+      "section": "Time & Language - Date & Time",
+      "checkbox": "changing time zone works",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**"
+    },
+    {
+      "n": 32,
+      "section": "Time & Language - Date & Time",
+      "checkbox": "24-hour time takes effect in the Settings preview, the top panel and the lock screen",
+      "mode": "automated",
+      "items": [
+        "time.twenty_four_hour_everywhere",
+        "time.seconds_in_preview_and_panel"
+      ],
+      "test": "tests/cosmic-settings/test_time_format.py",
+      "decision": "two of the three halves are asserted (Settings preview and top panel); the lock-screen half stays recorded as not witnessed, so the bundle cannot be read as more than it is.",
+      "decided": "2026-12-28",
+      "needs": "a measured lock-screen capture"
+    },
+    {
+      "n": 33,
+      "section": "Time & Language - Date & Time",
+      "checkbox": "seconds take effect in the preview and on the panel",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**"
+    },
+    {
+      "n": 34,
+      "section": "Time & Language - Date & Time",
+      "checkbox": "first day of week takes effect in the Calendar applet",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**"
+    },
+    {
+      "n": 35,
+      "section": "Time & Language - Date & Time",
+      "checkbox": "turning date on/off for the applet works",
+      "mode": "not-automated",
+      "items": [],
+      "test": "",
+      "decision": "",
+      "decided": "",
+      "needs": "**automatable**"
+    },
+    {
+      "n": 36,
+      "section": "System & Accounts - About",
+      "checkbox": "changing hostname works (check terminal prompt)",
+      "mode": "automated",
+      "items": [
+        "system.hostname_changes"
+      ],
+      "test": "tests/cosmic-settings/test_system_hostname.py",
+      "decision": "",
+      "decided": "",
+      "needs": "**automated, passed on 24.04 and 26.04** (`test_system_hostname.py`)"
+    }
+  ]
+}

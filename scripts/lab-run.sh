@@ -34,6 +34,16 @@ if [[ $# -gt 0 ]]; then echo "extra arguments: put all pytest.sh args in one quo
 SSH=(ssh -o ConnectTimeout=25 -o ConnectionAttempts=10 -o ServerAliveInterval=30)
 QUIET=(ssh -o ConnectTimeout=25 -o ConnectionAttempts=3)
 
+# Which of this machine's own links the traffic uses, when the caller states one.  The alternative on a
+# multi-homed hub is a kernel tie-break: measured 2026-12-28, `ip route get <lab box>` chose the copper wire and
+# then the Wi-Fi after that interface was bounced, which would make a run's timings a property of the route
+# table instead of a choice somebody recorded.  Empty means: do not bind, let the route decide, and say nothing.
+if [[ -n "${GUI_TESTING_SSH_BIND:-}" ]]; then
+    SSH+=(-b "$GUI_TESTING_SSH_BIND")
+    QUIET+=(-b "$GUI_TESTING_SSH_BIND")
+    echo "### binding all traffic to source $GUI_TESTING_SSH_BIND"
+fi
+
 # The box's own count of live suites, as a printed value judged here (never a remote exit code: `pgrep -c`
 # prints 0 AND exits 1; brackets so the checking ssh never counts itself - all three rules measured the
 # hard way on 2026-12-27).  deploy.sh's busy check asks a marker FILE; files go stale when runs are cut

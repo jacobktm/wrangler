@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -28,10 +29,110 @@ RUN_ID_SHAPE = re.compile(r"(\d{8}T\d{6}Z-[0-9a-f]{6,12})")
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=25", "-o", "StrictHostKeyChecking=accept-new"]
 
 
-def run_command(argv: list[str], *, env: dict[str, str] | None = None, timeout: int = 3600) -> dict[str, Any]:
+def ssh_options(*, bind: str | None = None) -> list[str]:
+    """ssh arguments for one job's traffic, optionally pinned to a source address."""
+    return [*SSH_OPTIONS, "-b", bind] if bind else list(SSH_OPTIONS)
+
+
+def rsync_transport(options: list[str]) -> str:
+    """rsync's `-e` value.  Safe to join because no option below contains a space."""
+    return "ssh " + " ".join(options)
+
+
+def route_device(target: str, *, bind: str | None = None) -> str:
+    """Which of this machine's own interfaces the kernel would use, and what it says the source will be.
+
+    Asked of the kernel rather than assumed, for a reason measured on 2026-12-28: binding a socket to the copper
+    address did **not** keep the traffic on the copper wire.  With two interfaces holding an address in
+    10.17.88.0/22 and both on-link prefix routes at metric 0, `ip route get <box> from 10.17.90.225` answered
+    `dev wlp129s0` after the copper interface had been bounced, and 60 MB collections ran at the wireless rate
+    whichever source was bound.  So a source address is a statement about the address, and the device is a
+    separate fact that has to be recorded next to it.
+    """
+    host = target.split("@")[-1]
+    argv = ["ip", "route", "get", host] + ([str(bind)] if bind else [])
+    if bind:
+        argv = ["ip", "route", "get", host, "from", bind]
+    done = run_command(argv, timeout=20)
+    match = re.search(r"\bdev\s+(\S+)", done["output"] or "")
+    return match.group(1) if match else ""
+
+
+def tcp_reachable(target: str, *, bind: str | None = None, port: int = 22,
+                  timeout: float = 5.0) -> tuple[bool, str]:
+    """Can this machine open a socket to that box's ssh port - from that source address, if one is given?
+
+    A socket rather than an ssh command: ssh fails for reasons that have nothing to do with the wire (a key the
+    hub has not been given, a host key that changed), and a decision about **which of the hub's own addresses is
+    usable** must not be made on an authentication answer.  This answers the one question the fallback exists
+    for: is this address still a source this machine can use, and is the box reachable through it.
+    """
+    host = target.split("@")[-1]
+    last = ""
+    try:
+        candidates = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except OSError as error:
+        return False, f"{host} does not resolve: {error}"
+    for family, kind, protocol, _, address in candidates:
+        probe = socket.socket(family, kind, protocol)
+        try:
+            probe.settimeout(timeout)
+            if bind:
+                probe.bind((bind, 0))
+            probe.connect(address)
+            return True, ""
+        except OSError as error:
+            last = str(error)
+        finally:
+            probe.close()
+    return False, last or f"no route to {host}"
+
+
+def choose_link(document: dict[str, Any] | None, target: str) -> dict[str, Any]:
+    """Decide, once per job, which of the hub's addresses and interfaces its traffic to this box uses.
+
+    Why this is measured rather than assumed.  The hub has a lab wire, a QA wire and Wi-Fi, and the lab wire and
+    the Wi-Fi both hold an address in 10.17.88.0/22.  Measured on 2026-12-28, `ip route get <lab box>` chose the
+    copper and then the Wi-Fi after the copper was bounced - a tie-break, not a decision - and a bound source
+    address did not change the interface that was used.  "Which wire carried this evidence, and how long was it
+    allowed to take" therefore cannot live in a route table: the hub states an address, asks the kernel which
+    device a socket from that address would use for this box, proves a socket really opens, and puts all three in
+    the run record.  A fallback to the kernel's own choice is recorded too, because a silent one would make a hub
+    fault look like a slow product.
+    """
+    from hub import config as hubconfig
+
+    wanted = str(hubconfig.dig(document or {}, "hub.bind_address") or "").strip()
+    if not wanted:
+        return {"wanted": None, "used": "kernel route", "device": route_device(target), "options": ssh_options(),
+                "note": "no bind address is set on the hub: the kernel's route decided this job's path, as it "
+                        "always can"}
+    device = route_device(target, bind=wanted)
+    reachable, why = tcp_reachable(target, bind=wanted)
+    if reachable:
+        return {"wanted": wanted, "used": wanted, "device": device, "options": ssh_options(bind=wanted),
+                "note": f"every ssh and rsync in this job is bound to source {wanted}; the kernel's route from "
+                        f"that address to this box uses {device or 'an interface the kernel did not name'}"}
+    unbound, unbound_why = tcp_reachable(target)
+    if unbound:
+        return {"wanted": wanted, "used": "kernel route", "device": route_device(target), "options": ssh_options(),
+                "note": f"source {wanted} is not usable right now ({why}); this job fell back to the kernel's "
+                        "route, so its timings are not the wired ones"}
+    return {"wanted": wanted, "used": "none", "device": device, "options": ssh_options(),
+            "note": f"neither source {wanted} ({why}) nor the default route ({unbound_why}) reached {target}"}
+
+
+def run_command(argv: list[str], *, env: dict[str, str] | None = None, timeout: int = 3600,
+                stdin: str | None = None) -> dict[str, Any]:
+    """Run a local command and keep its output as evidence.
+
+    `stdin` exists for one thing: a sudo password going to the box's stdin, the way `scripts/lab-run.sh` does it.
+    A password in the command line would sit in the box's process list for the whole install, and a password in an
+    environment variable of an ssh command reaches nowhere at all unless the server accepts it.
+    """
     started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env)
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env, input=stdin)
         output = (done.stdout or "") + (("\n" + done.stderr) if done.stderr else "")
         return {"argv": argv, "rc": done.returncode, "output": output, "started": started,
                 "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
@@ -40,19 +141,22 @@ def run_command(argv: list[str], *, env: dict[str, str] | None = None, timeout: 
                 "started": started, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
 
 
-def version_evidence(host: str, user: str) -> tuple[str, dict[str, Any]]:
+def version_evidence(host: str, user: str, *, packages: tuple[str, ...] | None = None,
+                     options: list[str] | None = None) -> tuple[str, dict[str, Any]]:
     """The version block, from the box, verbatim plus parsed.
 
     `apt-cache policy` is what the owner asked for as the model, and on this OS its `Installed:` line embeds
     the source commit (`1.12.0~1795559883~24.04~33991c1`), so this single command answers "which build produced
-    these verdicts" without a second system.
+    these verdicts" without a second system.  `packages` lets a caller ask about the packages a suite is actually
+    a claim about; asking the default set and then reporting "the box said nothing about system76-power" would be
+    a collection gap of our own making, not a fact about the box.
     """
-    command = version_evidence_text()
-    done = run_command(["ssh", *SSH_OPTIONS, f"{user}@{host}", command], timeout=120)
+    command = version_evidence_text(packages) if packages else version_evidence_text()
+    done = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}", command], timeout=120)
     return done["output"], parse_apt_policy(done["output"])
 
 
-def witness_snapshot(host: str, user: str) -> dict[str, str]:
+def witness_snapshot(host: str, user: str, *, options: list[str] | None = None) -> dict[str, str]:
     """A handful of system answers for a manual session: cheap, read-only, and the same kind of witness the
     automated items use.  A manual finding recorded against these is a finding against a described machine."""
     queries = {
@@ -66,7 +170,7 @@ def witness_snapshot(host: str, user: str) -> dict[str, str]:
         "date": "date -Is",
     }
     script = "; ".join(f"echo '## {name}'; {command}" for name, command in queries.items())
-    done = run_command(["ssh", *SSH_OPTIONS, f"{user}@{host}", script], timeout=120)
+    done = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}", script], timeout=120)
     answers: dict[str, str] = {}
     current = None
     for line in done["output"].splitlines():
@@ -79,7 +183,8 @@ def witness_snapshot(host: str, user: str) -> dict[str, str]:
 
 
 def ssh_push(target: str, remote_path: str, payload: str, *, env: dict[str, str] | None = None,
-             attempts: int = 3, read_only: bool = False) -> dict[str, Any]:
+             attempts: int = 3, read_only: bool = False,
+             options: list[str] | None = None) -> dict[str, Any]:
     """One ssh transfer of a document, with bounded retries, because the failure mode here is transient.
 
     Measured 2026-12-28: `kex_exchange_identification: read: Connection reset by peer` from the hub to a lab box
@@ -91,13 +196,13 @@ def ssh_push(target: str, remote_path: str, payload: str, *, env: dict[str, str]
     from hub import config as hubconfig
 
     last: dict[str, Any] = {"rc": 255, "stdout": "", "error": "no attempt made"}
+    opts = options or ssh_options()
     for attempt in range(1, attempts + 1):
         if read_only:
-            argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=25",
-                    "-o", "StrictHostKeyChecking=accept-new", target, f"cat {remote_path} 2>/dev/null || true"]
+            argv = ["ssh", *opts, target, f"cat {remote_path} 2>/dev/null || true"]
             done = subprocess.run(argv, capture_output=True, text=True, timeout=120, env=env)
         else:
-            argv = hubconfig.push_argv(target, remote_path)
+            argv = hubconfig.push_argv(target, remote_path, options=opts)
             done = subprocess.run(argv, input=payload, capture_output=True, text=True, timeout=120, env=env)
         error = ((done.stderr or "") + (done.stdout or "")).strip()
         last = {"rc": done.returncode, "stdout": done.stdout or "", "error": error, "attempt": attempt,
@@ -110,7 +215,8 @@ def ssh_push(target: str, remote_path: str, payload: str, *, env: dict[str, str]
 
 
 def remote_value(command: str, target: str, *, timeout: int = 60,
-                 env: dict[str, str] | None = None) -> dict[str, Any]:
+                 env: dict[str, str] | None = None,
+                 options: list[str] | None = None) -> dict[str, Any]:
     """Read **one value** from a box, keeping stdout and stderr apart.
 
     `run_command` deliberately merges the two, because there its output is evidence to be kept verbatim.  For a
@@ -119,7 +225,7 @@ def remote_value(command: str, target: str, *, timeout: int = 60,
     that then "collected" a bundle named `Permission denied (publickey,password).` and called the job recovered.
     A value read must fail on a failed read, which needs the two streams separated.
     """
-    argv = ["ssh", *SSH_OPTIONS, target, command]
+    argv = ["ssh", *(options or ssh_options()), target, command]
     try:
         done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
@@ -130,7 +236,8 @@ def remote_value(command: str, target: str, *, timeout: int = 60,
 
 def push_dut_config(target: str, document: dict[str, Any], *,
                     remote_path: str = "gui-testing/config.json",
-                    env: dict[str, str] | None = None) -> dict[str, Any]:
+                    env: dict[str, str] | None = None, options: list[str] | None = None,
+                    link: dict[str, Any] | None = None) -> dict[str, Any]:
     """Deliver the hub's settings document to a box, over the same ssh channel the run uses.
 
     The values here are the ones no box can answer about itself - where the vision model is, which provider,
@@ -155,7 +262,7 @@ def push_dut_config(target: str, document: dict[str, Any], *,
         return {"pushed": False, "ok": False, "sha256": None, "settings": summary,
                 "note": "no settings saved on the hub: the box's own config.json was left as it was"}
     started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    read = ssh_push(target, "gui-testing/config.json", "", read_only=True)
+    read = ssh_push(target, "gui-testing/config.json", "", read_only=True, options=options)
     try:
         box_document = json.loads(read["stdout"]) if read["stdout"].strip() else {}
     except ValueError:
@@ -166,7 +273,7 @@ def push_dut_config(target: str, document: dict[str, Any], *,
         box_document = {}
     merged = hubconfig.merge_config(document, box_document)
     kept = hubconfig.box_only_sections(document, box_document)
-    done = ssh_push(target, remote_path, json.dumps(merged, indent=2, sort_keys=True))
+    done = ssh_push(target, remote_path, json.dumps(merged, indent=2, sort_keys=True), options=options)
     record = {"pushed": done["rc"] == 0, "ok": done["rc"] == 0,
               "sha256": hubconfig.document_sha256(merged), "hub_sha256": hubconfig.document_sha256(document),
               "settings": summary, "rc": done["rc"], "attempts": done.get("attempt"),
@@ -179,8 +286,227 @@ def push_dut_config(target: str, document: dict[str, Any], *,
                           + (f"; kept the box's own sections: {kept}" if kept else ""))
     else:
         record["note"] = (f"push failed rc={done['rc']} after {done.get('attempt')} attempt(s): this run ran "
-                          f"under the BOX's own config.json, not the hub's; {done['error'][:300]}")
+                          f"under the BOX's own config.json, not the hub's; {done['error'][:300]}"
+                          + (f"; the hub was reaching this box from source {link['used']}" if link else ""))
     return record
+
+
+def resolve_profile(store: Store, host: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The settings document this host should receive, and a record of where each part came from.
+
+    Universal defaults plus that box's overrides - and the record names the overrides, so a run page can say
+    "this box ran with `llm.strata.model` of its own" instead of reprinting settings that came from the defaults.
+    A run whose box had undocumented exceptions is a run whose results cannot be compared with another box's.
+    """
+    from hub import config as hubconfig
+
+    document = store.load_config()
+    overrides = hubconfig.overrides_for(document, host)
+    return hubconfig.effective(document, host), {
+        "profile": host if overrides else "defaults",
+        "host_overrides": hubconfig.flatten_paths(overrides),
+        "hosts_with_settings": hubconfig.host_names(document),
+    }
+
+
+def _checklist_record(repo: Path) -> dict[str, Any]:
+    """Which checklist revision this run is a claim against, as far as this tree can say.
+
+    The upstream files change - checkboxes are added, wording changes, an item stops applying - so "the Sound
+    items passed" is a claim against a particular checklist.  A run records the digest of the manifests the hub
+    had, and how many items each suite listed at the time.  A missing directory is recorded as missing rather than
+    as zero items: "0 of 0 covered" would read like a perfect score.
+    """
+    from hub import checklist
+
+    directory = Path(repo) / "checklists"
+    if not directory.is_dir():
+        return {"digest": "", "suites": {}, "note": "no checklists directory in the hub's tree"}
+    suites: dict[str, Any] = {}
+    for path in sorted(directory.glob("*.json")):
+        if path.stem.startswith("_") or path.stem == "decisions":
+            continue
+        manifest = checklist.load_manifest(directory, path.stem)
+        suites[path.stem] = ({"unreadable": manifest["_unreadable"]} if manifest.get("_unreadable")
+                             else {"items": len(manifest.get("items") or [])})
+    return {"digest": checklist.digest(directory), "suites": suites}
+
+
+def build_check(store: Store, host: str, suite: str, side: str, *, user: str = "system76",
+                 env: dict[str, str] | None = None, options: list[str] | None = None) -> dict[str, Any]:
+    """What this box says it is running, against what this hub declared that side of the pair should be.
+
+    Asked before the box is armed, because a suite that ran on the wrong build is worse than a suite that did
+    not run: its verdicts get filed under a checklist and read as claims about a build that was never touched.
+    A box that will not answer is `unverifiable`, which is recorded and does not stop the job - refusing to run
+    because ssh was moody would turn a hub problem into a missing result.
+    """
+    from hub import builds, config as hubconfig
+
+    document = store.load_config()
+    expected = builds.declared(hubconfig.effective(document, host), suite, side)
+    subject, context = builds.subject_for(suite), builds.context_for(suite)
+    packages = builds.packages_for(suite)
+    command = version_evidence_text(packages)
+    raw, parsed = version_evidence(host, user, packages=packages, options=options)
+    if not parsed:
+        return {"side": side, "verdict": "unverifiable", "expected": expected, "found": {},
+                "subject": subject, "command": command,
+                "detail": ["the box gave no apt-cache policy answer: the run records the build it was believed "
+                           "to be on, and nothing verified it"]}
+    result = builds.compare(expected, parsed, subject=subject, context=context)
+    result.update({"side": side, "command": command, "raw": raw[:4000],
+                   "labels": {name: parsed[name].get("installed") for name in parsed}})
+    return result
+
+
+def reboot_box(host: str, user: str, *, env: dict[str, str] | None = None,
+               options: list[str] | None = None) -> dict[str, Any]:
+    """Reboot through the box's own ladder, and expect the connection to die.
+
+    `scripts/reboot_box.sh` walks the order this project measured (privileged helper, `sudo -n`, password on
+    stdin, and never the raw `reboot -f` without an explicit flag).  An ssh that exits 255 here usually means the
+    box went down, which was the point, so the answer to "did it work" is whether the box comes back - which
+    `wait_for_ssh` decides - and not this exit code.
+    """
+    command = "bash ~/gui-testing/scripts/reboot_box.sh --pass-stdin"
+    password = str((env or {}).get("GUI_TESTING_SSH_PASSWORD") or "")
+    done = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}", command],
+                       env=env, timeout=300, stdin=(password + "\n") if password else "")
+    return {"rc": done["rc"], "tail": done["output"][-600:],
+            "note": "ssh ended as a reboot ends - by the connection dying" if done["rc"] == 255 else ""}
+
+
+def wait_for_ssh(host: str, user: str, *, env: dict[str, str] | None = None, options: list[str] | None = None,
+                 budget: int = 600) -> dict[str, Any]:
+    """Poll until the box answers ssh again, or the budget runs out.
+
+    A socket first and an `ssh true` second: a port can accept while sshd is still coming up, and a box that
+    accepts connections but will not run a command is not back.  No reboot is treated as finished until this
+    returns, because every later step - install, launch, collect - otherwise fails for a reason that has nothing
+    to do with the software under test.
+    """
+    target = f"{user}@{host}"
+    deadline = time.time() + budget
+    tries, answer = 0, ""
+    bind = options[options.index("-b") + 1] if options and "-b" in options else None
+    while time.time() < deadline:
+        tries += 1
+        reachable, why = tcp_reachable(target, bind=bind)
+        if not reachable:
+            answer = why
+            time.sleep(10)
+            continue
+        probe = run_command(["ssh", *(options or ssh_options()), target, "true"], env=env, timeout=45)
+        if probe["rc"] == 0:
+            return {"ok": True, "tries": tries, "note": f"ssh answered after {tries} probe(s)"}
+        answer = probe["output"][-300:]
+        time.sleep(10)
+    return {"ok": False, "tries": tries, "note": f"ssh did not come back within {budget}s: {answer[-300:]}"}
+
+
+def wait_for_session(host: str, user: str, *, env: dict[str, str] | None = None,
+                     options: list[str] | None = None, budget: int = 300) -> dict[str, Any]:
+    """Wait for the box's graphical session, with the box's own script.
+
+    This is the measured lesson from 2026-12-23: a suite launched right after a reboot skips everything at the
+    capability gate ("no Wayland compositor reachable"), and the only clue was a socket timestamp.  A pair job
+    reboots between its two sides, so it has to pay this toll or its second run proves nothing.
+    """
+    env = dict(env or os.environ)
+    env["WAIT_SESSION_TIMEOUT"] = str(budget)
+    done = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}",
+                        "bash ~/gui-testing/scripts/wait_for_session.sh"], env=env, timeout=budget + 120)
+    return {"ok": done["rc"] == 0, "rc": done["rc"], "tail": done["output"][-800:]}
+
+
+def install_build(store: Store, job: dict[str, Any], *, host: str, user: str, suite: str, to_side: str,
+                  env: dict[str, str] | None = None, options: list[str] | None = None) -> dict[str, Any]:
+    """Put the box on the build declared for `to_side`, and prove that it landed.
+
+    Reached only for a job whose submitter ticked the box-switch, and the version always comes from the
+    declaration on the Settings page - the hub does not invent a build to install.  Every rung is recorded: the
+    command, its exit code, the box's version answer before and after, the reboot and the session wait.  A version
+    the archive no longer carries is rc 12 and stops the job with that reason: an A side nobody can install is a
+    fact about the lab, and it is neither a product failure nor a reason to run on the wrong build.
+    """
+    from hub import builds
+
+    expected = builds.declared(store.load_config(), suite, to_side, host=host)
+    subject = builds.subject_for(suite)
+    if not expected.get("version"):
+        return {"ok": False, "rc": 2, "subject": subject, "to_side": to_side, "command": "", "tail": "",
+                "note": f"no version is declared for {subject} on the {builds.SIDE_LABEL[to_side]} side, so there "
+                        "is nothing for the hub to install"}
+    wanted = str(expected["version"])
+    command = f"bash ~/gui-testing/scripts/switch_build.sh {subject}={wanted}"
+    password = str((env or {}).get("GUI_TESTING_SSH_PASSWORD") or "")
+    done = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}", command],
+                       env=env, timeout=1800, stdin=(password + "\n") if password else "")
+    reasons = {
+        0: "installed, and the box re-read its own version as the declared one",
+        2: f"the box has no {subject} stanza to switch",
+        12: f"the archive does not carry {subject}={wanted}: that side cannot be installed on this box",
+        13: "apt refused the install",
+        14: "apt reported success, but the box still reports a different installed version",
+        127: "the box has no scripts/switch_build.sh - it is running a copy of this project older than the "
+             "box-switch, so redeploy it before asking for a pair run",
+    }
+    record: dict[str, Any] = {"ok": done["rc"] == 0, "rc": done["rc"], "subject": subject, "to_side": to_side,
+                              "command": command, "wanted": wanted, "tail": done["output"][-2500:],
+                              "note": reasons.get(done["rc"], f"the switch script exited {done['rc']}")}
+    if not record["ok"]:
+        return record
+    # A component swap is not in effect until the session is running the new binaries, and the reboot is only
+    # finished when the box is back with a session that can take a suite.
+    record["reboot"] = reboot_box(host, user, env=env, options=options)
+    record["ssh"] = wait_for_ssh(host, user, env=env, options=options)
+    if not record["ssh"]["ok"]:
+        record["ok"] = False
+        record["note"] = f"the build was installed and the box rebooted, but ssh did not come back: " \
+                         f"{record['ssh']['note']}"
+        return record
+    record["session"] = wait_for_session(host, user, env=env, options=options)
+    if not record["session"]["ok"]:
+        record["ok"] = False
+        record["note"] = ("the build was installed, but the box did not come back with a usable graphical session "
+                          f"- its own wait script said: {record['session']['tail'][-300:]}")
+    return record
+
+
+def queue_follow_up(store: Store, job: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any] | None:
+    """The second side of an A/B pair, as its own job.
+
+    Two jobs rather than one long one: each side is a separate bundle, a separate checklist claim, and a separate
+    recovery point if the hub is restarted, and the store's one-suite-per-box gate keeps them off each other's
+    desktop.  Only queued when the first side actually produced a collected run - a run that never launched says
+    nothing about a build, and switching the box to compare it against would hide the reason it failed.
+    """
+    from hub import builds
+
+    if not job.get("pair"):
+        return None
+    if not meta.get("run_id"):
+        return None
+    other = "baseline" if builds.side_of(job) == "candidate" else "candidate"
+    follow = {key: value for key, value in job.items()
+              if key in ("host", "user", "password", "suite", "tests")}
+    follow.update({
+        "id": f"job-{time.strftime('%Y%m%dT%H%M%SZ')}-other-side",
+        "state": "queued",
+        "build": other,
+        # The tick that let the hub move the box is what queues the switch with the follow-up; a pair submitted
+        # without it is two runs a person starts themselves, on builds they moved themselves.
+        "switch_build": bool(job.get("switch_build")),
+        "pair": "",
+        "parent_job": job["id"],
+        "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "created_epoch": int(time.time()),
+        "note": f"the {builds.SIDE_LABEL[other]} side of the pair started by {job['id']}"
+                + ("" if job.get("switch_build") else " - the box must be moved to that build by hand first"),
+    })
+    store.create_job(follow)
+    return follow
 
 
 def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]:
@@ -196,12 +522,57 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
         env["GUI_TESTING_SSH_PASSWORD"] = str(job["password"])
     target = f"{user}@{host}"
 
+    # Which of the hub's own links this job crosses, decided once and recorded.  The hub has a lab wire, a QA
+    # wire and Wi-Fi; the lab wire and the Wi-Fi both hold an address in 10.17.88.0/22, and measured on
+    # 2026-12-28 the path the kernel chose for a lab box changed when an interface was bounced.  Everything below
+    # - deploy, the driver, the watcher, the collect - is told the same address, so a collection that took 4 s
+    # rather than 9 s is explained by a stated choice instead of by luck.
+    link = choose_link(store.load_config(), target)
+    if link["used"] != "kernel route":
+        env["GUI_TESTING_SSH_BIND"] = str(link["used"])
+    options = link["options"]
+
     # Recorded before the launch, because it is the only way an interrupted hub can tell the run this job
     # started from whatever ran there before.  `~/.local/share/gui-testing/last-run` is the box's own record of
     # the last bundle it launched - the same pointer lab-run.sh's watcher trusts - and the run name is the log
     # file this launch will write.
+    # ---- which build this run is a claim about, checked before anything is launched
+    from hub import builds
+
+    side = builds.side_of(job)
+    preflight = build_check(store, host, suite, side, user=user, env=env, options=options)
+
+    # A job that ticked the box-switch authorized the hub to move the box to the declared build.  The install
+    # happens before anything is armed, and its own record - command, exit code, version answers, reboot, session
+    # wait - is written to the job whether it worked or not.
+    if preflight["verdict"] == "mismatched" and job.get("switch_build"):
+        move = install_build(store, job, host=host, user=user, suite=suite, to_side=side, env=env, options=options)
+        store.update_job(job["id"], build_switch=move)
+        if move["ok"]:
+            preflight = build_check(store, host, suite, side, user=user, env=env, options=options)
+            preflight["after_switch"] = True
+        else:
+            store.update_job(job["id"], state="failed", build_check=preflight, build_switch=move,
+                             note=f"the box could not be moved to the {builds.SIDE_LABEL[side]} build this suite "
+                                  f"is a claim about: {move['note']}"[:400])
+            return {"error": "build switch failed", "build": preflight, "switch": move,
+                    "host": host, "suite": suite}
+
+    if preflight["verdict"] == "mismatched" and not job.get("force_build"):
+        # Refuse before arming: deploy, the settings push and the driver would all touch a machine that is about
+        # to give evidence about a build it is not running.  The job's own record carries the two versions.
+        hint = builds.install_hint(preflight.get("subject") or builds.subject_for(suite),
+                                   str((preflight.get("expected") or {}).get("version") or ""))
+        store.update_job(job["id"], state="failed", build_check=preflight,
+                         note=f"this box is not on the {builds.SIDE_LABEL[side]} build this suite is a claim "
+                              f"about: {'; '.join(preflight['detail'])[:300]}. Move it yourself ({hint}) or "
+                              "submit with the box-switch ticked, and the hub will do it and record it.")
+        return {"error": "wrong build", "build": preflight, "host": host, "suite": suite}
+    if preflight["verdict"] == "mismatched":
+        preflight["overridden"] = True
+
     pointer_before = remote_value("cat ~/.local/share/gui-testing/last-run 2>/dev/null", target,
-                                  env=env)["value"]
+                                  env=env, options=options)["value"]
     store.update_job(job["id"], run_name=run_name, pointer_before=pointer_before or None)
 
     meta: dict[str, Any] = {
@@ -209,6 +580,10 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
         "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "finished": None,
         "submitted_by_job": job["id"], "steps": [], "versions": {}, "versions_raw": "",
         "versions_command": version_evidence_text(), "run_status": "unknown", "dut_config": {},
+        "link": {"wanted": link["wanted"], "used": link["used"], "device": link.get("device"),
+                 "note": link["note"]},
+        "checklist": _checklist_record(repo),
+        "build": preflight,
     }
 
     deploy = run_command(["bash", "scripts/deploy.sh", target], env=env, timeout=900)
@@ -219,7 +594,7 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     # Settings the box cannot know about its own test rig, delivered before the suite starts, and recorded
     # either way: a verdict about a slider that had to be found by a vision model means nothing unless the run
     # also says which model was asked.
-    meta["dut_config"] = push_dut_config(target, store.load_config(), env=env)
+    meta["dut_config"] = push_dut_config(target, store.load_config(), env=env, options=options, link=link)
 
     driver = run_command(["bash", "scripts/lab-run.sh", target, run_name, tests], env=env, timeout=7200)
     meta["steps"].append({"step": "driver", "rc": driver["rc"], "tail": driver["output"][-1500:]})
@@ -232,22 +607,30 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     if run_id:
         dest = store.run_dir(host, run_id) / "bundle"
         dest.mkdir(parents=True, exist_ok=True)
-        pull = run_command(["rsync", "-a", "-c", "--info=stats1",
+        pull = run_command(["rsync", "-a", "-c", "--info=stats1", "-e", rsync_transport(options),
                             f"{target}:gui-testing/artifacts/{run_id}/", str(dest) + "/"],
                            env=env, timeout=1800)
         meta["steps"].append({"step": "collect", "rc": pull["rc"], "tail": pull["output"][-500:]})
-        log = run_command(["rsync", "-a", "-c", f"{target}:logs/{run_name}.log", str(dest) + "/run.log"],
+        log = run_command(["rsync", "-a", "-c", "-e", rsync_transport(options),
+                           f"{target}:logs/{run_name}.log", str(dest) + "/run.log"],
                           env=env, timeout=300)
         meta["steps"].append({"step": "log", "rc": log["rc"], "tail": log["output"][-200:]})
         manifest = store.read_manifest(host, run_id)
         meta["run_status"] = (manifest or {}).get("status", "unknown")
         meta["summary"] = (manifest or {}).get("summary") or {}
 
-    raw, parsed = version_evidence(host, user)
+    raw, parsed = version_evidence(host, user, options=options)
     meta["versions_raw"], meta["versions"] = raw, parsed
+    # Which side the box is **on now**, as the box itself says.  A pair job leaves the machine on the other build,
+    # and the next run's expectation depends on that, so it is a fact about the machine worth recording rather
+    # than something the next person has to guess.
+    meta["left_on"] = builds.which_side(store.load_config(), suite, parsed, host=host)
     (store.run_dir(host, run_id or "unidentified") / "versions.txt").write_text(raw, encoding="utf-8")
 
     store.save_run(host, run_id or f"job-{job['id']}", meta)
+    follow = queue_follow_up(store, job, meta)
+    if follow:
+        meta["follow_up_job"] = follow["id"]
     return meta
 
 
@@ -266,7 +649,9 @@ def recover_run(store: Store, job: dict[str, Any]) -> dict[str, Any]:
     under this job's name.
     """
     target = f"{job.get('user') or 'system76'}@{job['host']}"
-    read = remote_value("cat ~/.local/share/gui-testing/last-run 2>/dev/null", target)
+    link = choose_link(store.load_config(), target)
+    options = link["options"]
+    read = remote_value("cat ~/.local/share/gui-testing/last-run 2>/dev/null", target, options=options)
     if read["rc"] != 0:
         return {"ok": False, "note": f"cannot read the box's pointer (rc={read['rc']}): {read['error'][:200]}"}
     pointer = read["value"]
@@ -284,13 +669,13 @@ def recover_run(store: Store, job: dict[str, Any]) -> dict[str, Any]:
     run_id = named.group(1)
     dest = store.run_dir(job["host"], run_id) / "bundle"
     dest.mkdir(parents=True, exist_ok=True)
-    pull = run_command(["rsync", "-a", "-c", "--info=stats1",
+    pull = run_command(["rsync", "-a", "-c", "--info=stats1", "-e", rsync_transport(options),
                         f"{target}:gui-testing/artifacts/{run_id}/", str(dest) + "/"], timeout=1800)
     log_name = job.get("run_name") or run_id
-    log_pull = run_command(["rsync", "-a", "-c", f"{target}:logs/{log_name}.log", str(dest) + "/run.log"],
-                           timeout=300)
+    log_pull = run_command(["rsync", "-a", "-c", "-e", rsync_transport(options),
+                            f"{target}:logs/{log_name}.log", str(dest) + "/run.log"], timeout=300)
     manifest = store.read_manifest(job["host"], run_id)
-    raw, parsed = version_evidence(job["host"], job.get("user") or "system76")
+    raw, parsed = version_evidence(job["host"], job.get("user") or "system76", options=options)
     meta = {"run_id": run_id, "host": job["host"], "suite": job.get("suite"), "started": None,
             "finished": None, "submitted_by_job": job["id"], "recovered": True,
             "steps": [{"step": "recover", "rc": pull["rc"], "tail": pull["output"][-500:]},

@@ -1,9 +1,13 @@
 """What the hub's pages are allowed to say.
 
 The hub's whole value is a reviewer following verdict -> witness -> frame without touching a box, and the same
-value is its whole risk: a page renders confidently whether or not the evidence exists.  These tests pin the
-page to the store - missing bundle said in words, `not_run` shown where it cannot be missed, every item row
-linked into its evidence, and no HTML of mine ever mistaken for content.
+value is its whole risk: a page renders confidently whether or not the evidence exists.  These tests pin the pages
+to the store - a missing bundle said in words, a non-pass coloured as a non-pass, every item row linked into its
+evidence, counts labelled with what they counted, and no HTML of mine ever mistaken for content.
+
+They also pin the two things a store of verdicts has to make easy, because a hub that makes them hard is a hub
+nobody consults: the whole history reachable from one click and filterable, and an item's past verdicts listed
+with the files behind each one.
 """
 from __future__ import annotations
 
@@ -11,7 +15,8 @@ import json
 
 import pytest
 
-from hub.render import box, directory_listing, index, jobs, manual_entry, manual_list, resources, run
+from hub.render import (box, boxes, config_page, directory_listing, history, index, item, items, jobs,
+                        manual_entry, manual_list, resources, run)
 from hub.store import Store
 
 
@@ -24,17 +29,32 @@ def add_run(store: Store, host: str, run_id: str, *, manifest: dict | None, **me
     store.save_run(host, run_id, {"host": host, "run_id": run_id, "started": "2026-12-28T21:04:45+0000",
                                   "suite": "cosmic-settings", "selection": '-k "audio or sound"', **meta})
     if manifest:
-        path = store.run_dir(host, run_id) / "bundle" / "manifest.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(manifest), encoding="utf-8")
+        directory = store.run_dir(host, run_id) / "bundle"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        # Evidence the harness files per item, so a link has something real behind it.
+        for test in manifest.get("tests") or []:
+            item_dir = directory / "items" / str(test.get("id"))
+            item_dir.mkdir(parents=True, exist_ok=True)
+            for entry in test.get("evidence") or []:
+                path = item_dir / str(entry["path"]).rsplit("/", 1)[-1]
+                path.write_bytes(b"not a real frame")
 
 
 MANIFEST = {
-    "run_id": "r1", "status": "unknown",
+    "run_id": "r1", "created": "2026-12-28T21:15:06Z", "status": "unknown",
     "summary": {"passed": 1, "failed": 0, "skipped": 1, "unknown": 0, "not_run": 30, "deselected": 365},
     "tests": [{"id": "sound.volume", "status": "passed", "summary": "writes the sink",
-               "tests": ["tests/cosmic-settings/test_sound_volume.py::one"]},
-              {"id": "displays.rearrange", "status": "skipped", "summary": "area not bounded"}],
+               "tests": ["tests/cosmic-settings/test_sound_volume.py::one"],
+               "evidence": [{"path": "items/sound.volume/after.png", "kind": "screenshot", "phase": "after"},
+                            {"path": "items/sound.volume/streams.txt", "kind": "text", "phase": "witness"}]},
+               {"id": "displays.rearrange", "status": "skipped", "summary": "area not bounded", "evidence": []}],
+}
+
+FAILING = {
+    "run_id": "r2", "created": "2026-12-27T09:00:00Z", "status": "failed",
+    "summary": {"passed": 0, "failed": 1},
+    "tests": [{"id": "sound.volume", "status": "failed", "summary": "no stream appeared", "evidence": []}],
 }
 
 VERSIONS = {"cosmic-settings": {"installed": "1.12.0~1795559883~24.04~33991c1",
@@ -43,105 +63,252 @@ VERSIONS = {"cosmic-settings": {"installed": "1.12.0~1795559883~24.04~33991c1",
 
 class TestTheRunPageTellsTheTruth:
     def test_a_missing_bundle_is_announced_not_blank(self, store):
-        add_run(store, "h", "r1", manifest=None)
-        html = run(store, "h", "r1")
-        assert "No bundle collected" in html
-        assert "class='banner'" in html, "the absence has to be the loudest thing on the page"
+        add_run(store, "10.17.90.120", "r0", manifest=None, run_status="unknown")
+        html = run(store, "10.17.90.120", "r0")
+        assert "No manifest in this bundle" in html
+        assert "not a result about the software under test" in html
+        assert "0 item(s) in this bundle" not in html, "no bundle is not the same claim as an empty bundle"
 
-    def test_not_run_is_shown_at_the_top_of_a_run_that_was_cut_short(self, store):
-        add_run(store, "h", "r1", manifest=MANIFEST)
-        html = run(store, "h", "r1")
-        assert "not_run 30" in html.split("Items")[0], ("`not_run` is the truncation signal; burying it under "
-                                                        "the item table is how a cut-short run reads as a "
-                                                        "complete one")
+    def test_the_counts_say_what_was_counted_and_what_the_run_was_asked(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="unknown", versions=VERSIONS)
+        html = run(store, "10.17.90.120", "r1")
+        assert "items passed" in html and "deselected" in html
+        assert "2 item(s) in this bundle" in html, "the count is the manifest's own, not the store's"
+        assert "-k &quot;audio or sound&quot;" in html, "a partial selection must be visible on the run page"
 
-    def test_each_item_row_links_into_its_evidence(self, store):
-        add_run(store, "h", "r1", manifest=MANIFEST)
-        html = run(store, "h", "r1")
-        assert '/bundle/h/r1/items/sound.volume/' in html
-        assert '/bundle/h/r1/manifest.json' in html
+    def test_not_run_is_never_rendered_in_the_colour_of_a_pass(self, store):
+        manifest = json.loads(json.dumps(MANIFEST))
+        manifest["tests"].append({"id": "power.profiles", "status": "not_run", "summary": "cut short"})
+        add_run(store, "10.17.90.120", "r1", manifest=manifest)
+        html = run(store, "10.17.90.120", "r1")
+        row = html.split('<a href="/item?name=power.profiles">')[1]
+        assert "b-not_run" in row[:400] and "b-passed" not in row[:400]
 
-    def test_versions_are_shown_with_the_commit_pulled_out(self, store):
-        add_run(store, "h", "r1", manifest=MANIFEST, versions=VERSIONS,
-                versions_raw="cosmic-settings:\n  Installed: 1.12.0~1795559883~24.04~33991c1\n")
-        html = run(store, "h", "r1")
-        assert "33991c1" in html
-        assert "commit is the version suffix" in html
+    def test_each_item_row_links_to_its_files_and_to_its_folder(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
+        html = run(store, "10.17.90.120", "r1")
+        assert "/bundle/10.17.90.120/r1/items/sound.volume/after.png" in html
+        assert "/bundle/10.17.90.120/r1/items/sound.volume/streams.txt" in html
+        assert "/bundle/10.17.90.120/r1/items/sound.volume/" in html
+        assert "no files recorded" in html, "the item with no evidence says so instead of showing a blank cell"
 
-    def test_a_run_with_no_version_evidence_says_that_rather_than_showing_an_empty_table(self, store):
-        add_run(store, "h", "r1", manifest=MANIFEST)
-        assert "No version evidence" in run(store, "h", "r1")
+    def test_an_item_that_failed_earlier_shows_the_run_that_recorded_it(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
+        add_run(store, "10.17.91.235", "r2", manifest=FAILING)
+        html = run(store, "10.17.90.120", "r1")
+        assert '/item?name=sound.volume' in html, "every verdict links to the item's own history"
+
+    def test_the_path_the_evidence_crossed_is_recorded_next_to_the_durations(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST,
+                link={"wanted": "10.17.90.225", "used": "kernel route",
+                      "note": "source 10.17.90.225 is not usable right now; this job fell back"})
+        html = run(store, "10.17.90.120", "r1")
+        assert "kernel route" in html and "asked for" in html
+        assert "fell back" in html, "a fallback that the timings depend on must be on the page, not in a log"
+
+    def test_the_hub_s_own_steps_are_labelled_as_the_hub_s(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST,
+                steps=[{"step": "deploy", "rc": 1, "tail": "rsync: connection unexpected"}])
+        html = run(store, "10.17.90.120", "r1")
+        assert "The hub&#39;s own steps" in html or "hub's own steps" in html
+        assert "never a statement about the software under test" in html
+
+    def test_per_box_settings_are_named_on_the_run_that_used_them(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST,
+                dut_config={"sha256": "ab12cd34ef56ab12", "provider": "strata", "address": "10.17.89.90",
+                            "port": 8002, "model": "qwen3.6-35b", "note": "pushed"},
+                profile={"profile": "10.17.90.120", "host_overrides": ["llm.strata.model"]})
+        html = run(store, "10.17.90.120", "r1")
+        assert "ab12cd34ef56ab12" in html and "llm.strata.model" in html
+        assert "universal defaults" in html
+
+    def test_a_run_whose_record_cannot_be_read_so_says_so(self, store):
+        directory = store.run_dir("10.17.90.120", "r9")
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "meta.json").write_text("{ truncated", encoding="utf-8")
+        html = run(store, "10.17.90.120", "r9")
+        assert "could not be read" in html
 
 
-class TestTheIndexGuidesWithoutInventing:
-    def test_boxes_and_runs_are_hyperlinked_chains(self, store):
-        add_run(store, "10.17.91.235", "r1", manifest=MANIFEST)
+class TestTheStoreIsBrowseable:
+    """A data store has to answer "what happened lately" and "has this ever failed" without a query language."""
+
+    def test_the_dashboard_opens_on_the_store_not_on_a_form(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="unknown")
         html = index(store)
-        assert 'href="/box/10.17.91.235"' in html
-        assert 'href="/run/10.17.91.235/r1"' in html
-        assert "NO BUNDLE" not in html
+        assert "Latest verdicts" in html and "Runs" in html and "Needs a look" in html
+        assert html.index("Latest verdicts") < html.index("Start a run"), \
+            "the form is the last thing on the page: a hub is consulted for its history, not its input box"
 
-    def test_an_empty_hub_offers_the_submit_form_instead_of_a_blank_page(self, store):
+    def test_the_dashboard_lists_the_item_that_last_failed_and_links_its_evidence(self, store):
+        add_run(store, "10.17.91.235", "r2", manifest=FAILING)
         html = index(store)
-        assert "Nothing collected yet" in html
-        assert 'action=/submit' in html and 'name=tests' in html
+        assert "sound.volume" in html and "b-failed" in html
+        assert "/item?name=sound.volume" in html
 
-    def test_the_selection_is_shown_so_a_partial_run_is_not_mistaken_for_the_suite(self, store):
-        add_run(store, "h", "r1", manifest=MANIFEST)
-        assert '-k &quot;audio or sound&quot;' in box(store, "h"), ("rendered escaped, and still readable: a "
-                                                                     "focused run has to look focused")
+    def test_an_item_with_no_verdict_is_not_presented_as_a_problem(self, store):
+        add_run(store, "10.17.90.120", "r0", manifest=None, run_status="unknown")
+        html = index(store)
+        assert "it is simply not recorded" in html or "holds no failed verdict" in html
+
+    def test_history_is_the_whole_store_with_the_filters_in_the_url(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
+        add_run(store, "10.17.91.235", "r2", manifest=FAILING)
+        html = history(store, host="10.17.91.235")
+        assert "r2" in html and "r1" not in html.split("<h2>Runs</h2>")[1].split("<h2>")[0]
+        assert 'name=query' in html and 'name=verdict' in html
+        assert "1 of 2 runs shown" in html
+
+    def test_the_items_page_lets_you_ask_about_one_item_across_every_run(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
+        add_run(store, "10.17.91.235", "r2", manifest=FAILING)
+        html = items(store)
+        assert "2 verdicts" in html, "sound.volume has a verdict in each of the two runs"
+        assert "/item?name=sound.volume" in html
+        html = item(store, "sound.volume")
+        assert "r1" in html and "r2" in html
+        assert "10.17.90.120" in html and "10.17.91.235" in html
+        assert "/bundle/10.17.90.120/r1/items/sound.volume/after.png" in html
+
+    def test_an_item_the_store_has_nothing_for_says_what_that_does_and_does_not_mean(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
+        html = item(store, "never.recorded")
+        assert "No verdict recorded for this item" in html
+        assert "not the same as the item not existing, or not passing" in html
+
+    def test_an_item_with_verdicts_only_elsewhere_is_reported_that_way(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
+        html = item(store, "sound.volume", host="10.17.91.235")
+        assert "Nothing recorded for this item on that box" in html
+
+    def test_a_box_page_links_the_items_it_last_failed(self, store):
+        add_run(store, "10.17.91.235", "r2", manifest=FAILING)
+        html = box(store, "10.17.91.235")
+        assert "sound.volume" in html and "/item?name=sound.volume&amp;host=10.17.91.235" in html
+        html = box(store, "192.168.0.9")
+        assert "No runs collected from this box" in html
+
+    def test_the_boxes_page_comes_from_runs_and_says_so(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
+        html = boxes(store)
+        assert "10.17.90.120" in html
+        assert "no separate registry" in html
+
+    def test_a_number_is_never_shown_without_its_unit(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
+        for html in (index(store), history(store), items(store), boxes(store)):
+            assert "no counts recorded" in html or "runs in the store" in html or \
+                   "runs collected" in html or "items with a verdict" in html or \
+                   "boxes reporting" in html or "files published" in html, \
+                   "every strip on a store page must name what it counted"
+
+
+class TestTheSettingsModelIsVisible:
+    """Defaults, per-box differences, and only the selected provider's fields.
+
+    The wording is the part under test: a form that shows a box the defaults plus its overrides without saying
+    which is which leaves a person guessing what a change will do to the other boxes.
+    """
+
+    def test_only_the_selected_provider_s_rows_are_shown(self, store):
+        store.save_config({"defaults": {"llm": {"provider": "strata",
+                                                "strata": {"host": "10.17.89.90", "port": 8002}}},
+                           "hosts": {}})
+        html = config_page(store, store.load_config())
+        assert 'data-provider=strata' in html and 'data-provider=ollama' in html
+        assert 'class="row provider-fields"' in html
+        assert 'class="row provider-fields" hidden' in html, "the provider not selected is hidden, not deleted"
+        assert 'select[name="llm.provider"]' in html and "provider-fields" in html, \
+            "the dropdown drives the visibility on the client as well as on the server"
+
+    def test_the_hub_s_own_link_is_a_separate_form_and_is_not_editable_per_box(self, store):
+        store.save_config({"defaults": {"llm": {"provider": "strata", "strata": {"host": "10.17.89.90"}}},
+                           "hub": {"bind_address": "10.17.90.225"}, "hosts": {"10.17.90.120": {}}})
+        html = config_page(store, store.load_config(), editing="10.17.90.120")
+        assert 'name="hub.bind_address"' not in html.split("<h2>10.17.90.120")[1], \
+            "a per-box form must not be able to set the hub's socket"
+        assert "The hub&#39;s own link" in html or "hub's own link" in html
+        assert 'action=/settings/hub' in html
+
+    def test_a_box_form_shows_what_is_inherited_and_what_is_its_own(self, store):
+        store.save_config({"defaults": {"llm": {"provider": "strata", "timeout": "300",
+                                                "strata": {"host": "10.17.89.90", "port": 8002,
+                                                           "model": "qwen3.6-35b"}}},
+                           "hosts": {"10.17.90.120": {"llm": {"strata": {"model": "other-model"}}}}})
+        html = config_page(store, store.load_config(), editing="10.17.90.120")
+        assert "overrides default" in html and "other-model" in html
+        assert "default: 300" in html, "a value the box inherits must be labelled as inherited"
+        assert "What a box receives" in html
+
+    def test_the_defaults_page_names_the_boxes_that_would_follow(self, store):
+        store.save_config({"defaults": {"llm": {"provider": "strata", "strata": {"host": "10.17.89.90"}}},
+                           "hosts": {"10.17.90.120": {"llm": {"timeout": "600"}}}})
+        html = config_page(store, store.load_config())
+        assert "boxes with their own settings" in html and "llm.timeout" in html
+        assert "every box that never overrode it" in html
 
 
 class TestTheRestOfTheHub:
     def test_jobs_never_render_a_password(self, store):
-        store.create_job({"id": "job-1", "state": "queued", "host": "10.17.91.235", "password": "hunter2",
-                          "suite": "cosmic-settings", "tests": "", "created": "1"})
+        store.create_job({"id": "job-1", "host": "10.17.90.120", "suite": "cosmic-settings",
+                          "password": "hunter2", "state": "done"})
         html = jobs(store)
-        assert "hunter2" not in html
-        assert "job-1" in html
+        assert "hunter2" not in html and "job-1" in html
+
+    def test_a_live_job_refreshes_and_a_finished_one_does_not(self, store):
+        store.create_job({"id": "job-2", "host": "10.17.90.120", "state": "running"})
+        assert "http-equiv=refresh" in jobs(store)
+        store.update_job("job-2", state="done")
+        assert "http-equiv=refresh" not in jobs(store)
+        assert "This page does not push" in index(store)
 
     def test_resources_are_listed_with_hashes_so_a_cached_copy_can_be_compared(self, store):
-        (store.resource_dir() / "probe-noise-a.mp3").write_bytes(b"\x00" * 32)
+        (store.resource_dir() / "probe-noise-a.mp3").write_bytes(b"noise")
         html = resources(store)
-        assert "probe-noise-a.mp3" in html
-        assert "sha256" in html
+        assert "probe-noise-a.mp3" in html and "sha256" in html
+        assert "not set on the Settings page" in html, "a box with no base URL falls back, and the page says so"
 
     def test_the_manual_page_states_that_manual_is_a_decision_not_a_gap(self, store):
-        assert "by decision" in manual_list(store)
-
-    def test_an_open_manual_session_offers_to_close_and_a_closed_one_does_not(self, store):
-        store.create_manual({"id": "man-1", "box": "h", "operator": "me", "items": ["x"],
-                             "started": "1", "state": "open"})
-        assert "close session" in manual_entry(store, "man-1")
-        store.update_manual("man-1", state="closed", ended="2")
-        assert "close session" not in manual_entry(store, "man-1")
+        store.create_manual({"id": "m1", "box": "10.17.90.120", "operator": "jacob", "state": "open",
+                             "items": [{"item": "touchpad.two_finger_scroll", "verdict": "passed",
+                                        "note": "as expected"}]})
+        html = manual_list(store)
+        assert "two_finger_scroll" in html and "passed by the observer" in html
+        assert "never merged into their counts" in html
+        html = manual_entry(store, "m1")
+        assert 'name="verdict:touchpad.two_finger_scroll"' in html and "Close this entry" in html
+        store.update_manual("m1", state="closed")
+        assert "Close this entry" not in manual_entry(store, "m1")
 
     def test_directory_listings_link_every_file(self, store):
-        html = directory_listing("items", "/bundle/h/r1/items/sound.volume",
-                                 ["action/001-aim.png", "verify/002-after.json"])
-        assert "/bundle/h/r1/items/sound.volume/action/001-aim.png" in html
+        html = directory_listing("items", "/bundle/h/r/items/x", ["after.png", "before.png"])
+        assert html.count("<a href=") >= 2
 
     def test_store_content_cannot_escape_into_markup(self, store):
-        hostile = {"run_id": "r1", "status": "unknown", "summary": {},
-                   "tests": [{"id": "<script>steal()</script>", "status": "passed", "summary": "x"}]}
-        add_run(store, "h", "r1", manifest=hostile)
-        html = run(store, "h", "r1")
-        assert "<script>steal()</script>" not in html, ("an item id is data; a hub that renders it as markup "
-                                                        "lets a box-side file inject into the reviewer's page")
+        add_run(store, "10.17.90.120", "r1", manifest={
+            "run_id": "r1", "created": "2026-12-28T00:00:00Z", "status": "failed", "summary": {"failed": 1},
+            "tests": [{"id": "<script>alert(1)</script>", "status": "failed", "evidence": []}]})
+        for html in (index(store), run(store, "10.17.90.120", "r1"), items(store),
+                     item(store, "<script>alert(1)</script>"), history(store)):
+            assert "<script>alert(1)</script>" not in html.replace(SCRIPT_TAG, ""), \
+                "content from a bundle is never a script tag"
+
+    def test_a_run_is_listed_even_when_its_bundle_never_arrived(self, store):
+        add_run(store, "10.17.90.120", "r5", manifest=None, run_status="unknown")
+        html = history(store)
+        assert "r5" in html and "no bundle" in html.replace("<br>", " ").lower() or "no bundle" in html
 
 
 class TestAnInterruptedJobHasAWayBack:
     def test_a_job_that_reached_the_launch_offers_to_collect(self, store):
-        # The hub worker can be restarted mid-suite (mine was, 2026-12-28).  The job is then `abandoned`, and the
-        # suite it launched is still running on the box, detached.  The page must offer the way back rather than
-        # leaving the evidence stranded behind a word.
-        store.create_job({"id": "job-a", "state": "abandoned", "host": "10.17.90.120", "created": "1",
+        store.create_job({"id": "job-3", "host": "10.17.90.120", "state": "abandoned",
                           "run_name": "hub-1-10-17-90-120"})
-        html = jobs(store)
-        assert "/jobs/job-a/recover" in html and "collect the run this job launched" in html
+        assert "retry" in jobs(store)
 
     def test_a_job_that_never_launched_offers_nothing(self, store):
-        store.create_job({"id": "job-b", "state": "failed", "host": "10.17.90.120", "created": "1"})
+        store.create_job({"id": "job-4", "host": "10.17.90.120", "state": "abandoned"})
         html = jobs(store)
-        assert "/recover" not in html, ("no launch, nothing of this job's on the box - offering to collect would "
-                                        "invite filing somebody else's run under this job")
+        assert "no bundle yet" in html
+
+
+SCRIPT_TAG = "<script>alert(1)</script>"

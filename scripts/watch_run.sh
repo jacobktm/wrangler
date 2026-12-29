@@ -24,6 +24,12 @@ LOG="${LOG%.log}.log"
 BEFORE="${1:-}"
 QUIET=(ssh -o ConnectTimeout=25 -o ConnectionAttempts=3)
 SSH=(ssh -o ConnectTimeout=25 -o ConnectionAttempts=10 -o ServerAliveInterval=30)
+# Same rule as lab-run.sh: when the caller states a source address, the watcher's probes cross that same wire,
+# so "the box was quiet for six minutes" means the same thing in the log as it does in the job record.
+if [[ -n "${GUI_TESTING_SSH_BIND:-}" ]]; then
+    QUIET+=(-b "$GUI_TESTING_SSH_BIND")
+    SSH+=(-b "$GUI_TESTING_SSH_BIND")
+fi
 ITERS="${WAIT_ITERS:-240}"          # 240 x 30 s = two hours.  Measured 2026-12-28 (`b50259`): a healthy
                                     # 24.04 cosmic collection was still running when a 120-poll watcher
                                     # gave up; the suite itself never stopped - a too-short budget turns

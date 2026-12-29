@@ -1,0 +1,289 @@
+"""The hub's design system: one stylesheet, one set of building blocks, no build step and no CDN.
+
+Why this file exists separately
+-------------------------------
+The hub is a database of verdicts, and a database you cannot browse is a pile of files.  Every page here is built
+from the same parts - `page`, `badge`, `strip`, `banner`, `table`, `facts` - so that one status means one colour
+and one shape everywhere, and so that a change to the look is one change rather than fifteen.
+
+There is no JavaScript build and no external asset on purpose.  `SCRIPT` is a handful of lines: it filters a
+table as you type and keeps the current time in the footer honest.  A hub that only renders on a machine with a
+network and a node toolchain is a hub that cannot be trusted to report on a network.
+
+The markup obeys the same three rules the harness's reports obey:
+
+* a number is always labelled with what it counted - "30 items passed" and "118 items recorded" are different
+  claims and are shown as different columns;
+* absence is written as absence - "no bundle collected", never "nothing failed", and "not recorded", never
+  "passed";
+* the hub's own failures stay visible and stay its own, and are never allowed to read as a result about a product.
+"""
+
+from __future__ import annotations
+
+import html
+import time
+from typing import Any
+
+# ---------------------------------------------------------------------------------
+# palette and type
+# ---------------------------------------------------------------------------------
+
+#: One status, one colour, everywhere: a verdict that is green on a run page is green in the history table.
+#: The neutral tones carry the states that are **not** verdicts - `not_run` has its own colour precisely so it
+#: cannot be mistaken for `passed`.
+CSS = """
+:root {
+  --bg: #0e1116; --panel: #161b23; --panel-2: #1c2430; --line: #2a3543; --ink: #e6edf3;
+  --ink-dim: #97a6b8; --ink-faint: #6d7d90; --accent: #4f9cf9; --accent-ink: #0b1220;
+  --passed: #3fb950; --failed: #f85149; --skipped: #d29922; --unknown: #8b949e; --notrun: #6f5fc4;
+  --radius: 10px; --gap: 14px; --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 system-ui, sans-serif; }
+a { color: var(--accent); text-decoration: none; }
+a:hover, a:focus { text-decoration: underline; }
+code, pre, .mono { font-family: var(--mono); font-size: 13px; }
+pre { background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius);
+      padding: 10px 12px; overflow: auto; max-height: 26em; }
+header.top { position: sticky; top: 0; z-index: 5; background: #0b0f14;
+             border-bottom: 1px solid var(--line); }
+header.top .bar { display: flex; align-items: center; gap: 18px; padding: 10px 22px; flex-wrap: wrap; }
+.brand { font-weight: 650; letter-spacing: .3px; white-space: nowrap; }
+nav.main { display: flex; gap: 2px; flex-wrap: wrap; }
+nav.main a { padding: 6px 11px; border-radius: 999px; color: var(--ink-dim); font-size: 14px; }
+nav.main a:hover { background: var(--panel-2); color: var(--ink); text-decoration: none; }
+nav.main a[aria-current=page] { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+main { padding: 20px 22px 60px; max-width: 1180px; }
+h1 { font-size: 25px; margin: 0 0 4px; }
+h2 { font-size: 15px; margin: 26px 0 8px; color: var(--ink); text-transform: uppercase;
+     letter-spacing: .08em; }
+h3 { font-size: 15px; margin: 18px 0 6px; }
+p.sub, .note { color: var(--ink-dim); margin: 0 0 14px; }
+.note { font-size: 13px; }
+footer { color: var(--ink-faint); font-size: 12px; margin-top: 34px; border-top: 1px solid var(--line);
+         padding-top: 10px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+        padding: 14px 16px; margin: 0 0 var(--gap); }
+.cards { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fill, minmax(268px, 1fr)); }
+.metric { font-size: 30px; font-weight: 620; line-height: 1.1; }
+.metric small { font-size: 12px; color: var(--ink-dim); font-weight: 500; display: block;
+                text-transform: uppercase; letter-spacing: .07em; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.spacer { flex: 1; }
+table { width: 100%; border-collapse: collapse; margin: 4px 0 10px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line);
+         vertical-align: top; }
+th { color: var(--ink-dim); font-size: 12px; text-transform: uppercase; letter-spacing: .06em;
+     position: sticky; top: 44px; background: var(--bg); }
+tr:hover td { background: #141a22; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+table.compact td, table.compact th { padding: 5px 8px; }
+.badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px;
+         font-weight: 620; border: 1px solid transparent; white-space: nowrap; }
+.b-passed { background: #12261a; color: var(--passed); border-color: #1d3b28; }
+.b-failed { background: #2b1416; color: var(--failed); border-color: #4d1f22; }
+.b-skipped, .b-deselected { background: #2a2110; color: var(--skipped); border-color: #463518; }
+.b-unknown, .b-none { background: #1e242c; color: var(--unknown); border-color: #2f3946; }
+.b-not_run, .b-notrun { background: #1d1b30; color: #a99df0; border-color: #322e52; }
+.b-running { background: #10233a; color: var(--accent); border-color: #1d3c60; }
+.strip { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 0 0 12px; }
+.chip { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 13px;
+        background: var(--panel); color: var(--ink-dim); }
+.chip b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.banner { border-left: 3px solid var(--failed); background: #1b1214; padding: 10px 14px;
+          border-radius: 0 var(--radius) var(--radius) 0; margin: 0 0 var(--gap); }
+.banner.ok { border-left-color: var(--passed); background: #101a13; }
+.banner.info { border-left-color: var(--accent); background: #101720; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0 0 10px;
+         font-size: 14px; }
+.facts dt { color: var(--ink-dim); }
+.facts dd { margin: 0; word-break: break-word; }
+dl.facts { margin: 0; }
+form.inline { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+label { font-size: 12px; color: var(--ink-dim); display: block; margin-bottom: 3px; }
+input[type=text], input[type=search], input[type=password], select, textarea {
+  background: var(--panel-2); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 8px; padding: 7px 9px; font: inherit; }
+input[type=search] { min-width: 240px; }
+input[type=submit], button { background: var(--accent); color: var(--accent-ink); border: 0;
+  border-radius: 8px; padding: 8px 14px; font: inherit; font-weight: 620; cursor: pointer; }
+input[type=submit].quiet, button.quiet { background: var(--panel-2); color: var(--ink);
+  border: 1px solid var(--line); font-weight: 500; }
+details { border: 1px solid var(--line); border-radius: var(--radius); margin: 0 0 10px;
+          background: var(--panel); }
+details > summary { cursor: pointer; padding: 9px 13px; color: var(--ink-dim); font-size: 14px; }
+details[open] > summary { border-bottom: 1px solid var(--line); color: var(--ink); }
+details > *:not(summary) { margin-left: 13px; margin-right: 13px; }
+.timeline { list-style: none; margin: 0; padding: 0; }
+.timeline li { border-left: 2px solid var(--line); padding: 0 0 12px 14px; margin-left: 4px; }
+.timeline li b { display: block; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+.dot-passed { background: var(--passed); } .dot-failed { background: var(--failed); }
+.dot-skipped { background: var(--skipped); } .dot-unknown { background: var(--unknown); }
+.dot-not_run, .dot-notrun { background: var(--notrun); }
+.evid { display: flex; gap: 6px; flex-wrap: wrap; }
+.evid a { border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; font-size: 12px;
+          background: var(--panel-2); }
+.pct { height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; min-width: 70px; }
+.pct > i { display: block; height: 100%; background: var(--passed); }
+.dim { color: var(--ink-dim); }
+.nowrap { white-space: nowrap; }
+.right { text-align: right; }
+img.frame { max-width: 100%; border: 1px solid var(--line); border-radius: var(--radius); }
+@media (prefers-reduced-motion: no-preference) { .live { animation: blink 2.4s infinite; } }
+@keyframes blink { 50% { opacity: .35; } }
+"""
+
+#: Client-side, and only the two things a server-rendered page cannot do by itself: filter a table you are
+#: already looking at, and keep "state as of" honest against the viewer's clock.  Nothing here decides what a
+#: verdict means - that stays in the record and the server.
+SCRIPT = """
+function filterTable(input) {
+  var needle = input.value.trim().toLowerCase();
+  var card = input.closest('.card'); if (!card) { return; }
+  var rows = card.querySelectorAll('table tbody tr'), shown = 0;
+  rows.forEach(function (row) {
+    var hit = !needle || row.textContent.toLowerCase().indexOf(needle) >= 0;
+    row.hidden = !hit; if (hit) { shown++; }
+  });
+  var out = card.querySelector('.filter-count');
+  if (out) { out.textContent = needle ? (shown + ' of ' + rows.length + ' rows match')
+                                       : (rows.length + ' rows'); }
+}
+document.addEventListener('input', function (e) {
+  if (e.target.matches('input[data-filter]')) { filterTable(e.target); }
+});
+"""
+
+NAV = (
+    ("/", "Dashboard"),
+    ("/history", "History"),
+    ("/coverage", "Coverage"),
+    ("/items", "Items"),
+    ("/boxes", "Boxes"),
+    ("/jobs", "Jobs"),
+    ("/manual", "Manual"),
+    ("/resources", "Resources"),
+    ("/settings", "Settings"),
+)
+
+
+def page(title: str, body: str, *, subtitle: str = "", current: str = "",
+         stamp: str | None = None, refresh: int | None = None) -> str:
+    """One full document.
+
+    `current` marks the nav item so a reader always knows which page they are on; `stamp` states when the data
+    behind the page was read, which is the honest version of "live" - a page built from files on disk is a
+    snapshot, and saying the time makes it a dated snapshot rather than an implied live feed.  `refresh` is only
+    used while something is genuinely in flight.
+    """
+    stamp = stamp or time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    links = "".join(
+        f'<a href="{href}"{" aria-current=page" if href == current else ""}>{label}</a>'
+        for href, label in NAV)
+    head = f"<meta http-equiv=refresh content='{refresh}'>" if refresh else ""
+    return f"""<!doctype html>
+<html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
+<title>{esc(title)} · System76 GUI testing hub</title><style>{CSS}</style>{head}
+<body>
+<header class=top><div class=bar>
+  <a class=brand href=/>GUI testing hub</a><nav class=main>{links}</nav>
+</div></header>
+<main><h1>{esc(title)}</h1>{f'<p class=sub>{esc(subtitle)}</p>' if subtitle else ''}
+{body}
+</main>
+<footer>State as of <span class=nowrap>{esc(stamp)}</span> · every verdict on this page was read from a file on
+the hub's storage, never inferred · <span class=mono>system76-power · cosmic-settings</span></footer>
+<script>{SCRIPT}</script></body></html>"""
+
+
+def esc(value: Any) -> str:
+    """Escape for HTML.  `None` becomes an em dash, because an empty cell reads as "no" and a dash reads as
+    "not stated"."""
+    if value is None:
+        return "—"
+    return html.escape(str(value), quote=True)
+
+
+#: Verdicts and states that are not verdicts, each with its own class.  `not_run` and `deselected` are listed
+#: here so they are coloured differently from `passed`: a suite that skipped an item is not a suite that proved it.
+_BADGE_CLASS = {
+    "passed": "b-passed", "failed": "b-failed", "skipped": "b-skipped",
+    "deselected": "b-deselected", "unknown": "b-unknown", "not_run": "b-not_run",
+    "not recorded": "b-not_run", "none": "b-none", "running": "b-running",
+    "queued": "b-unknown", "done": "b-passed", "abandoned": "b-failed",
+}
+
+
+def badge(status: Any) -> str:
+    key = str(status if status is not None else "not recorded").strip().lower().replace(" ", "_")
+    return f'<span class="badge {_BADGE_CLASS.get(key, "b-unknown")}">{esc(status if status else "not recorded")}</span>'
+
+
+def dot(status: Any) -> str:
+    """The same colour vocabulary as `badge`, for places where a word would be noise (a timeline)."""
+    key = str(status if status is not None else "not recorded").strip().lower().replace(" ", "_")
+    return f'<span class="dot dot-{_BADGE_CLASS.get(key, "b-unknown")[2:]}"></span>'
+
+
+def strip(summary: dict[str, Any], *, extra: dict[Any, str] | None = None) -> str:
+    """The pytest counts, each labelled with what it counted.
+
+    `deselected` and `not_run` are shown, not folded into "passed": a run of `-k "audio or sound"` that ran 30 of
+    409 items is a different claim from a suite pass, and the two must not look alike.  `extra` maps a **label to
+    a value** for the counts that are not pytest's - `{"runs in the store": 7}`.  Keyed by label on purpose: keyed
+    by value, two counts that happen to agree collapse into one chip and one label disappears, which is how a
+    dashboard ends up printing a bare number that means nothing.
+    """
+    parts: list[str] = []
+    for key, label in (("passed", "items passed"), ("failed", "items failed"),
+                       ("skipped", "skipped"), ("deselected", "deselected"),
+                       ("error", "errors"), ("not_run", "not run")):
+        if summary.get(key) is not None:
+            parts.append(f'<span class="chip"><b>{esc(summary[key])}</b> {esc(label)}</span>')
+    for label, value in (extra or {}).items():
+        parts.append(f'<span class="chip"><b>{esc(value)}</b> {esc(label)}</span>')
+    joined = "".join(parts) or '<span class="chip">no counts recorded</span>'
+    return f'<div class=strip>{joined}</div>'
+
+
+def banner(head: str, detail: str = "", *, ok: bool = False, info: bool = False) -> str:
+    kind = " ok" if ok else (" info" if info else "")
+    return f'<div class="banner{kind}"><b>{esc(head)}</b>' \
+           f'{f"<div class=note>{esc(detail)}</div>" if detail else ""}</div>'
+
+
+def table(headers: list[str], rows: list[list[str]], *, empty: str = "nothing recorded",
+          compact: bool = False) -> str:
+    """A table, or a sentence.  The sentence matters: an empty table looks like "no rows exist" and a sentence
+    can say which of the two it is."""
+    if not rows:
+        return f'<p class=note>{esc(empty)}</p>'
+    head = "".join(f'<th class="{ "n" if h.startswith("#") else "" }">{esc(h.lstrip("#"))}</th>' for h in headers)
+    body = "".join("<tr>" + "".join(cell for cell in row) + "</tr>" for row in rows)
+    return f'<table class="{ "compact" if compact else "" }"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+
+
+def facts(pairs: list[tuple[str, str]]) -> str:
+    """Label/value pairs.  Values are already-markup strings; the caller escapes what it got from a file."""
+    rows = "".join(f"<dt>{esc(label)}</dt><dd>{value}</dd>" for label, value in pairs if value)
+    return f'<dl class=facts>{rows}</dl>' if rows else '<p class=note>nothing recorded</p>'
+
+
+def search_box(*, placeholder: str = "filter this table", value: str = "") -> str:
+    """A filter that works without a server round-trip.  The count it prints is labelled as rows of *this*
+    table, because "42 matches" out of an unknown denominator is not a number a reader can use."""
+    return f'<div class=row><input type=search data-filter placeholder="{esc(placeholder)}" ' \
+           f'value="{esc(value)}" aria-label="filter"> ' \
+           f'<span class="note filter-count"></span><span class=spacer></span></div>'
+
+
+def progress(done: int, total: int) -> str:
+    """A bar, and beside it the two numbers.  A bar alone would be decoration: the reader needs to know what
+    the bar is a fraction of."""
+    if not total:
+        return '<span class="note">no items recorded</span>'
+    pct = round(100 * done / total)
+    return f'<div class=row><div class=pct><i style="width:{pct}%"></i></div>' \
+           f'<span class="note mono">{done}/{total} items recorded</span></div>'

@@ -17,10 +17,12 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
+from hub import builds
 from hub import config as hubconfig
 from hub import render
+from hub.theme import esc
 from hub.store import Store, host_allowed
 from hub.worker import process_job, push_dut_config, recover_run, start_manual_evidence
 
@@ -30,6 +32,12 @@ class Hub:
         self.repo = repo
         self.store = store
         self.working = False
+
+
+def _one(query: dict[str, list[str]], key: str) -> str:
+    """One query-string value, or an empty string.  A page that filtered on `None` would filter on the text
+    'None', which is the kind of mistake that survives into a lab report."""
+    return (query.get(key) or [""])[0].strip()
 
 
 def _form(handler: BaseHTTPRequestHandler) -> dict[str, str]:
@@ -74,7 +82,9 @@ class Handler(BaseHTTPRequestHandler):
         parts = [unquote(part) for part in parsed.path.split("/") if part]
         store = self.hub.store
         if not parts:
-            self._page(render.index(store))
+            self._page(render.index(store, checklists=self.hub.repo / "checklists"))
+        elif parts[0] == "coverage":
+            self._page(render.coverage(store, checklists=self.hub.repo / "checklists"))
         elif parts[0] == "box" and len(parts) == 2:
             self._page(render.box(store, parts[1]))
         elif parts[0] == "run" and len(parts) == 3:
@@ -87,9 +97,26 @@ class Handler(BaseHTTPRequestHandler):
             self._page(render.manual_entry(store, parts[1]))
         elif parts[0] == "resources" and len(parts) == 1:
             self._page(render.resources(store))
-        elif parts[0] == "config" and len(parts) == 1:
+        elif parts[0] == "history":
+            query = parse_qs(parsed.query)
+            self._page(render.history(store, query=_one(query, "query"), host=_one(query, "host"),
+                                      verdict=_one(query, "verdict")))
+        elif parts[0] == "items":
+            query = parse_qs(parsed.query)
+            self._page(render.items(store, query=_one(query, "q"), host=_one(query, "host")))
+        elif parts[0] == "item":
+            query = parse_qs(parsed.query)
+            self._page(render.item(store, _one(query, "name"), host=_one(query, "host")))
+        elif parts[0] == "boxes":
+            self._page(render.boxes(store))
+        elif parts[0] == "settings" and len(parts) == 1:
+            query = parse_qs(parsed.query)
             self._page(render.config_page(store, store.load_config(),
-                                          saved=bool(parse_qs(parsed.query).get("saved"))))
+                                          saved=bool(query.get("saved")), editing=_one(query, "host")))
+        elif parts[0] == "config" and len(parts) == 1:
+            # The old name for this page.  A redirect, not a second copy: a bookmark and a link must not end up
+            # rendering two different settings forms.
+            self._redirect("/settings")
         elif parts[0] == "config.json":
             document = store.load_config()
             self._send(200, (json.dumps(hubconfig.redact(document), indent=2, sort_keys=True) + "\n").encode(),
@@ -143,7 +170,15 @@ class Handler(BaseHTTPRequestHandler):
         elif len(parts) == 3 and parts[0] == "jobs" and parts[2] == "recover":
             self._job_recover(parts[1])
         elif parts == ["config"]:
-            self._config(fields)
+            self._settings_defaults(fields)
+        elif parts == ["settings"]:
+            self._settings_defaults(fields)
+        elif parts == ["settings", "host"]:
+            self._settings_host(fields)
+        elif parts == ["settings", "host", "remove"]:
+            self._settings_host_remove(fields)
+        elif parts == ["settings", "hub"]:
+            self._settings_hub(fields)
         else:
             self._send(404, b"no such action")
 
@@ -177,26 +212,79 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as error:  # a failed recovery says so on the page; it never vanishes into a thread
             self.hub.store.update_job(job_id, state="recover failed", note=f"{type(error).__name__}: {error}")
 
-    def _config(self, fields: dict[str, str]) -> None:
-        """Save the settings page.  All-or-nothing, and never over a file it could not read.
+    def _settings_defaults(self, fields: dict[str, str]) -> None:
+        """Save the universal defaults.  All-or-nothing, and never over a file it could not read.
 
-        The unreadable case matters more here than anywhere: an unreadable `config.json` (a truncated write,
-        a pool that came back wrong) reads as `{}` from the rest of the code, and saving over it would turn
-        "we cannot read the settings" into "the settings are empty" - the second is the lie.
+        The unreadable case matters more here than anywhere: an unreadable `config.json` (a truncated write, a
+        pool that came back wrong) reads as `{}` to the rest of the code, and saving over it would turn "we
+        cannot read the settings" into "nothing is configured" - the second is the lie.
         """
         current = self.hub.store.load_config()
         if current.get("_unreadable"):
             self._send(400, render.page(
-                "refused", f"<div class='banner'>{render.esc(current['_unreadable'])}  Saving over an unreadable "
-                           "config file would replace 'we cannot read this' with 'nothing is configured', and a "
-                           "run would then blame the model for the hub's own file.</div>").encode())
+                "not saved", "<div class=banner>The settings file could not be read, and nothing was written. "
+                             "Saving over an unreadable config file would replace 'we cannot read this' with "
+                             "'nothing is configured', and a box would then be told the wrong thing.</div>"
+                             f"<pre>{esc(str(current['_unreadable']))}</pre>").encode())
             return
-        document, errors = hubconfig.validate(fields, existing=current)
+        document, errors = hubconfig.save_defaults(current, fields)
         if errors:
             self._send(400, render.config_page(self.hub.store, current, errors=errors).encode())
             return
         self.hub.store.save_config(document)
-        self._redirect("/config?saved=1")
+        self._redirect("/settings?saved=1")
+
+    def _settings_host(self, fields: dict[str, str]) -> None:
+        """Save one box's overrides, or open the form for a box that has none yet.
+
+        "Add a box" posts only a host name: that renders the form with the defaults pre-filled, so a person sees
+        what the box already inherits before typing anything.  Saving what comes back writes only the
+        differences, which is what keeps a later defaults change meaningful.
+        """
+        host = (fields.get("host") or "").strip()
+        current = self.hub.store.load_config()
+        if current.get("_unreadable"):
+            self._send(400, render.page("not saved", "<div class=banner>The settings file could not be read, "
+                                                     "and nothing was written.</div>").encode())
+            return
+        if not any(key for key in fields if not key.startswith(("host", "clear:"))):
+            if not hubconfig.HOST_SHAPE_RE.match(host):
+                self._send(400, render.config_page(self.hub.store, current,
+                                                   errors=[f"{host!r} is not a usable host name or address"]).encode())
+                return
+            self._redirect(f"/settings?host={quote(host)}")
+            return
+        document, errors = hubconfig.validate_host(current, host, fields)
+        if errors:
+            self._send(400, render.config_page(self.hub.store, current, errors=errors, editing=host).encode())
+            return
+        self.hub.store.save_config(document)
+        self._redirect(f"/settings?host={quote(host)}&saved=1")
+
+    def _settings_host_remove(self, fields: dict[str, str]) -> None:
+        """Stop overriding one box.  Its runs keep their recorded settings; only the future changes."""
+        host = (fields.get("host") or "").strip()
+        current = self.hub.store.load_config()
+        document, errors = hubconfig.remove_host(current, host)
+        if errors:
+            self._send(400, render.config_page(self.hub.store, current, errors=errors, editing=host).encode())
+            return
+        self.hub.store.save_config(document)
+        self._redirect("/settings?saved=1")
+
+    def _settings_hub(self, fields: dict[str, str]) -> None:
+        """Save the hub's own link settings, which are never delivered to a box."""
+        current = self.hub.store.load_config()
+        if current.get("_unreadable"):
+            self._send(400, render.page("not saved", "<div class=banner>The settings file could not be read, "
+                                                     "and nothing was written.</div>").encode())
+            return
+        document, errors = hubconfig.save_hub(current, fields)
+        if errors:
+            self._send(400, render.config_page(self.hub.store, current, errors=errors).encode())
+            return
+        self.hub.store.save_config(document)
+        self._redirect("/settings?saved=1")
 
     def _submit(self, fields: dict[str, str]) -> None:
         host = (fields.get("host") or "").strip()
@@ -213,6 +301,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         job = {"id": f"job-{time.strftime('%Y%m%dT%H%M%SZ')}", "state": "queued",
                "host": host, "user": (fields.get("user") or "system76").strip(),
+               # Which side of the A/B pair this run is a claim about, settled at submission so a job sitting in
+               # the queue means the same thing when it starts as when it was asked for.
+               "build": builds.side_of({"build": fields.get("build")}),
+               # A pair job runs one side and queues the other as a second job; the switch tick is what lets the
+               # hub move the box between them.  Both are settled here, so a job in the queue means the same thing
+               # when it starts as when it was asked for.
+               "pair": "other-side" if (fields.get("pair") or "").strip() == "both" else "",
+               "switch_build": (fields.get("switch_build") or "").strip() in ("1", "on", "yes", "true"),
                "password": fields.get("password") or "", "suite": fields.get("suite") or "cosmic-settings",
                "tests": fields.get("tests") or "", "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                "created_epoch": int(time.time())}

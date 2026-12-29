@@ -235,6 +235,79 @@ class TestTheBoxKeepsWhatTheHubDoesNotOwn:
             "a refusal must not leave a half-collected run in the store"
 
 
+class TestTheHubsOwnLinkIsAStatedChoice:
+    """The hub is multi-homed: a lab wire, a QA wire and Wi-Fi, two of them on the lab /22 at once.
+
+    Which one carried a run is a fact a reviewer needs in order to read a duration, and measured on 2026-12-28
+    the kernel's answer to `ip route get <lab box>` changed when an interface was bounced.  So the address is
+    stated on the settings page, proved usable before a job starts, threaded through every ssh/rsync, and kept
+    out of the document a box receives.
+    """
+
+    def test_the_hub_section_never_reaches_a_box(self):
+        document = {"llm": {"provider": "strata"}, "resources": {"base_url": "http://10.17.90.225:8080/x"},
+                    "hub": {"bind_address": "10.17.90.225"}}
+        delivered = hubconfig.for_box(document)
+        assert "hub" not in delivered, "how the hub reaches a box is not something a suite on that box reads"
+        assert "llm" in delivered and "resources" in delivered
+        merged = hubconfig.merge_config(document, {"bluetooth": {"peer": "pi"}})
+        assert "hub" not in merged and merged["bluetooth"] == {"peer": "pi"}
+
+    def test_the_local_only_set_is_derived_not_hand_typed(self):
+        assert hubconfig.LOCAL_ONLY_SECTIONS == frozenset({"hub"}), (
+            "a field under `hub.` becomes hub-local by being written, not by somebody remembering a list")
+
+    def test_a_box_can_receive_the_hub_address_it_should_call(self):
+        """The other half of the same idea: what the box *should* dial is a rig setting and does get delivered."""
+        merged = hubconfig.merge_config({"resources": {"base_url": "http://10.17.90.225:8080/resources"},
+                                         "hub": {"bind_address": "10.17.90.225"}}, {})
+        assert merged["resources"]["base_url"] == "http://10.17.90.225:8080/resources"
+
+    def test_a_source_address_is_validated_as_an_address(self):
+        document, errors = hubconfig.validate({"hub.bind_address": "10.17.90"})
+        assert errors and "not an IPv4 or IPv6 address" in errors[0], "a socket is opened to this, so near-miss text fails here"
+        assert not hubconfig.dig(document, "hub.bind_address")
+
+        document, errors = hubconfig.validate({"hub.bind_address": "10.17.90.225"})
+        assert not errors and hubconfig.dig(document, "hub.bind_address") == "10.17.90.225"
+
+        document, errors = hubconfig.validate({"hub.bind_address": ""})
+        assert not errors and not hubconfig.dig(document, "hub.bind_address"), "blank means: let the kernel route"
+
+    def test_the_settings_identity_does_not_move_when_the_wire_changes(self):
+        base = {"llm": {"provider": "strata"}, "resources": {"base_url": "http://x/resources"}}
+        assert hubconfig.document_sha256(base) == hubconfig.document_sha256(
+            dict(base, hub={"bind_address": "10.17.90.225"})), (
+            "a run's settings hash should not depend on which of the hub's NICs it used")
+        assert hubconfig.summary(dict(base, hub={"bind_address": "10.17.90.225"}))["bind_address"] == "10.17.90.225", \
+            "but the summary still records the address, because a duration is read against it"
+
+
+class TestTheLinkIsProbedNotAssumed:
+    def test_binding_is_a_single_option_every_call_carries(self):
+        from hub.worker import rsync_transport, ssh_options
+        assert ssh_options(bind="10.17.90.225")[-2:] == ["-b", "10.17.90.225"]
+        assert "-b 10.17.90.225" in rsync_transport(ssh_options(bind="10.17.90.225"))
+        assert "-b" not in " ".join(ssh_options())
+
+    def test_an_unusable_source_address_falls_back_and_says_so(self):
+        """192.0.2.1 is TEST-NET-1: it cannot be a source address on this machine, so this probe must fail.
+
+        The fallback exists for a unplugged cable or a moved address, and it is only honest because the record says
+        the job did not use the wired path - a silent fallback would turn a hub fault into a slow-looking product.
+        """
+        from hub.worker import choose_link
+        link = choose_link({"hub": {"bind_address": "192.0.2.1"}}, "nobody@127.0.0.1")
+        assert link["used"] == "kernel route" and "fell back" in link["note"], link["note"]
+        assert link["wanted"] == "192.0.2.1", "what was wanted stays in the record next to what was used"
+
+    def test_nothing_is_bound_when_nothing_is_configured(self):
+        from hub.worker import choose_link
+        link = choose_link({}, "nobody@127.0.0.1")
+        assert link["used"] == "kernel route" and "kernel" in link["note"]
+        assert "-b" not in " ".join(link["options"])
+
+
 class TestTheFileItself:
     def test_save_is_private_and_round_trips(self, tmp_path):
         path = tmp_path / "config.json"

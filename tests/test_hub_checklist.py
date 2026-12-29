@@ -1,0 +1,205 @@
+"""The checklist as data: what the hub may claim about coverage.
+
+The hub's coverage page is the bridge between "a run passed 30 items" and "the upstream checklist is satisfied",
+and that bridge is where an overclaim is easiest to make and hardest to notice.  These tests pin three things: the
+machine view still agrees with the documents it was generated from, an item's status comes only from a recorded
+verdict, and the three kinds of absence - no test, no verdict, deliberately manual - stay distinguishable.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from hub import checklist
+from hub.render import coverage, index
+from hub.store import Store
+
+REPO = Path(__file__).resolve().parents[1]
+MANIFESTS = REPO / "checklists"
+
+
+def test_the_manifests_still_match_the_documents_they_came_from():
+    """The drift guard.
+
+    `checklists/*.json` is generated from the docs and then reviewed.  If somebody edits a checklist row in the
+    document and nobody regenerates the manifest - or edits the manifest by hand - the dashboard would report a
+    checklist that no longer exists.  This test compares the item texts, in order, so that drift fails a test
+    instead of becoming a wrong claim in front of a reviewer.
+    """
+    manifest = checklist.load_manifest(MANIFESTS, "cosmic-settings")
+    assert not manifest.get("_unreadable"), manifest
+    documented = [item["checkbox"] for item in checklist.parse_item_map(REPO / "docs"
+                                                                       / "cosmic-settings-checklist.md")]
+    assert [item["checkbox"] for item in manifest["items"]] == documented
+    assert len(documented) == 36, "upstream cosmic-settings/TESTING.md is 36 checkboxes; the map must match"
+
+
+def test_every_manifest_declares_a_mode_the_hub_knows():
+    for suite in ("cosmic-settings", "system76-power"):
+        manifest = checklist.load_manifest(MANIFESTS, suite)
+        assert not manifest.get("_unreadable"), manifest
+        for item in manifest["items"]:
+            assert item["mode"] in checklist.MODES, item
+            assert item["checkbox"], "an item with no text is not a checklist row"
+
+
+def test_a_mode_decision_carries_its_reason():
+    """A manual item without a reason is a checkbox nobody can re-litigate.
+
+    The decision that the touchpad items are manual is worth keeping *with* its argument: the next person (or the
+    next model) is going to ask why the harness does not just send a scroll event, and the answer is a measurement
+    about libinput's touch pipeline, not a preference.
+    """
+    manifest = checklist.load_manifest(MANIFESTS, "cosmic-settings")
+    manual = [item for item in manifest["items"] if item["mode"] == "manual"]
+    assert manual, "the touchpad items are manual by decision"
+    for item in manual:
+        assert item.get("decision") and item.get("decided"), item
+        assert "libinput" in item["decision"] or "touch" in item["decision"], item["decision"]
+
+
+def test_an_item_with_no_test_is_reported_as_no_test_not_as_a_gap_in_the_run():
+    rows = checklist.rows({"items": [{"n": 1, "checkbox": "a checkbox", "mode": "not-automated",
+                                      "items": [], "test": ""}]}, index={})
+    assert rows[0]["verdict"] is None
+    assert rows[0]["verdicts"] == 0
+    html = _coverage_html({"not-automated": rows})
+    assert "no test covers this item" in html
+    assert "no verdict recorded" in html
+
+
+def test_a_verdict_comes_from_the_store_and_nothing_else():
+    manifest = {"items": [{"n": 7, "checkbox": "panel auto-hide", "mode": "automated",
+                           "items": ["desktop.panel_autohide_immediate"], "test": "tests/x.py"}]}
+    index_with = {"desktop.panel_autohide_immediate":
+                  [{"run_id": "r1", "host": "10.17.90.120", "started": "2026-12-28T21:15:06Z",
+                    "verdict": "passed", "paths": ["items/desktop.panel_autohide_immediate/after.png"]}]}
+    row = checklist.rows(manifest, index_with)[0]
+    assert row["verdict"] == "passed" and row["run_id"] == "r1"
+    assert checklist.rows(manifest, {})[0]["verdict"] is None, \
+        "the same checklist item with no collected bundle has no verdict, and the page must say so"
+
+
+def test_a_manual_item_shows_the_person_s_entry_beside_it():
+    manifest = {"items": [{"n": 27, "checkbox": "click behaviour as expected", "mode": "manual",
+                           "items": ["input.touchpad_click_settings_write"], "test": ""}]}
+    manuals = [{"id": "m1", "operator": "jacob", "started": "2026-12-28T20:00:00Z", "state": "open",
+                "items": [{"item": "input.touchpad_click_settings_write", "verdict": "passed",
+                           "note": "two-finger scroll worked"}]}]
+    row = checklist.rows(manifest, {}, manuals)[0]
+    assert row["manual"][0]["entry"] == "m1"
+    html = _coverage_html({"manual": [row]})
+    assert "/manual/m1" in html and "manual by decision" in html
+
+
+def test_the_counts_add_up_and_name_what_they_counted():
+    manifest = {"items": [
+        {"n": 1, "checkbox": "a", "mode": "automated", "items": ["x.one"], "test": "t"},
+        {"n": 2, "checkbox": "b", "mode": "manual", "items": ["x.two"], "test": ""},
+        {"n": 3, "checkbox": "c", "mode": "not-automated", "items": [], "test": ""}]}
+    rows = checklist.rows(manifest, {"x.one": [{"run_id": "r", "host": "h", "started": "s", "verdict": "failed",
+                                                "paths": []}]})
+    tally = checklist.counts(rows)
+    assert tally["checklist items"] == 3
+    assert tally["automated"] == 1 and tally["manual"] == 1 and tally["not-automated"] == 1
+    assert tally["failed"] == 1 and tally["with a verdict"] == 1
+
+
+def test_an_unreadable_manifest_is_reported_rather_than_emptied(tmp_path):
+    (tmp_path / "broken.json").write_text("{ not json", encoding="utf-8")
+    manifest = checklist.load_manifest(tmp_path, "broken")
+    assert manifest.get("_unreadable")
+    store = Store(tmp_path / "store")
+    html = coverage(store, checklists=tmp_path)
+    assert "could not be read" in html
+    assert "0 checklist items" not in html, "an unreadable manifest is not zero items"
+
+
+def test_a_generated_manifest_is_up_to_date_with_its_documents():
+    """The generator, run in check mode: the committed manifests match the documents right now.
+
+    Run as a subprocess rather than by importing the script, so this pins the same command a person would run -
+    `python3 scripts/checklist_map.py --check` - and a green test means that command would be green.
+    """
+    import subprocess
+    import sys
+
+    done = subprocess.run([sys.executable, str(REPO / "scripts" / "checklist_map.py"), "--check"],
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_person_s_manual_entry_reaches_the_row_it_belongs_to():
+    """The store keeps a manual entry as names plus `verdicts`/`notes` maps; the coverage page must still find it.
+
+    Two shapes for the same fact is exactly how a human verdict gets silently dropped from a coverage page.
+    """
+    entry = {"id": "m2", "operator": "jacob", "started": "2026-12-28T20:00:00Z", "state": "open",
+             "items": ["input.touchpad_scroll_settings_write"],
+             "verdicts": {"input.touchpad_scroll_settings_write": "passed"},
+             "notes": {"input.touchpad_scroll_settings_write": "two-finger scroll, as expected"}}
+    manifest = {"items": [{"n": 28, "checkbox": "scrolling as expected", "mode": "manual",
+                          "items": ["input.touchpad_scroll_settings_write"], "test": ""}]}
+    row = checklist.rows(manifest, {}, [entry])[0]
+    assert row["manual"][0]["verdict"] == "passed"
+    assert "as expected" in row["manual"][0]["note"]
+
+
+def test_a_missing_manifest_is_reported_as_a_missing_file(tmp_path):
+    manifest = checklist.load_manifest(tmp_path, "no-such-suite")
+    assert manifest.get("_unreadable") and "does not exist" in manifest["_unreadable"], \
+        "a coverage page that renders 'no checklist' because a file is misnamed is a claim about our files"
+
+
+def test_the_dashboard_shows_coverage_and_says_when_there_is_none(tmp_path):
+    store = Store(tmp_path / "store")
+    html = index(store, checklists=MANIFESTS)
+    assert "Checklist coverage" in html and "cosmic-settings" in html and "system76-power" in html
+    empty = index(store, checklists=tmp_path / "nothing-here")
+    assert "No checklist manifests in this hub's tree" in empty
+
+
+def test_a_run_names_the_checklist_revision_it_was_measured_against():
+    from hub.worker import _checklist_record
+
+    record = _checklist_record(REPO)
+    assert record["digest"], "the hub tree has manifests, so a run must be able to name them"
+    assert record["suites"]["cosmic-settings"]["items"] == 36
+    missing = _checklist_record(REPO / "no-such-directory")
+    assert missing["suites"] == {} and "no checklists directory" in missing["note"], \
+        "a missing tree is recorded as missing, never as zero items"
+
+
+def test_a_checklist_digest_changes_when_a_checklist_changes(tmp_path):
+    (tmp_path / "suite.json").write_text(json.dumps({"items": [{"n": 1, "checkbox": "one"}]}), encoding="utf-8")
+    first = checklist.digest(tmp_path)
+    (tmp_path / "suite.json").write_text(json.dumps({"items": [{"n": 1, "checkbox": "one"},
+                                                              {"n": 2, "checkbox": "two"}]}), encoding="utf-8")
+    assert first and first != checklist.digest(tmp_path)
+
+
+def _coverage_html(by_mode: dict[str, list[dict]]) -> str:
+    """Render one fake suite through the real page, so the pins are about the HTML a reviewer sees."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        items = [{"n": row["n"], "checkbox": row["checkbox"], "mode": row["mode"], "items": row["item_ids"],
+                  "test": row["test"], "decision": row.get("decision", ""), "needs": row.get("needs", "")}
+                 for rows in by_mode.values() for row in rows]
+        (directory / "suite.json").write_text(json.dumps({"suite": "suite", "source": "example/TESTING.md",
+                                                          "parsed_from": "docs/test.md", "items": items}),
+                                              encoding="utf-8")
+        store = Store(Path(tmp) / "store")
+        for rows in by_mode.values():
+            for row in rows:
+                if row.get("run_id"):
+                    store.save_run(row["host"], row["run_id"], {"host": row["host"], "run_id": row["run_id"],
+                                                                "started": row["started"]})
+        for entry_id in ("m1",):
+            store.create_manual({"id": entry_id, "box": "h", "operator": "jacob", "state": "open",
+                                 "items": [{"item": "input.touchpad_click_settings_write", "verdict": "passed",
+                                            "note": "two-finger scroll worked"}]})
+        return coverage(store, checklists=directory)

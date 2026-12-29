@@ -1,0 +1,284 @@
+"""The checklist as data: the upstream items, how this project covers each one, and what that coverage proves.
+
+Why this module exists
+----------------------
+The project's contract is a checklist: `system76-power/TESTING.md` and `cosmic-settings/TESTING.md`, each a list
+of checkboxes.  A hub that reports "30 items passed" without saying which checkbox that answers has thrown away
+the only reason to run them.  So the checklist is parsed, joined to the store's verdicts, and rendered: every item
+gets a mode, a link to the test that covers it (or the words saying none does), the latest verdict the harness
+recorded for it, and the evidence behind that verdict.
+
+Two sources, with different authority, and the difference is deliberate:
+
+* the **item map** in `docs/cosmic-settings-checklist.md` and the coverage tables in `docs/checklist-coverage.md`
+  are the human record - the checkbox's own words, the witness, the prose about what a half-claim proves.  The
+  item text and the section grouping are parsed from there, so they cannot drift from the prose;
+* `checklists/<suite>.json` is the reviewed machine view: for each numbered item, the mode (`automated`,
+  `manual`, `user-stand-in`, `not-automated`), the bundle item ids that carry its verdict, the test, and the
+  reason for a decision.  Mode decisions belong to a person - "finger/touchpad events are manual by decision,
+  because a synthetic pointer is not a touch device" is not something a parser should infer from prose - and the
+  test in `tests/test_hub_checklist.py` proves the machine view still agrees with the documents it came from.
+
+Nothing here decides a verdict.  A checklist row's status comes from the store's item index, which comes from a
+bundle, which comes from machine state.  Where a checklist item has no test, the row says no test covers it; where
+a test exists but the store has no verdict for it, the row says no verdict is recorded.  Neither is rendered as a
+pass, and an item marked manual is never shown with an automated verdict next to it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+#: Modes a person can assign to a checklist item.  Each one is rendered differently, and the set is closed so a
+#: typo in a manifest is reported instead of silently becoming a category.
+MODES = ("automated", "manual", "user-stand-in", "not-automated", "unknown")
+
+#: How the item map's own verdict column is worded, mapped onto the modes above.  The docs say "automated" in
+#: some rows and "automatable" in others; the distinction matters - one has a test, the other is a plan.
+_MAP_MARKER = {
+    "automated": "automated",
+    "automatable": "not-automated",
+    "partial": "automated",
+    "blocked": "not-automated",
+    "manual": "manual",
+}
+
+_DOC_TABLE_ROW = re.compile(r"^\|(.+)\|\s*$")
+_SECTION = re.compile(r"^###\s+(?P<title>.+?)\s*\((?P<count>\d+)\)\s*$")
+
+
+def _cells(line: str) -> list[str]:
+    """A markdown table row's cells, or an empty list for a line that is not one.
+
+    Documents contain lines that merely start with a pipe - table fragments inside code blocks, wrapped cells -
+    and a parser that crashes on them is a parser that breaks the dashboard for a reason nobody can see.
+    """
+    match = _DOC_TABLE_ROW.match(line)
+    if not match:
+        return []
+    return [cell.strip() for cell in match.group(1).split("|")]
+
+
+def parse_item_map(document: Path) -> list[dict[str, Any]]:
+    """The numbered checklist items in `docs/cosmic-settings-checklist.md`'s `## Item map`.
+
+    The documents write each subsection as `### Bluetooth (3)` followed by a `checkbox | action | witness |
+    verdict` table, and the counts in the headings sum to the 36 checkboxes the upstream file contains.  The
+    ordinal is therefore the same numbering the coverage notes use when they say "items 27, 28" - which is what
+    lets a decision written in prose ("touchpad behaviour is manual by decision") be attached to a specific
+    checkbox without anybody renumbering anything by hand.
+    """
+    text = document.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("## Item map")), None)
+    if start is None:
+        raise ValueError(f"{document}: no '## Item map' section to parse")
+    items: list[dict[str, Any]] = []
+    section = ""
+    in_map = True
+    for line in lines[start + 1:]:
+        if line.startswith("## ") and not line.startswith("## Item map"):
+            in_map = False
+            break
+        if not in_map:
+            break
+        heading = _SECTION.match(line)
+        if heading:
+            section = heading.group("title").strip()
+            continue
+        if not line.startswith("|"):
+            continue
+        cells = _cells(line)
+        if len(cells) < 4 or cells[0] in ("checkbox", "---") or set(cells[0]) <= {"-"}:
+            continue
+        marker = next((mode for word, mode in _MAP_MARKER.items()
+                       if f"**{word}" in cells[3].lower() or f"**{word}" in cells[3]), "unknown")
+        items.append({"n": len(items) + 1, "suite": "cosmic-settings", "section": section,
+                      "checkbox": cells[0], "action": cells[1], "witness": cells[2],
+                      "doc_verdict": cells[3], "map_mode": marker})
+    return items
+
+
+def parse_coverage_tables(document: Path, *, sections: tuple[str, ...] = ()) -> list[dict[str, str]]:
+    """The `Checklist item | Test | Item id` tables in `docs/checklist-coverage.md`.
+
+    Used for `system76-power`, where the upstream checklist is prose-per-item rather than numbered: the table's
+    first column *is* the checklist item, and the third is the id the bundle records the verdict under.
+
+    Tables are read one at a time and only collected when their header has that shape, and each row carries the
+    heading it sits under.  Both guards are load-bearing: the same document holds a `Test | Item id | Why` table
+    for the harness's own trustworthiness tests and a `need | items it holds up` table for gaps, and reading those
+    as checklist coverage would invent items - while the COSMIC Settings tables further down the file belong to a
+    different suite with a different numbering.
+    """
+    rows: list[dict[str, str]] = []
+    heading = ""
+    pending: list[list[str]] | None = None
+    collecting = False
+    for line in document.read_text(encoding="utf-8").splitlines():
+        if line.startswith("#"):
+            heading = line.lstrip("#").strip()
+            pending = None
+            collecting = False
+            continue
+        if not line.startswith("|"):
+            pending = None
+            collecting = False
+            continue
+        cells = _cells(line)
+        if not cells:
+            continue
+        if len(cells) == 3 and cells[0].lower().startswith("checklist item"):
+            pending = []
+            collecting = not sections or any(name.lower() in heading.lower() for name in sections)
+            continue
+        if pending is None or not collecting or len(cells) != 3 or set("".join(cells)) <= {"-"}:
+            continue
+        pending.append(cells)
+        rows.append({"checklist": cells[0], "test": cells[1], "item_id": cells[2], "section": heading})
+    return rows
+
+
+def load_manifest(directory: Path, suite: str) -> dict[str, Any]:
+    """`checklists/<suite>.json`, or a reported failure.
+
+    A missing or malformed manifest is an error object rather than an empty list: a coverage page that renders
+    "no checklist" because a file was misnamed would read as "this project has no checklist to satisfy", and
+    that is a statement about the hub's files, not about the lab.
+    """
+    path = directory / f"{suite}.json"
+    if not path.is_file():
+        return {"suite": suite, "_unreadable": f"{path} does not exist"}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        return {"suite": suite, "_unreadable": f"{path}: {error}"}
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        return {"suite": suite, "_unreadable": f"{path}: expected an object with an 'items' list"}
+    unknown = sorted({str(item.get("mode")) for item in data["items"] if item.get("mode") not in MODES})
+    if unknown:
+        return {"suite": suite, "_unreadable": f"{path}: mode(s) {unknown} are not one of {list(MODES)}"}
+    return data
+
+
+def digest(directory: Path) -> str:
+    """A short hash of the checklist documents, recorded on a run.
+
+    A verdict is a claim against a checklist revision: the upstream files gain and lose checkboxes, and "23 of 53
+    items covered" means different things in different months.  The hash is of the documents in the tree the hub
+    deployed, so a run says which checklist it was measured against.
+    """
+    if not directory.is_dir():
+        return ""
+    joined = b""
+    for path in sorted(directory.iterdir()):
+        if path.suffix in (".json", ".md"):
+            joined += path.name.encode() + path.read_bytes()
+    return hashlib.sha256(joined).hexdigest()[:10] if joined else ""
+
+
+def _manual_records(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """A manual entry's per-item records, in one shape.
+
+    The store keeps `items` as a list of names with `verdicts` and `notes` maps beside them; older and test
+    entries carry dicts.  Both mean "this person checked this item and saw this", and the coverage page should
+    not lose a human verdict because of a schema difference.
+    """
+    verdicts = entry.get("verdicts") or {}
+    notes = entry.get("notes") or {}
+    records: list[dict[str, Any]] = []
+    for item in entry.get("items") or []:
+        if isinstance(item, dict):
+            records.append(item)
+            continue
+        name = str(item)
+        records.append({"item": name, "verdict": verdicts.get(name), "note": notes.get(name)})
+    named = {str(record.get("item")) for record in records}
+    for name, verdict in verdicts.items():
+        if name not in named:
+            records.append({"item": name, "verdict": verdict, "note": notes.get(name)})
+    return records
+
+
+def paired(rows: list[dict[str, Any]], index: dict[str, list[dict[str, Any]]], *,
+           suite: str | None = None) -> list[dict[str, Any]]:
+    """Attach each checklist item's newest verdict on **each side** of the A/B pair.
+
+    An item can be covered by more than one bundle id; the pair is reported per item, not per id, because a
+    person reads the item.  A side with no entry stays None and renders as "none", which is the fact: the
+    comparison has not been run on that side.
+    """
+    from hub import builds
+
+    pairs = builds.pair_state(index, suite=suite)
+    for row in rows:
+        sides: dict[str, Any] = {side: None for side in builds.SIDES}
+        for name in row.get("item_ids") or []:
+            entry = pairs.get(name) or {}
+            for side in builds.SIDES:
+                if entry.get(side) and not sides[side]:
+                    sides[side] = entry[side]
+        row["sides"] = sides
+    return rows
+
+
+def rows(manifest: dict[str, Any], index: dict[str, list[dict[str, Any]]],
+         manuals: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Join every checklist item to the verdicts the store actually holds for it.
+
+    `verdict` is the newest recorded verdict among the item's bundle ids, or `None` when there is none - and
+    `None` renders as "no verdict recorded", which is a different fact from "failed" and a different fact again
+    from "not covered by a test".
+    """
+    manual_items: dict[str, list[dict[str, Any]]] = {}
+    for entry in manuals or []:
+        for record in _manual_records(entry):
+            manual_items.setdefault(str(record.get("item")), []).append(
+                {"entry": entry.get("id"), "verdict": record.get("verdict"),
+                 "operator": entry.get("operator"), "started": entry.get("started"),
+                 "note": record.get("note"), "evidence": record.get("evidence")})
+    out: list[dict[str, Any]] = []
+    for item in manifest.get("items") or []:
+        ids = [str(name) for name in item.get("items") or []]
+        recorded: list[dict[str, Any]] = []
+        for name in ids:
+            recorded.extend(index.get(name, []))
+        recorded.sort(key=lambda entry: str(entry.get("started") or ""), reverse=True)
+        newest = recorded[0] if recorded else None
+        hand = [record for name in ids for record in manual_items.get(name, [])]
+        out.append({
+            "n": item.get("n"), "section": item.get("section"), "checkbox": item.get("checkbox"),
+            "mode": item.get("mode") or "unknown", "test": item.get("test") or "",
+            "item_ids": ids, "decision": item.get("decision") or "", "decided": item.get("decided") or "",
+            "needs": item.get("needs") or "",
+            "verdict": (newest or {}).get("verdict"), "run_id": (newest or {}).get("run_id"),
+            "host": (newest or {}).get("host"), "started": (newest or {}).get("started"),
+            "paths": (newest or {}).get("paths") or [], "verdicts": len(recorded),
+            "manual": hand,
+        })
+    return out
+
+
+def counts(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """Coverage counts, each keyed by what was counted.
+
+    Deliberately not one number: `automated items`, `items with a recorded verdict`, `manual items` and `items no
+    test covers` are four different claims and a reader needs all four to know what a run did and did not settle.
+    """
+    out = {mode: 0 for mode in MODES}
+    for row in rows:
+        out[row["mode"]] = out.get(row["mode"], 0) + 1
+    out["with a verdict"] = sum(1 for row in rows if row.get("verdict"))
+    out["passed"] = sum(1 for row in rows if row.get("verdict") == "passed")
+    out["failed"] = sum(1 for row in rows if row.get("verdict") == "failed")
+    out["manual entries"] = sum(len(row.get("manual") or []) for row in rows)
+    out["checklist items"] = len(rows)
+    sides = [(row.get("sides") or {}) for row in rows]
+    out["paired on both builds"] = sum(1 for side in sides if side.get("baseline") and side.get("candidate"))
+    out["baseline (A) only"] = sum(1 for side in sides if side.get("baseline") and not side.get("candidate"))
+    out["candidate (B) only"] = sum(1 for side in sides if side.get("candidate") and not side.get("baseline"))
+    return out

@@ -28,13 +28,16 @@ Two honesty rules the shape follows from:
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 from pathlib import Path
 from typing import Any
 
 #: Field kinds: `text` (blank removes the key), `int` (validated range), `choice` (validated set),
-#: `secret` (never rendered, blank means "leave the stored one alone").
+#: `secret` (never rendered, blank means "leave the stored one alone"), `ip` (validated as an address).
+#: `scope: "hub"` marks a field as the hub's own: not delivered to a box, and not overridable per host, because
+#: it describes the hub's side of the connection rather than anything a suite on that box reads.
 FIELDS: tuple[dict[str, Any], ...] = (
     {"path": "llm.provider", "label": "Vision provider", "kind": "choice",
      "choices": ("ollama", "strata"), "default": "ollama",
@@ -66,7 +69,65 @@ FIELDS: tuple[dict[str, Any], ...] = (
      "choices": ("", "true", "false"), "default": "false",
      "help": "true keeps working frames as well as witness frames; it costs bundle size and buries the "
              "evidence, so it is off unless a perception loop is being tuned"},
+
+    # Written 2026-12-28, when the hub gained a second physical network.  It has a lab link, a QA link and a
+    # Wi-Fi link, all of which can reach a lab box, so "which wire carried this run's evidence" is no longer
+    # answerable from the kernel's route table - measured directly: with the Wi-Fi and the copper both holding an
+    # address in 10.17.88.0/22, the path chosen for a lab box changed when the interface was bounced.  A verdict
+    # that took 9 s or 40 s to collect is easier to read when the wire is a stated choice, so the hub binds every
+    # ssh and rsync to a named source address and records what it managed to use.
+    # Written 2026-12-28, on the request that a regression run should name the build it is a claim about.  A
+    # checklist item is only a regression result when the same item has a verdict on both sides of a comparison -
+    # the baseline build (A) and the build under test (B) - so the expected version and commit for each side are
+    # declared here, per box where a box needs its own, and `hub/builds.py` compares them against what the box's
+    # own `apt-cache policy` says.  `scope: "target"` means the hub keeps this and a box does not receive it: an
+    # expectation about a build is not a setting a suite reads, and delivering it would let a box's own file be
+    # read as though it stated what the hub believed.
+    {"path": "targets.cosmic-settings.baseline.version", "kind": "version", "scope": "target",
+     "label": "A · baseline cosmic-settings version", "default": "",
+     "help": "the package version this box should be running for a cosmic-settings run on the baseline build"},
+    {"path": "targets.cosmic-settings.baseline.commit", "kind": "commit", "scope": "target",
+     "label": "A · baseline cosmic-settings commit", "default": "",
+     "help": "the source commit inside that version string; the identity when both sides have one"},
+    {"path": "targets.cosmic-settings.candidate.version", "kind": "version", "scope": "target",
+     "label": "B · candidate cosmic-settings version", "default": "",
+     "help": "the package version this box should be running for a cosmic-settings run on the candidate build"},
+    {"path": "targets.cosmic-settings.candidate.commit", "kind": "commit", "scope": "target",
+     "label": "B · candidate cosmic-settings commit", "default": "",
+     "help": "the source commit inside that version string; the identity when both sides have one"},
+    {"path": "targets.system76-power.baseline.version", "kind": "version", "scope": "target",
+     "label": "A · baseline system76-power version", "default": "",
+     "help": "the package version this box should be running for a system76-power run on the baseline build"},
+    {"path": "targets.system76-power.baseline.commit", "kind": "commit", "scope": "target",
+     "label": "A · baseline system76-power commit", "default": "",
+     "help": "the source commit inside that version string; the identity when both sides have one"},
+    {"path": "targets.system76-power.candidate.version", "kind": "version", "scope": "target",
+     "label": "B · candidate system76-power version", "default": "",
+     "help": "the package version this box should be running for a system76-power run on the candidate build"},
+    {"path": "targets.system76-power.candidate.commit", "kind": "commit", "scope": "target",
+     "label": "B · candidate system76-power commit", "default": "",
+     "help": "the source commit inside that version string; the identity when both sides have one"},
+
+    {"path": "hub.bind_address", "label": "Address the hub calls a box from", "kind": "ip", "default": "",
+     "scope": "hub",
+     "help": "the source address every ssh and rsync to a lab box is bound to; blank lets the kernel route it. "
+             "Stays on the hub - a box has no use for the hub's own socket"},
 )
+
+#: Sections that never leave the hub, derived from the fields' scope rather than a hand-kept list.
+LOCAL_ONLY_SECTIONS = frozenset(spec["path"].split(".")[0] for spec in FIELDS if spec.get("scope") == "hub")
+
+
+def editable_fields(*, per_host: bool = False, only_hub: bool = False) -> tuple[dict[str, Any], ...]:
+    """The fields a form may edit.
+
+    `per_host` drops the hub's own fields, which have no per-box meaning; `only_hub` is the same filter seen from
+    the other side, and is what the hub form uses.  One filter in one place is the point: two hand-written lists
+    of "which form owns which field" drift, and the one that drifted is the one a mistake reaches.
+    """
+    return tuple(spec for spec in FIELDS
+                 if not (per_host and spec.get("scope") == "hub")
+                 and not (only_hub and spec.get("scope") != "hub"))
 
 #: Field paths that hold a secret.  Redaction is driven by this list, so a new secret cannot be added without
 #: naming it here - which is the point.
@@ -76,12 +137,20 @@ SECRET_PATHS = tuple(field["path"] for field in FIELDS if field["kind"] == "secr
 #: never interpolated into a shell command, so this is not an injection guard - it is a typo guard, and a typo
 #: in an address is what a "cannot reach the model" hour looks like.
 _ADDRESS_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
+
+#: An apt version string (`1.12.0~1795559883~24.04~33991c1`, `1:2.3+dfsg-1`) and a git commit.  Both are
+#: compared exactly, so both are validated as text before they are ever allowed to disagree with a box.
+_VERSION_RE = re.compile(r"^[A-Za-z0-9._+~:-]+$")
+_COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _BAD_VALUE = (" ", "\n", "\t", ";", "|", "&", "`", "$", "*", "<", ">", "\\", '"', "'")
 
 #: A dotted path into the document, one segment or more: `screenshot_tool` and `llm.ollama.model` are both
 #: real keys (the harness reads `config["screenshot_tool"]` at the top level), so a submission that looks like
 #: a path but is not in FIELDS is reported as unknown rather than stored.
-PATH_RE = re.compile(r"^[a-z_][a-z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)*$")
+#: A dotted settings path.  The first segment stays conservative; later segments may contain `-`, because
+#: `targets.cosmic-settings.candidate.version` names a suite and this project's suite names have hyphens.  A path
+#: here is a JSON key, never a shell word, so widening it is not a security choice.
+PATH_RE = re.compile(r"^[a-z_][a-z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_-]*)*$")
 
 
 def field(path: str) -> dict[str, Any] | None:
@@ -125,6 +194,101 @@ def prune_empty(document: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+# ------------------------------------------------------------------------------------
+# Per-host profiles: universal defaults, plus the exceptions a particular machine needs
+# ------------------------------------------------------------------------------------
+
+#: One file holds the universal settings and the per-host exceptions, because the person editing the page has to
+#: see both at once, and a run has to name which pair produced its configuration.
+DEFAULTS_KEY = "defaults"
+HOSTS_KEY = "hosts"
+
+#: Shape only.  Deciding whether a machine may be touched at all is `hub.store.host_allowed`, which stays in
+#: reviewed code rather than behind a form field.
+HOST_SHAPE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def is_profiled(document: dict[str, Any]) -> bool:
+    return DEFAULTS_KEY in document or HOSTS_KEY in document
+
+
+def defaults_of(document: dict[str, Any]) -> dict[str, Any]:
+    """The universal settings.
+
+    A file written before profiles is the universal settings, so it stays readable without a migration step:
+    `is_profiled` is false and every key of the document is a default.
+    """
+    if not is_profiled(document):
+        return {key: value for key, value in document.items() if not key.startswith("_") and key != "_unreadable"}
+    return json.loads(json.dumps(document.get(DEFAULTS_KEY) or {}))
+
+
+def host_names(document: dict[str, Any]) -> list[str]:
+    return sorted((document.get(HOSTS_KEY) or {}).keys())
+
+
+def overrides_for(document: dict[str, Any], host: str) -> dict[str, Any]:
+    return json.loads(json.dumps((document.get(HOSTS_KEY) or {}).get(host) or {}))
+
+
+def deep_merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+    """`over` wins per leaf.  A `null` in `over` **removes** the key, which is how one host turns a default off."""
+    for key, value in over.items():
+        if value is None:
+            base.pop(key, None)
+        elif isinstance(value, dict) and isinstance(base.get(key), dict):
+            deep_merge(base[key], value)
+        else:
+            base[key] = value
+    return base
+
+
+def effective(document: dict[str, Any], host: str | None = None) -> dict[str, Any]:
+    """What this host actually receives: the defaults with that host's overrides on top."""
+    merged = deep_merge(defaults_of(document), overrides_for(document, host) if host else {})
+    return prune_empty(merged)
+
+
+def differences(base: dict[str, Any], updated: dict[str, Any]) -> dict[str, Any]:
+    """Only the leaves of `updated` that are not what `base` says - including removals, recorded as `null`.
+
+    Storing the difference instead of a copy is what makes "change one default, and every box that never
+    overrode it follows" actually true, and it is what a run record can name honestly: this box ran with these
+    settings of its own.
+    """
+    out: dict[str, Any] = {}
+    for key, value in updated.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            inner = differences(base[key], value)
+            if inner:
+                out[key] = inner
+        elif key not in base or base[key] != value:
+            # A form submits text, and the stored default may be a number: `8002` and `"8002"` are the same
+            # setting, and recording the second as an override would pin this box to a value it only appears to
+            # disagree with - and then stop it following that default later, for no reason a person can see.
+            if key in base and not isinstance(value, (bool, dict, list)) \
+                    and not isinstance(base[key], (bool, dict, list)) \
+                    and str(base[key]) == str(value):
+                continue
+            out[key] = value
+    for key in base:
+        if key not in updated:
+            out[key] = None
+    return out
+
+
+def flatten_paths(document: dict[str, Any], prefix: str = "") -> list[str]:
+    """The leaf paths of a (possibly nested) document, for reporting which settings a host overrides."""
+    leaves: list[str] = []
+    for key, value in document.items():
+        path = f"{prefix}{key}"
+        if isinstance(value, dict):
+            leaves.extend(flatten_paths(value, prefix=f"{path}."))
+        else:
+            leaves.append(path)
+    return sorted(leaves)
+
+
 def load(path: Path) -> dict[str, Any]:
     """Read the hub's config document.  An unreadable or corrupt file is reported, never quietly treated as empty.
 
@@ -163,19 +327,22 @@ def save(path: Path, document: dict[str, Any]) -> None:
     temp.replace(path)
 
 
-def validate(submitted: dict[str, str], *, existing: dict[str, Any] | None = None) -> tuple[dict[str, Any],
-                                                                                           list[str]]:
-    """Build a document from submitted form fields.  Returns (document, errors); errors mean 'nothing saved'.
+def apply_fields(existing: dict[str, Any], submitted: dict[str, str], *,
+                 per_host: bool = False, only_hub: bool = False) -> tuple[dict[str, Any], list[str]]:
+    """Apply submitted form fields onto a copy of `existing`.  Returns (document, errors).
 
-    Every field in `FIELDS` is accounted for: present-and-blank removes the key (that is how a setting is
-    turned off - absent means the harness's own default), absent means unchanged, and a secret is only touched
-    when a value or a `clear:` box is submitted.  Partial application is not offered: half a settings change
-    applied is how a box ends up pointing at a model that does not exist.
+    Every editable field is accounted for: present-and-blank removes the key (that is how a setting is turned
+    off), absent means unchanged, and a secret is only touched when a value or a `clear:` box is submitted.
+    Partial application is not offered: half a settings change applied is how a box ends up pointing at a model
+    that does not exist.
+
+    `per_host` drops the hub's own fields, and is the reason a host form and the defaults form share one
+    implementation - two validators for the same fields drift apart, and the second one is the one a mistake
+    reaches.
     """
-    existing = existing if existing is not None else {}
-    document = json.loads(json.dumps(existing))  # deep copy, stdlib, no surprises
+    document = json.loads(json.dumps(existing or {}))  # deep copy, stdlib, no surprises
     errors: list[str] = []
-    for spec in FIELDS:
+    for spec in editable_fields(per_host=per_host, only_hub=only_hub):
         path, kind = spec["path"], spec["kind"]
         name = f"clear:{path}"
         if kind == "secret":
@@ -210,6 +377,30 @@ def validate(submitted: dict[str, str], *, existing: dict[str, Any] | None = Non
                 continue
             put(document, path, raw)
             continue
+        if kind in ("version", "commit"):
+            # An apt version and a git commit are both strings a person copies, and both are compared exactly:
+            # a stray character here produces a "mismatched" verdict about a build that is actually correct,
+            # which is the worst kind of false alarm because it teaches nobody to trust the check.
+            pattern = _VERSION_RE if kind == "version" else _COMMIT_RE
+            if not pattern.match(raw):
+                what = "a package version (digits, dots, ~, +, :, -)" if kind == "version" \
+                    else "a git commit of 7-40 hex characters"
+                errors.append(f"{spec['label']}: {raw!r} is not {what}")
+                continue
+            put(document, path, raw)
+            continue
+        if kind == "ip":
+            # `ipaddress` rather than a regex, because the whole point of this field is that a socket gets opened
+            # to the value: something that parses as text but is not an address ("10.17.90") would fail on a lab
+            # box, minutes into a job, with a message about ssh.
+            try:
+                ipaddress.ip_address(raw)
+            except ValueError:
+                errors.append(f"{spec['label']}: {raw!r} is not an IPv4 or IPv6 address; blank means the hub "
+                              "lets the kernel choose")
+                continue
+            put(document, path, raw)
+            continue
         # text
         if any(bad in raw for bad in _BAD_VALUE) or (path != "resources.base_url"
                                                      and not _ADDRESS_RE.match(raw)):
@@ -223,34 +414,171 @@ def validate(submitted: dict[str, str], *, existing: dict[str, Any] | None = Non
                      if not key.startswith("clear:") and not field(key) and PATH_RE.match(key))
     if unknown:
         errors.append(f"not a setting this hub knows: {', '.join(unknown)}")
-    provider = str(dig(document, "llm.provider") or "ollama")
-    section = dig(document, f"llm.{provider}") or {}
+    return document, errors
+
+
+def cross_field_errors(document: dict[str, Any]) -> list[str]:
+    """Checks that only mean anything on a resolved document, not on one field at a time."""
+    errors: list[str] = []
+    # Only a provider that was actually selected is checked.  Falling back to "ollama" here would refuse a
+    # document that simply has no vision settings yet - and a settings page that refuses to save an unfinished
+    # document is a page nobody fills in.
+    provider = str(dig(document, "llm.provider") or "")
+    section = dig(document, f"llm.{provider}") or {} if provider else {}
     address = section.get("REMOTE_OLLAMA_IP") or section.get("host")
-    if not address:
+    if provider and not address:
         errors.append(f"provider {provider!r} is selected but its address is empty: a run would fail in the "
                       f"locator, and the harness would blame the model for a settings mistake")
+    return errors
+
+
+def save_defaults(document: dict[str, Any], submitted: dict[str, str]) -> tuple[dict[str, Any], list[str]]:
+    """Apply the universal-defaults form onto the stored document.
+
+    The form edits `defaults`, not the top level, and it leaves `hosts` byte-for-byte alone.  That separation is
+    the whole point of profiles: a default that moves should reach every box that never overrode it, and a box
+    that did override it must not be edited by an unrelated change.  Per-host differences are stored against the
+    defaults they were written next to, and the Settings page shows each box's resolved values, so a difference
+    that now matches a new default is visible rather than silently reinterpreted.
+    """
+    updated, errors = apply_fields(defaults_of(document), submitted)
+    if not errors:
+        errors = cross_field_errors(updated)
+    if errors:
+        return document, errors
+    stored: dict[str, Any] = {DEFAULTS_KEY: updated}
+    hosts = json.loads(json.dumps(document.get(HOSTS_KEY) or {}))
+    if hosts:
+        stored[HOSTS_KEY] = hosts
+    return prune_empty(stored), []
+
+
+def save_hub(document: dict[str, Any], submitted: dict[str, str]) -> tuple[dict[str, Any], list[str]]:
+    """Apply the hub's own settings (`hub.*`), which are never part of a box's document.
+
+    Deliberately a separate form and a separate save: mixing them is how a socket choice ends up delivered to, or
+    overridable by, the machine it points at.
+    """
+    temp: dict[str, Any] = {"hub": json.loads(json.dumps((document.get("hub") or {})))}
+    updated, errors = apply_fields(temp, submitted, only_hub=True)
+    if errors:
+        return document, errors
+    stored = json.loads(json.dumps(document))
+    if updated.get("hub"):
+        stored["hub"] = updated["hub"]
+    else:
+        stored.pop("hub", None)
+    return prune_empty(stored), []
+
+
+def remove_host(document: dict[str, Any], host: str) -> tuple[dict[str, Any], list[str]]:
+    """Forget a box's overrides.  The box keeps the defaults; nothing about the box itself is deleted, because the
+    store's list of boxes comes from its runs and that record is not this page's to erase."""
+    stored = json.loads(json.dumps(document))
+    hosts = stored.get(HOSTS_KEY) or {}
+    if host not in hosts:
+        return document, [f"{host!r} has no settings of its own to remove"]
+    hosts.pop(host)
+    if not hosts:
+        stored.pop(HOSTS_KEY, None)
+    return prune_empty(stored), []
+
+
+def validate(submitted: dict[str, str], *, existing: dict[str, Any] | None = None) -> tuple[dict[str, Any],
+                                                                                           list[str]]:
+    """The universal defaults.  Per-host settings go through `validate_host`."""
+    document, errors = apply_fields(existing or {}, submitted)
+    if not errors:
+        errors = cross_field_errors(document)
     return prune_empty(document), errors
 
 
-def redact(document: dict[str, Any]) -> dict[str, Any]:
-    """The document with secrets removed - what the unauthenticated `/config.json` endpoint serves."""
+def validate_host(document: dict[str, Any], host: str,
+                  submitted: dict[str, str]) -> tuple[dict[str, Any], list[str]]:
+    """One host's overrides, stored as a **difference** from the defaults rather than as a copy.
+
+    A host is edited as if it were a whole document, so the form can show what that box would actually receive -
+    inherited values included - and the leaf-by-leaf difference against the defaults is what gets written under
+    `hosts.<host>`.  Two reasons that matters: a defaults change still reaches every box that never overrode it,
+    and a run record can name the exceptions rather than reprinting settings that came from the defaults.
+
+    A field the host sets back to the default value is dropped from its overrides: "same as the default" and
+    "overrides to the same value" mean the same thing to the next person editing defaults, and keeping the second
+    one is how a box silently stops following a default it agrees with.
+    """
+    if not HOST_SHAPE_RE.match(host or ""):
+        return document, [f"{host!r} is not a usable host name or address"]
+    base = defaults_of(document)
+    updated, errors = apply_fields(effective(document, host), submitted, per_host=True)
+    if not errors:
+        errors = cross_field_errors(updated)
+    if errors:
+        return document, errors
+
+    stored = (json.loads(json.dumps(document)) if is_profiled(document)
+              # Migrating an unprofiled file is done at the moment a host is first added, not by a separate
+              # step: the universal settings move under `defaults`, where `defaults_of` already knows to look.
+              else {DEFAULTS_KEY: json.loads(json.dumps(base))})
+    stored.setdefault(HOSTS_KEY, {})
+    diff = differences(base, updated)
+    if diff:
+        stored[HOSTS_KEY][host] = diff
+    else:
+        stored[HOSTS_KEY].pop(host, None)
+    return prune_empty(stored), []
+
+
+def _redact_one(document: dict[str, Any]) -> dict[str, Any]:
     copy = json.loads(json.dumps(document))
     for path in SECRET_PATHS:
         put(copy, path, None)
     return prune_empty(copy)
 
 
+def redact(document: dict[str, Any]) -> dict[str, Any]:
+    """The document with secrets removed - what the unauthenticated `/config.json` endpoint serves.
+
+    The profile shape is walked, not assumed: secrets live at `defaults.llm.*` and at `hosts.<box>.llm.*`, and a
+    redaction written for the flat shape would publish a per-box API key from the store's own HTTP endpoint.
+    """
+    if not is_profiled(document):
+        return _redact_one(document)
+    served: dict[str, Any] = {DEFAULTS_KEY: _redact_one(defaults_of(document))}
+    hosts = {host: _redact_one(overrides_for(document, host)) for host in host_names(document)}
+    if hosts:
+        served[HOSTS_KEY] = hosts
+    # `prune_empty` is deliberately not applied to the whole served document: a host whose only override was a key
+    # redacts to `{}`, and an empty entry here is the evidence that something was removed, not a section to tidy
+    # away.
+    return served
+
+
+def dumps_redacted(document: dict[str, Any]) -> str:
+    """The document **as a box would receive it**, secrets removed, as displayable JSON.
+
+    Goes through `for_box` rather than dumping the hub's own document, so what the settings page shows is what a
+    box gets - not the hub's keys plus a promise that some of them are dropped later.
+    """
+    return json.dumps(redact(for_box(document)), indent=2, sort_keys=True)
+
+
+def fingerprint(value: Any) -> str:
+    """A short, stable hash of a value: enough to recognise that a secret is set, not enough to use it."""
+    return hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:10] if value else ""
+
+
 def secret_fingerprint(document: dict[str, Any], path: str) -> str | None:
     """A short, stable hash of a stored secret: enough to recognise a key, not enough to use it."""
-    value = dig(document, path)
-    if not value:
-        return None
-    return hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:10]
+    return fingerprint(dig(document, path)) or None
 
 
 def document_sha256(document: dict[str, Any]) -> str:
-    """Hash of the document as a box would receive it, so a run's evidence names the settings it ran with."""
-    canonical = json.dumps(redact(document), sort_keys=True).encode("utf-8")
+    """Hash of the document **as a box would receive it**, so a run's evidence names the settings it ran with.
+
+    `for_box` is part of that, not an afterthought: a hash of the hub's whole document would change when the hub's
+    own socket settings changed, and a run's settings identity should not depend on which wire the hub used.
+    """
+    canonical = json.dumps(redact(for_box(document)), sort_keys=True).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()[:16]
 
 
@@ -266,6 +594,11 @@ def summary(document: dict[str, Any]) -> dict[str, Any]:
         "timeout": dig(document, "llm.timeout"),
         "screenshot_tool": dig(document, "screenshot_tool"),
         "resources_base_url": dig(document, "resources.base_url"),
+        "bind_address": dig(document, "hub.bind_address"),
+        "targets": {suite: {side: (dig(document, f"targets.{suite}.{side}") or {})
+                            for side in ("baseline", "candidate")}
+                    for suite in ("cosmic-settings", "system76-power")
+                    if any(dig(document, f"targets.{suite}.{side}") for side in ("baseline", "candidate"))},
         "artifacts_debug": dig(document, "artifacts.debug"),
         "secrets_set": {path: secret_fingerprint(document, path) for path in SECRET_PATHS
                         if secret_fingerprint(document, path)},
@@ -277,7 +610,25 @@ def summary(document: dict[str, Any]) -> dict[str, Any]:
 #: section without being counted.  Ownership here means **replaces**, not blends: the hub is the source of truth
 #: for rig settings, and a section merged field-by-field would let a stale box value (an old model name, an old
 #: provider's rows) silently win over the settings a person just saved.
-HUB_OWNED_SECTIONS = frozenset(spec["path"].split(".")[0] for spec in FIELDS)
+#: Sections that stay on the hub: its own socket settings, and the builds it expects a box to be running.  A
+#: box's `config.json` is for settings a suite reads; "which build do we believe this machine is on" is a
+#: statement about the lab, and delivering it would let a machine's own file be read as the hub's belief.
+NOT_DELIVERED_SECTIONS = frozenset(spec["path"].split(".")[0] for spec in FIELDS
+                                   if spec.get("scope") in ("hub", "target"))
+
+HUB_OWNED_SECTIONS = frozenset(spec["path"].split(".")[0] for spec in FIELDS
+                               if spec.get("scope") not in ("hub", "target"))
+
+
+def for_box(document: dict[str, Any]) -> dict[str, Any]:
+    """The part of the hub's document that a box may see.
+
+    Everything the hub sends to a box is a rig setting.  `hub.*` is not: it says how the hub reaches the box, and
+    delivering it would let a suite on a lab machine read - or, if somebody edited the box's copy, steer - the
+    hub's own socket choices.  It is dropped here rather than at each call site, so a push cannot forget it.
+    """
+    return {key: value for key, value in document.items()
+            if key not in NOT_DELIVERED_SECTIONS and not key.startswith("_")}
 
 
 def merge_config(hub_document: dict[str, Any], box_document: dict[str, Any]) -> dict[str, Any]:
@@ -295,9 +646,7 @@ def merge_config(hub_document: dict[str, Any], box_document: dict[str, Any]) -> 
     its own configuration the hub did not control.
     """
     merged = json.loads(json.dumps(box_document))
-    for key, value in hub_document.items():
-        if key.startswith("_"):
-            continue
+    for key, value in for_box(hub_document).items():
         merged[key] = value
     return prune_empty(merged)
 
@@ -308,12 +657,16 @@ def box_only_sections(hub_document: dict[str, Any], box_document: dict[str, Any]
                   if key not in hub_document and not key.startswith("_"))
 
 
-def push_argv(target: str, remote_path: str) -> list[str]:
+def push_argv(target: str, remote_path: str, *, options: list[str] | None = None) -> list[str]:
     """The command that delivers the document to a box: the JSON goes on **stdin**, never in the command line.
 
     A config value in the remote command line would be visible in the box's process list, and one secret field
     makes that a leak.  `umask 077` is in the remote command because the file holds that same field once it
-    lands, and the box's own harness reads it as the user who ran it.
+    lands, and the box's harness is what reads it as the user who ran it.
+
+    `options` carries the ssh arguments the hub's chosen source address lives in, so a push crosses the same wire
+    as the rest of the job rather than whatever the route table happens to prefer.
     """
-    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=25", "-o", "StrictHostKeyChecking=accept-new",
+    return ["ssh", *(options or ["-o", "BatchMode=yes", "-o", "ConnectTimeout=25",
+                                 "-o", "StrictHostKeyChecking=accept-new"]),
             target, f"umask 077; mkdir -p $(dirname {remote_path}); cat > {remote_path}"]

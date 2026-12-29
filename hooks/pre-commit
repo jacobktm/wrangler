@@ -19,7 +19,8 @@
 #   fatal     every digest-covered `.py` compiles in memory - the gate conftest.py gained, run earlier
 #   fatal     every digest-covered `.sh` parses (`bash -n`, a parse and not an execution)
 #   fatal     `scripts/check_imports.py` - every local `from <repo module> import <name>` binds
-#   fatal     `scripts/check_names.py`, `scripts/check_attrs.py` - names read without being bound, and
+#   fatal     `scripts/check_names.py`, `scripts/check_attrs.py`, `scripts/check_calls.py` -
+#             names read without being bound, and
 #             attributes read off classes that do not define them.  Advisory until 2026-12-28, when the same
 #             defect class cost a second run (a missing `import json` in `hub/worker.py`, in a directory the
 #             gate was not even scanning).  Both report zero findings over the shipped tree today, so a false
@@ -154,6 +155,17 @@ if [[ -f scripts/check_names.py ]]; then
         grep "never bound" "$NAMES_LOG" | sed 's/^/  /' >&2
     fi
 fi
+if [[ -f scripts/check_calls.py ]]; then
+    # Cross-module calls: `render.run(...)` must name a function that still exists in hub/render.py, and
+    # `store.hosts()` must be a method Store actually has.  Both mistakes happened on 2026-12-28 - a page
+    # written against three invented Store methods, and an edit that deleted `render.run()` while serve.py kept
+    # calling it.  Each compiled, and each would have failed inside a lab job.
+    if ! calls_output=$(python3 scripts/check_calls.py hub harness tests probes 2>&1); then
+        echo "$calls_output"
+        note_fatal "cross-module calls that name something the target module does not define:"
+    fi
+fi
+
 if [[ -f scripts/check_attrs.py ]]; then
     ATTRS_LOG="${TMPDIR:-/tmp}/gui-testing-precommit-attrs.log"
     python3 scripts/check_attrs.py harness workflows tests probes scripts hub conftest.py \

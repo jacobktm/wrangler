@@ -37,6 +37,14 @@ if [[ ${#HOSTS[@]} -eq 0 ]]; then
     exit 2
 fi
 
+# One place for the ssh options, so the busy-check, the digest check and the copy itself all cross the same wire.
+# `GUI_TESTING_SSH_BIND` is stated by the hub when it has chosen which of its own links to use; see lab-run.sh.
+SSH_OPTS=(-o ConnectTimeout=25 -o ConnectionAttempts=3)
+if [[ -n "${GUI_TESTING_SSH_BIND:-}" ]]; then
+    SSH_OPTS+=(-b "$GUI_TESTING_SSH_BIND")
+fi
+RSYNC_RSH="ssh ${SSH_OPTS[*]}"
+
 for host in "${HOSTS[@]}"; do
     echo "== $host"
 
@@ -46,7 +54,7 @@ for host in "${HOSTS[@]}"; do
     # the marker rule is one idea and lives in one place, which is the same reason the
     # digest check below runs the same module on both sides.  An older checkout without
     # that function cannot answer, and says so instead of being assumed idle.
-    live="$(ssh -o ConnectTimeout=25 -o ConnectionAttempts=3 "$host" \
+    live="$(ssh "${SSH_OPTS[@]}" "$host" \
         "cd gui-testing && python3 - <<'PY'
 try:
     from harness.reboot.recovery import suite_is_running
@@ -84,7 +92,7 @@ PY" 2>/dev/null || true)"
             ;;
     esac
 
-    rsync -a -c --delete \
+    rsync -a -c --delete -e "$RSYNC_RSH" \
         --exclude '/.venv' --exclude '/artifacts' --exclude '/config.json' --exclude '/.git' \
         --exclude '__pycache__' \
         "$REPO/" "$host:gui-testing/"
@@ -95,7 +103,7 @@ PY" 2>/dev/null || true)"
     # this script hashed `tests` in list order while conftest hashed it last, so the same 144 files gave
     # `45196523f67d5448` here and `ee31d744f2f402e1` in the run's own bundle.  The number printed below is the
     # number a run on that box records, which is the point of printing it.
-    remote="$(ssh -o ConnectTimeout=25 -o ConnectionAttempts=3 "$host" \
+    remote="$(ssh "${SSH_OPTS[@]}" "$host" \
         "cd gui-testing && python3 - <<'PY'
 import sys
 sys.path.insert(0, '.')

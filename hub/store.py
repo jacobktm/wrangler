@@ -30,11 +30,13 @@ from typing import Any
 #: manual registration; a reviewer can always ask "which cosmic-settings commit produced this row".
 VERSION_PACKAGES = (
     "cosmic-settings",
+    "cosmic-settings-daemon",
     "cosmic-panel",
     "cosmic-comp",
     "cosmic-launcher",
     "cosmic-applets",
     "cosmic-bg",
+    "system76-power",
 )
 
 #: The lab's own address space.  Submitting is the one hub action that touches a machine, so it is bounded:
@@ -111,6 +113,113 @@ class Store:
                 out.append(meta)
         out.sort(key=lambda m: str(m.get("started") or ""), reverse=True)
         return out
+
+    # ---------- the item index: an item's history across every run ----------
+    #
+    # Why an index at all.  This store is a database of verdicts, and the question a reviewer actually asks is
+    # "has this item ever failed, and what did it look like when it did".  Answering that by opening every
+    # manifest on every page view is fine for ten runs and unreasonable for a thousand, so the index is built once
+    # and kept honest the same way everything else here is: it is rebuilt whenever a bundle on disk is newer than
+    # the index, which means a run that exists can never be missing from an answer.
+
+    def item_index(self) -> dict[str, list[dict[str, Any]]]:
+        """`{item name: [verdicts, newest first]}` over every bundle in the store."""
+        cached = self._read_item_index()
+        if cached is not None and not self._index_stale(cached):
+            return cached
+        return self.reindex_items()
+
+    def reindex_items(self) -> dict[str, list[dict[str, Any]]]:
+        index: dict[str, list[dict[str, Any]]] = {}
+        for meta in self.runs():
+            host = str(meta.get("host") or "unknown")
+            run_id = str(meta.get("run_id") or "")
+            manifest = self.read_manifest(host, run_id)
+            if not manifest:
+                continue
+            for test in manifest.get("tests") or []:
+                name = str(test.get("id") or "")
+                if not name:
+                    continue
+                evidence = test.get("evidence") or []
+                paths = [str(entry.get("path")) for entry in evidence
+                         if isinstance(entry, dict) and entry.get("path")]
+                index.setdefault(name, []).append({
+                    "run_id": run_id, "host": host,
+                    # The A/B side this verdict belongs to.  A regression result is a pair, and an index that
+                    # cannot say which side a verdict is on cannot tell a comparison from a single observation.
+                    "build": str(((meta.get("build") or {}).get("side")) or "candidate"),
+                    "suite": str(meta.get("suite") or ""),
+                    "started": manifest.get("created") or meta.get("started"),
+                    "verdict": test.get("status") or "unknown",
+                    "summary": str(test.get("summary") or ""),
+                    "paths": paths, "has_evidence": bool(paths),
+                    # The harness files a bundle's evidence under `items/<item id>/`, so the folder is a link
+                    # even for an item whose manifest lists no evidence entries - the folder may still exist.
+                    "folder": f"items/{name}",
+                })
+        for entries in index.values():
+            entries.sort(key=lambda entry: str(entry.get("started") or ""), reverse=True)
+        _write_json(self.root / "runs" / "items.json", {"indexed": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                                        "items": index})
+        return index
+
+    def item_history(self, name: str, *, host: str | None = None,
+                     limit: int | None = None) -> list[dict[str, Any]]:
+        entries = self.item_index().get(name, [])
+        if host:
+            entries = [entry for entry in entries if entry.get("host") == host]
+        return entries[:limit] if limit else entries
+
+    def item_names(self) -> list[str]:
+        """Every item name the store has a verdict for - the vocabulary a search can be run against."""
+        return sorted(self.item_index())
+
+    def item_totals(self) -> dict[str, Any]:
+        """How big the store is, so a page can say what it counted rather than implying it knows more."""
+        index = self.item_index()
+        return {"items": len(index), "verdicts": sum(len(entries) for entries in index.values()),
+                "runs": len(self.runs())}
+
+    def _read_item_index(self) -> dict[str, list[dict[str, Any]]] | None:
+        path = self.root / "runs" / "items.json"
+        if not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, dict):
+            return None
+        self._index_stamp = str(data.get("indexed") or "")
+        return items
+
+    def _index_stale(self, index: dict[str, list[dict[str, Any]]]) -> bool:
+        """True when any bundle on disk post-dates the index.
+
+        Directory mtimes, not file contents: a bundle whose manifest has just been written updates its directory,
+        so this notices exactly the event that would make an answer wrong - a run that is now known, or a run
+        whose verdict has just landed.
+        """
+        stamp = getattr(self, "_index_stamp", "")
+        if not stamp:
+            return True
+        try:
+            indexed = time.mktime(time.strptime(stamp, "%Y-%m-%dT%H:%M:%S%z"))
+        except ValueError:
+            return True
+        runs_dir = self.root / "runs"
+        if not runs_dir.is_dir():
+            return False
+        newest = runs_dir.stat().st_mtime
+        for host_dir in runs_dir.iterdir():
+            if not host_dir.is_dir():
+                continue
+            for run_dir in host_dir.iterdir():
+                if run_dir.is_dir() and run_dir.stat().st_mtime > indexed:
+                    return True
+        return newest > indexed
 
     def boxes(self) -> list[dict[str, Any]]:
         """One row per box, counted from the runs on disk - no separate box registry to drift."""

@@ -1,0 +1,464 @@
+{
+  "suite": "system76-power",
+  "source": "https://github.com/pop-os/system76-power/blob/master/TESTING.md",
+  "parsed_from": "docs/checklist-coverage.md (the item -> test -> id tables)",
+  "items": [
+    {
+      "n": 1,
+      "section": "CLI checklist",
+      "checkbox": "Power profiles can be queried and set",
+      "mode": "automated",
+      "items": [
+        "cli.power_profiles_can_be_queried_and_set"
+      ],
+      "test": "test_cli_full.py::test_power_profiles_can_be_queried_and_set",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 2,
+      "section": "CLI checklist",
+      "checkbox": "Switchable graphics can be queried (switchable / not switchable)",
+      "mode": "automated",
+      "items": [
+        "cli.laptop_switchable_graphics_can_be_queried"
+      ],
+      "test": "test_cli_full.py::test_laptop_switchable_graphics_can_be_queried",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 3,
+      "section": "CLI checklist",
+      "checkbox": "Discrete graphics power state can be queried and set",
+      "mode": "automated",
+      "items": [
+        "cli.graphics_power"
+      ],
+      "test": "test_cli_full.py::test_graphics_power_query_set",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 4,
+      "section": "CLI checklist",
+      "checkbox": "Integrated \u2192 NVIDIA",
+      "mode": "automated",
+      "items": [
+        "cli.graphics_transition.integrated_to_nvidia"
+      ],
+      "test": "test_graphics_transition[integrated_to_nvidia]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 5,
+      "section": "CLI checklist",
+      "checkbox": "Integrated \u2192 Hybrid",
+      "mode": "automated",
+      "items": [
+        "cli.graphics_transition.integrated_to_hybrid"
+      ],
+      "test": "test_graphics_transition[integrated_to_hybrid]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 6,
+      "section": "CLI checklist",
+      "checkbox": "Integrated \u2192 Compute",
+      "mode": "automated",
+      "items": [
+        "cli.graphics_transition.integrated_to_compute"
+      ],
+      "test": "test_graphics_transition[integrated_to_compute]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 7,
+      "section": "CLI checklist",
+      "checkbox": "NVIDIA \u2192 Integrated",
+      "mode": "automated",
+      "items": [
+        "cli.graphics_transition.nvidia_to_integrated"
+      ],
+      "test": "test_graphics_transition[nvidia_to_integrated]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 8,
+      "section": "CLI checklist",
+      "checkbox": "NVIDIA \u2192 Hybrid",
+      "mode": "automated",
+      "items": [
+        "cli.graphics_transition.nvidia_to_hybrid"
+      ],
+      "test": "test_graphics_transition[nvidia_to_hybrid]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 9,
+      "section": "CLI checklist",
+      "checkbox": "NVIDIA \u2192 Compute",
+      "mode": "automated",
+      "items": [
+        "cli.graphics_transition.nvidia_to_compute"
+      ],
+      "test": "test_graphics_transition[nvidia_to_compute]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 10,
+      "section": "CLI checklist",
+      "checkbox": "Hybrid \u2192 Integrated",
+      "mode": "automated",
+      "items": [
+        "cli.graphics_transition.hybrid_to_integrated"
+      ],
+      "test": "test_graphics_transition[hybrid_to_integrated]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 11,
+      "section": "CLI checklist",
+      "checkbox": "Hybrid \u2192 NVIDIA",
+      "mode": "automated",
+      "items": [
+        "cli.graphics_transition.hybrid_to_nvidia"
+      ],
+      "test": "test_graphics_transition[hybrid_to_nvidia]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 12,
+      "section": "CLI checklist",
+      "checkbox": "Hybrid \u2192 Compute",
+      "mode": "automated",
+      "items": [
+        "cli.graphics_transition.hybrid_to_compute"
+      ],
+      "test": "test_graphics_transition[hybrid_to_compute]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 13,
+      "section": "CLI checklist",
+      "checkbox": "Compute \u2192 Integrated",
+      "mode": "automated",
+      "items": [
+        "cli.graphics_transition.compute_to_integrated"
+      ],
+      "test": "test_graphics_transition[compute_to_integrated]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 14,
+      "section": "CLI checklist",
+      "checkbox": "Compute \u2192 NVIDIA",
+      "mode": "automated",
+      "items": [
+        "cli.graphics_transition.compute_to_nvidia"
+      ],
+      "test": "test_graphics_transition[compute_to_nvidia]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 15,
+      "section": "CLI checklist",
+      "checkbox": "Compute \u2192 Hybrid",
+      "mode": "automated",
+      "items": [
+        "cli.graphics_transition.compute_to_hybrid"
+      ],
+      "test": "test_graphics_transition[compute_to_hybrid]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 16,
+      "section": "GNOME Shell checklist",
+      "checkbox": "Power profile can be switched, and the dots are correct",
+      "mode": "automated",
+      "items": [
+        "gui.power_profile_detect"
+      ],
+      "test": "test_gui_perf_profile_transition[\u2026]` \u00d7 6 (every ordered pair of the three profiles, `PERF_PROFILE_CIRCUIT`) + `test_detect_power_profile`, `test_open_power_settings",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 17,
+      "section": "GNOME Shell checklist",
+      "checkbox": "A power profile change from the CLI is reflected in the extension",
+      "mode": "automated",
+      "items": [
+        "cli.profile_reflected"
+      ],
+      "test": "test_cli_profile_reflected[\u2026]` \u00d7 6, aggregated by `test_cli_profile_reflected_in_extension` and `test_cli_profile_change_reflected_in_extension",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 18,
+      "section": "GNOME Shell checklist",
+      "checkbox": "Switching to balanced with brightness maxed drops brightness to 50%",
+      "mode": "automated",
+      "items": [
+        "brightness.balanced_max"
+      ],
+      "test": "test_brightness_balanced_max",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 19,
+      "section": "GNOME Shell checklist",
+      "checkbox": "Switching to battery with brightness maxed drops brightness to 10%",
+      "mode": "automated",
+      "items": [
+        "brightness.battery_max"
+      ],
+      "test": "test_brightness_battery_max",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 20,
+      "section": "GNOME Shell checklist",
+      "checkbox": "Switching to balanced with brightness minimized leaves it alone",
+      "mode": "automated",
+      "items": [
+        "brightness.balanced_min"
+      ],
+      "test": "test_brightness_balanced_min",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 21,
+      "section": "GNOME Shell checklist",
+      "checkbox": "Restarting the daemon with a balanced default leaves brightness alone",
+      "mode": "automated",
+      "items": [
+        "brightness.daemon_restart"
+      ],
+      "test": "test_brightness_daemon_restart",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 22,
+      "section": "GNOME Shell checklist",
+      "checkbox": "After a reboot, brightness is what it was",
+      "mode": "automated",
+      "items": [
+        "cli.brightness_restart",
+        "kept"
+      ],
+      "test": "test_brightness_preserved_across_reboot",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 23,
+      "section": "GNOME Shell checklist",
+      "checkbox": "Integrated \u2192 NVIDIA, GUI",
+      "mode": "automated",
+      "items": [
+        "gui.graphics_transitions"
+      ],
+      "test": "test_gui_graphics_transition[integrated_to_nvidia]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 24,
+      "section": "GNOME Shell checklist",
+      "checkbox": "Integrated \u2192 Hybrid, GUI",
+      "mode": "automated",
+      "items": [
+        "gui.graphics_transitions"
+      ],
+      "test": "test_gui_graphics_transition[integrated_to_hybrid]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 25,
+      "section": "GNOME Shell checklist",
+      "checkbox": "Integrated \u2192 Compute, GUI",
+      "mode": "automated",
+      "items": [
+        "gui.graphics_transitions"
+      ],
+      "test": "test_gui_graphics_transition[integrated_to_compute]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 26,
+      "section": "GNOME Shell checklist",
+      "checkbox": "NVIDIA \u2192 Integrated, GUI",
+      "mode": "automated",
+      "items": [
+        "gui.graphics_transitions"
+      ],
+      "test": "test_gui_graphics_transition[nvidia_to_integrated]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 27,
+      "section": "GNOME Shell checklist",
+      "checkbox": "NVIDIA \u2192 Hybrid, GUI",
+      "mode": "automated",
+      "items": [
+        "gui.graphics_transitions"
+      ],
+      "test": "test_gui_graphics_transition[nvidia_to_hybrid]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 28,
+      "section": "GNOME Shell checklist",
+      "checkbox": "NVIDIA \u2192 Compute, GUI",
+      "mode": "automated",
+      "items": [
+        "gui.graphics_transitions"
+      ],
+      "test": "test_gui_graphics_transition[nvidia_to_compute]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 29,
+      "section": "GNOME Shell checklist",
+      "checkbox": "Hybrid \u2192 Integrated, GUI",
+      "mode": "automated",
+      "items": [
+        "gui.graphics_transitions"
+      ],
+      "test": "test_gui_graphics_transition[hybrid_to_integrated]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 30,
+      "section": "GNOME Shell checklist",
+      "checkbox": "Hybrid \u2192 NVIDIA, GUI",
+      "mode": "automated",
+      "items": [
+        "gui.graphics_transitions"
+      ],
+      "test": "test_gui_graphics_transition[hybrid_to_nvidia]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 31,
+      "section": "GNOME Shell checklist",
+      "checkbox": "Hybrid \u2192 Compute, GUI",
+      "mode": "automated",
+      "items": [
+        "gui.graphics_transitions"
+      ],
+      "test": "test_gui_graphics_transition[hybrid_to_compute]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 32,
+      "section": "GNOME Shell checklist",
+      "checkbox": "Compute \u2192 Integrated, GUI",
+      "mode": "automated",
+      "items": [
+        "gui.graphics_transitions"
+      ],
+      "test": "test_gui_graphics_transition[compute_to_integrated]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 33,
+      "section": "GNOME Shell checklist",
+      "checkbox": "Compute \u2192 NVIDIA, GUI",
+      "mode": "automated",
+      "items": [
+        "gui.graphics_transitions"
+      ],
+      "test": "test_gui_graphics_transition[compute_to_nvidia]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 34,
+      "section": "GNOME Shell checklist",
+      "checkbox": "Compute \u2192 Hybrid, GUI",
+      "mode": "automated",
+      "items": [
+        "gui.graphics_transitions"
+      ],
+      "test": "test_gui_graphics_transition[compute_to_hybrid]",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    },
+    {
+      "n": 35,
+      "section": "GNOME Shell checklist",
+      "checkbox": "A switchable-graphics change from the CLI is reflected in the extension",
+      "mode": "automated",
+      "items": [
+        "cli.graphics_transition",
+        "gui.graphics_mode_detect"
+      ],
+      "test": "test_cli_graphics_reflected_in_extension` + `test_detect_graphics_mode",
+      "decision": "",
+      "decided": "",
+      "needs": ""
+    }
+  ]
+}

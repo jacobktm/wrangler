@@ -1,0 +1,46 @@
+{
+  "_comment": [
+    "Mode decisions a person made, with the reason and the date. Generated manifests inherit these; the parser",
+    "never infers a mode from prose. Wording in 'why' is quoted or condensed from docs/checklist-coverage.md so",
+    "the dashboard can show the reason next to the item rather than a bare category.",
+    "Keys: suite -> list of {n or checklist, mode, decided, why, needs}"
+  ],
+  "cosmic-settings": [
+    {
+      "n": 27,
+      "mode": "manual",
+      "decided": "2026-12-28",
+      "why": "finger/touchpad events - manual by decision (2026-12-28, on instruction): dotool injects keyboard and virtual-mouse events, and a virtual mouse is not a touch device; click/scroll behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing these proves a claim about a path no hand ever takes. A uinput multi-touch device was considered and rejected: it would exercise libinput, never the sensor. The settings half (write, read-back, radio-disc witness) stays automated; the effect stays a human check.",
+      "needs": "a human at the touchpad, recording the verdict in a manual entry on the hub"
+    },
+    {
+      "n": 28,
+      "mode": "manual",
+      "decided": "2026-12-28",
+      "why": "two-finger/natural scrolling behaviour - manual by decision (2026-12-28, on instruction), for the same measured reason as item 27: dotool injects keyboard and virtual-mouse events, and scrolling behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing this proves a claim about a path no hand ever takes. The settings half (write, read-back, radio-disc witness) stays automated; the 'as expected' half is a person's judgement about the hardware stack.",
+      "needs": "a human at the touchpad, recording the verdict in a manual entry on the hub"
+    },
+    {
+      "n": 30,
+      "mode": "user-stand-in",
+      "decided": "2026-12-28",
+      "why": "the global-shortcut item names an application (Discord). The harness's own Xlib grabber (probes/x11_grab_witness.py, chord Super+Ctrl+Alt+F10, chosen to dodge the wlroots VT-switch family) proves the compositor delivers the chord; the application-shaped version the box's owner uses by hand is OBS Studio start/stop recording, recorded as a substitute and never reported as the checklist's example app.",
+      "needs": "a first-boot measurement of OBS on a lab box: the wizard, global.ini chords, and a recording-file witness"
+    },
+    {
+      "n": 32,
+      "mode": "automated",
+      "decided": "2026-12-28",
+      "why": "two of the three halves are asserted (Settings preview and top panel); the lock-screen half stays recorded as not witnessed, so the bundle cannot be read as more than it is.",
+      "needs": "a measured lock-screen capture"
+    },
+    {
+      "n": 1,
+      "mode": "not-automated",
+      "decided": "2026-12-28",
+      "why": "the Wi-Fi connect/disconnect item would take the hub's own network away mid-run: no runner that survives its own network being switched off.",
+      "needs": "a runner that survives its own network being switched off, or a second control path"
+    }
+  ],
+  "system76-power": []
+}
