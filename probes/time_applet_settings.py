@@ -41,7 +41,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from harness.artifacts import RunArtifacts  # noqa: E402
 from harness.cosmic.displays import positions  # noqa: E402
 from harness.cosmic.rows import content_box, switch_aim_for, switch_shapes  # noqa: E402
-from harness.cosmic.state import (CONFIG_ROOT, read_config_value, snapshot_config)  # noqa: E402
+from harness.cosmic.state import (CONFIG_ROOT, read_config_value, run_witness,  # noqa: E402
+                                  snapshot_config)
 from harness.dotool import key  # noqa: E402
 from harness.gui.ocr import OcrUnavailable, words_in_region  # noqa: E402
 from workflows.cosmic_settings import CosmicSettingsWorkflow  # noqa: E402
@@ -225,6 +226,22 @@ def main() -> int:
         print(f"  {row['label']!r} aim={row['aim']}", flush=True)
     text = " ".join(word.word for word in (applet_words or []))
     print(f"seconds word present on the applet page: {'econd' in text}", flush=True)
+
+    #: Item 31 ("changing time zone works") is on the page one level up, and the harness has never written a
+    #: word about it.  The witness is not the page - it is the system's own answer - so print it here while a
+    #: session is open, together with the aim the row offers, and let the next step be an act on a measured
+    #: point instead of a guess.
+    zone = run_witness("timedatectl show -p Timezone --value 2>/dev/null")["stdout"].strip()
+    print(f"timezone witness (`timedatectl show -p Timezone`): {zone!r}", flush=True)
+    card_frame, _ = workflow._shoot(f"{ITEM}.card-page", "verify", "date-time-page-again")
+    if card_frame is not None:
+        _, card_box, card_words = words_of(workflow, "date-time-page-reopen")
+        aim, why = switch_aim_for(card_box or box, card_words or [], "Time zone")
+        zone_rows = [row for row in rows_with_markers(card_box, card_words) if "zone" in row["label"].lower()]
+        print(f"time zone: aim from the switch rule = {aim} ({why}); rows with an opening marker = "
+              f"{[(row['label'], row['aim']) for row in zone_rows]}", flush=True)
+        print(f"  note: a zone row that opens a list is a **chooser**, so item 31's act is 'open, pick, "
+              f"witness `timedatectl`', not a click on the row's value word", flush=True)
 
     if args.act:
         #: The point of this mode is the **key diff**, because that is what an assertion is allowed to name.
