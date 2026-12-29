@@ -102,21 +102,30 @@ def residue_report():
             left.append(f"{k}: {was!r} -> {now!r}")
 
     # 3. Sound state, written back with the server's own command (the aim-free path), then re-read.
+    from harness.cosmic.audio import channel_percents
     for which, was in audio_baseline.items():
         if not was:
             gaps.append(f"{which}: no device at session start - nothing to compare against at the end")
             continue
-        channels = was.get("channels") or {}
+        channels = channel_percents(was)
         attempted = False
-        if channels:
-            target = {channel: value.get("percent") for channel, value in channels.items()
-                      if isinstance(value, dict) and value.get("percent") is not None}
-            written = set_volume(which, target or was.get("percent"))
-            attempted = True
-            if not written.get("ok"):
-                gaps.append(f"{which}: could not write the baseline back ({written.get('note')})")
-        now = device_state(which)
-        if now and (now.get("channels") or {}) != channels:
+        try:
+            if channels:
+                written = set_volume(which, channels)
+                attempted = True
+                if not written.get("ok"):
+                    gaps.append(f"{which}: could not write the baseline back ({written.get('note')})")
+            now = device_state(which)
+            changed = channel_percents(now) != channels
+        except Exception as error:  # noqa: BLE001 - the report survives its own helper failing
+            # Measured 2026-12-29 (run `20261229T042757Z-686942`): a TypeError inside the restore helper killed
+            # this fixture's teardown, so the run produced **no residue line at all** - and a hub reading the
+            # collected log counted zero.  Silence and a clean bill are not the same result, and a self-report
+            # that can be silenced by a bug in the code it is reporting on is not a self-report.
+            gaps.append(f"{which}: the sound check itself failed ({type(error).__name__}: {error}); "
+                        f"this device is NOT counted as clean")
+            continue
+        if changed:
             name = default_device(which)
             if name != audio_names[which]:
                 gaps.append(f"{which}: the default device changed ({audio_names[which]} -> {name}); "

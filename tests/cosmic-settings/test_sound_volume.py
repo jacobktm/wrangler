@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import pytest
 
-from harness.cosmic.audio import device_state as _device_state, set_volume, settled_state
+from harness.cosmic.audio import channel_percents, device_state as _device_state, set_volume, settled_state
 
 
 def _restore_backstop(which: str, before: dict, landed: dict, *, tag: str) -> dict:
@@ -54,14 +54,22 @@ def _restore_backstop(which: str, before: dict, landed: dict, *, tag: str) -> di
     left the sink at 51% against a 40% start (`restore reached=False ... after 10 read(s)`) and the
     channels skewed `{front-left: 51, front-right: 43}` - residue that silently becomes the next
     run's precondition, which is what the user of the box is entitled to complain about.
+
+    The percents come from `channel_percents`, not from `before["channels"]`.  Measured 2026-12-29 (run
+    `20261229T042757Z-686942`): handing that value over directly - a `{channel: {"raw":…, "percent":…}}` map -
+    made the server-side write raise `TypeError: int() argument must be … not 'dict'`, and the check raised
+    `unsupported operand type(s) for -: 'dict' and 'int'` in the session's residue teardown.  One wrong shape
+    reading at one call site cost a GUI item its verdict and the run its residue report.
     """
-    want = before.get("channels") or before.get("percent")
+    before_channels = channel_percents(before)
+    if before_channels:
+        want, same = before_channels, channel_percents(landed) == before_channels
+    else:
+        want = before.get("percent")
+        same = (want is not None and landed.get("percent") is not None
+                and abs(landed["percent"] - want) <= 2)
     if want is None:
         return landed
-    if before.get("channels"):
-        same = landed.get("channels") == before.get("channels")
-    else:
-        same = landed.get("percent") is not None and abs(landed["percent"] - before["percent"]) <= 2
     if same:
         return landed
     fixed = set_volume(which, want)

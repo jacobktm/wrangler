@@ -619,6 +619,62 @@ def sink_states() -> dict[str, str]:
     return states
 
 
+def channel_percents(state: "dict[str, Any] | None") -> dict[str, int]:
+    """`{channel: percent}` from a `device_state()` result, whatever shape the channel value came in.
+
+    Measured 2026-12-29 (run `20261229T042757Z-686942`, the hub's own log): `device_state()["channels"]` is
+    `{channel: {"raw": …, "percent": …, "db": …}}`, and the code that wrote and checked a per-channel restore
+    read it as `{channel: percent}`.  Two TypeErrors followed, one per direction: `f"{int(value)}%"` raised
+    `int() argument must be a string, a bytes-like object or a real number, not 'dict'`, and the check
+    `abs(got - want)` raised `unsupported operand type(s) for -: 'dict' and 'int'`.  The item that hit it failed
+    as a **harness crash**, not as a slider that did not work, and the session's residue report died with the
+    same error, which is why that run has no `[residue]` lines at all.
+
+    Every caller of a per-channel write goes through here, so the shape is understood once instead of at each
+    call site - which is exactly the arrangement that failed: `device_state` grew the per-channel dict, the
+    writers kept reading the old one, and no arithmetic in between noticed.
+    """
+    percents: dict[str, int] = {}
+    for channel, value in ((state or {}).get("channels") or {}).items():
+        if isinstance(value, dict):
+            value = value.get("percent")
+        if isinstance(value, bool) or value is None:
+            continue
+        try:
+            percents[str(channel)] = int(float(value))
+        except (TypeError, ValueError):
+            continue
+    return percents
+
+
+def target_percents(target: Any) -> "tuple[dict[str, int], int | None]":
+    """How a write target should be read: `({channel: percent}, None)` or `({}, scalar)`.
+
+    A scalar (both channels), a `{channel: percent}` map, and the `{channel: {"percent": …}}` map `device_state()`
+    actually returns are all things callers hand over, so they are named here rather than assumed at the call
+    site.  Anything that carries no number yields empty results, and `set_volume` then reports rather than
+    raising: hygiene that crashes the session is worse than hygiene that admits it did nothing.
+    """
+    if isinstance(target, dict):
+        percents: dict[str, int] = {}
+        for channel, value in target.items():
+            if isinstance(value, dict):
+                value = value.get("percent")
+            if isinstance(value, bool) or value is None:
+                continue
+            try:
+                percents[str(channel)] = int(float(value))
+            except (TypeError, ValueError):
+                continue
+        return percents, None
+    if isinstance(target, bool):
+        return {}, None
+    try:
+        return {}, int(target)
+    except (TypeError, ValueError):
+        return {}, None
+
+
 def set_volume(which: str, target: "int | dict") -> dict:
     """Write the device's volume with the server's own command and re-read it.
 
@@ -633,18 +689,28 @@ def set_volume(which: str, target: "int | dict") -> dict:
     name = default_device(which)
     if name is None or (which == "sink" and name == AUTO_NULL):
         return {"ok": False, "state": None, "note": "no real default device to set"}
+    wanted, scalar = target_percents(target)
+    if not wanted and scalar is None:
+        # Nothing usable was handed over.  This used to be a TypeError travelling out of a hygiene helper, which
+        # took the item's verdict and the session's residue report down with it (2026-12-29, run
+        # `20261229T042757Z-686942`); a restore that has to refuse says so in the field the caller reads.
+        return {"ok": False, "state": device_state(which),
+                "note": f"the target carried no percent to write ({str(target)[:120]!r}) - nothing was written"}
     verb = "set-sink-volume" if which == "sink" else "set-source-volume"
-    if isinstance(target, dict):
-        values = " ".join(f"{int(p)}%" for _, p in sorted(target.items()))
+    if wanted:
+        # `pactl` takes channel values positionally, so the order has to be stable across the write and the
+        # re-read; sorting by channel name is what makes the two comparable.
+        values = " ".join(f"{percent}%" for _, percent in sorted(wanted.items()))
     else:
-        values = f"{int(target)}% {int(target)}%"
+        values = f"{scalar}% {scalar}%"
     run_witness(f"pactl {verb} {name} {values} 2>/dev/null")
     state = device_state(which)
-    got = state.get("channels") or {}
-    if isinstance(target, dict):
-        ok = all(abs(got.get(ch, -99) - p) <= 2 for ch, p in target.items())
+    got = channel_percents(state)
+    if wanted:
+        ok = bool(got) and all(abs(got.get(channel, -99) - percent) <= 2
+                               for channel, percent in wanted.items())
     else:
-        ok = state.get("percent") is not None and abs(state["percent"] - int(target)) <= 2
+        ok = state.get("percent") is not None and abs(state["percent"] - scalar) <= 2
     return {"ok": ok, "state": state,
             "note": None if ok else f"{name} answered {got} after {verb} {values}"}
 
