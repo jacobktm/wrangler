@@ -289,16 +289,25 @@ after every click.  The key answered in words:
     click at (2753, 712) -> keys changed=False              (the page's own row word)
     click at (3331, 752) -> keys changed=True, system_actions = { Terminal: "cosmic-term", }
 
-so the popup's items are exactly the words that **only exist while it is open**: y747 = COSMIC Terminal,
-y783 = the GNOME item, y819 = Terminal Preferences - and the phrase anchor had been aiming at the page's
-row, not the popup.  `tests/cosmic-settings/test_default_terminal.py` now drives that geometry and lets the
-key decide each attempt, restoring the config snapshot between candidates so one click's write can't
-contaminate the next witness; a picker it cannot drive is a skip carrying the whole attempt trail.
+so the popup's items are the words that **only exist while it is open**, and the phrase anchor had been
+aiming at the page's row area, not the popup.  Proven by the key: the line at y ~747 is COSMIC's own item
+(it wrote `cosmic-term`), and the page's own row word writes nothing.  **Not** proven by that walk: which of
+the other lines is the GNOME item - it stopped at the first hit.  So the test drives the geometry (the
+`Terminal` words at positions that did not exist pre-open, skipping the line carrying the readable word
+`Preferences`: a launcher, not a choice) and lets its own key reads name the item, re-opening and
+re-measuring per candidate because the popup closes on every click.  A picker it cannot drive is a skip
+carrying the whole attempt trail.
 
 Two public primitives came out of the same gap, because the harness genuinely lacked them: `positioned_words()`
 (`content_words` throws coordinates away, so a test could not say "the popup's second item") and
 `click_at(point)` (click a **measured** point with before/after frames archived, under the same rule as
 `act()`: the verdict is the system witness read afterwards, never the click's own report).
+
+The chooser's own logic was wrong twice while I wrote it - the pre-open word reading taken *after* opening
+(so no word could ever look new), and a fake click in the pin calling the method its own patch had just
+replaced - and both died in `tests/test_picker_aim_pins.py`, the offline pin that the deploy gate runs on
+the box.  That is what pins are for here: this file's assertions only execute on a desktop, but its *logic*
+can be pinned against measured boxes without one.
 
 ## Hub state at end of day
 
