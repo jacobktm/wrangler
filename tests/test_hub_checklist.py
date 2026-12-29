@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from hub import checklist
-from hub.render import coverage, index
+from hub.render import checklist_page, coverage, index
 from hub.store import Store
 
 REPO = Path(__file__).resolve().parents[1]
@@ -206,16 +206,23 @@ def test_a_missing_manifest_is_reported_as_a_missing_file(tmp_path):
 
 
 def test_the_dashboard_sums_up_each_suite_and_says_when_there_are_no_manifests(tmp_path):
-    """The dashboard keeps the counts; `/checklist/<suite>` keeps the rundown.  Both halves pinned.
+    """The dashboard keeps the counts and the link; `/checklist/<suite>` keeps the rundown.  Both halves pinned.
 
     Asked on 2026-12-29 because the front page had grown a copy of the checklist page: twelve friendly sentences
-    per suite is a page nobody scans, and the question a dashboard answers is "which suite is in worse shape".
+    per suite is a page nobody scans.  Asked again on 2026-12-30, and the block went: "the checklist block just
+    doesn't belong on the dashboard, we have a checklist link in the navigation menu at the top".  What survives is
+    what a dashboard can say without growing - counts - and the way to the page that has the lines.
     """
     store = Store(tmp_path / "store")
     html = index(store, checklists=MANIFESTS)
-    assert "<h2>The checklist</h2>" in html and "cosmic-settings" in html and "system76-power" in html
+    assert "<h2>The checklist</h2>" not in html, "the block is gone rather than capped at a smaller size"
     assert "checkboxes" in html and "with a verdict" in html, "the counts a reader uses to choose where to click"
+    assert "suite(s)" in html, "a count says how many checklists it came from, so two and twenty differ in words"
+    assert 'href=/checklist' in html, "and the page says where the checklist is, since it is not here"
     assert "how it checks it" not in html, "the per-checkbox rundown belongs on /checklist/<suite>"
+    listing = checklist_page(store, checklists=MANIFESTS)
+    for suite in ("cosmic-settings", "system76-power"):
+        assert suite in listing, f"{suite} is named on the page that lists checklists, not on the dashboard"
     empty = index(store, checklists=tmp_path / "nothing-here")
     assert "No checklist manifests in this hub" in empty, "the banner apostrophe is an HTML entity, so the " \
         "needle stops before it rather than pretending to know how a theme escapes text"

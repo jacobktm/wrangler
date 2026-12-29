@@ -110,6 +110,9 @@ class Handler(BaseHTTPRequestHandler):
             self._page(render.run(store, parts[1], parts[2]))
         elif parts[0] == "jobs":
             self._page(render.jobs(store))
+        elif parts[0] == "start" and len(parts) == 1:
+            # The switch, on its own page.  The POST that queues a job is `/submit`, unchanged: this page only asks.
+            self._page(render.start(store))
         elif parts[0] == "manual" and len(parts) == 1:
             self._page(render.manual_list(store))
         elif parts[0] == "manual" and len(parts) == 2:

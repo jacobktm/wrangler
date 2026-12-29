@@ -47,6 +47,7 @@ ROUTES: dict[str, str] = {
     "coverage": "/coverage",
     "history": "/history",
     "running": "/running",
+    "start": "/start",
     "items": "/items",
     "jobs": "/jobs",
     "settings": "/settings",
@@ -72,23 +73,32 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
     {"needle": "The checklist", "routes": ("index",), "source": "hub/render.py"},
     {"needle": "checklist items with a verdict", "routes": ("index",), "source": "hub/render.py"},
     {"needle": "with no verdict is not a failed checkbox", "routes": ("index",), "source": "hub/render.py"},
+    # Asked on 2026-12-30: a control that needs scrolling for is a control people stop using.  The word is in the
+    # nav bar, which `theme.page()` renders on every page, so the way to the switch never depends on where a
+    # reader happens to be or how long the page they are on has grown.
+    {"needle": "Start a run", "routes": tuple(ROUTES), "source": "hub/theme.py"},
     {"needle": "no verdict recorded", "routes": ("checklist-suite",), "source": "hub/render.py"},
     # the dashboard's own run summary: start, the window it measures, and the two counts a run can honestly have
     {"needle": "checklist items recorded", "routes": ("index",), "source": "hub/render.py"},
     {"needle": "deploy → collect", "routes": ("index",), "source": "hub/render.py"},
     {"needle": "no bundle collected, so no item was counted", "routes": ("index", "history"),
      "source": "hub/render.py"},
-    {"needle": "Start a run", "routes": ("index",), "source": "hub/render.py"},
-    # the restart prose: what has to restart, what proves it, and what class the unmeasured fall into
-    {"needle": "What has to restart", "routes": ("index",), "source": "hub/render.py"},
-    {"needle": "ships no systemd unit", "routes": ("index",), "source": "hub/render.py"},
-    {"needle": "stat -c %Y /proc", "routes": ("index",), "source": "hub/render.py"},
-    # the branch rungs, including the one the user had to correct for: update after the add.  They sit in a
-    # collapsed block on the dashboard - the page is a summary, and a wall of prose about what a job does to a
-    # machine is what the request of 2026-12-29 called clutter - but the sentences must still be on the page.
-    {"needle": "what the hub will do to this box", "routes": ("index",), "source": "hub/render.py"},
-    {"needle": "apt-manage add -y popdev:", "routes": ("index",), "source": "hub/render.py"},
-    {"needle": "versions to show", "routes": ("index",), "source": "hub/render.py"},
+    # The switch: one page, reached from the nav, with the reference prose that belongs with the decision it asks
+    # for.  Asked on 2026-12-30 whether the form should sit above the run history instead; the dashboard's own
+    # sentence below is the answer kept where a reader will find it.
+    {"needle": "Start a run", "routes": ("start",), "source": "hub/render.py"},
+    {"needle": "start a run", "routes": ("index",), "source": "hub/render.py"},
+    {"needle": "the switch is its own page, one click from the nav bar", "routes": ("index",),
+     "source": "hub/render.py"},
+    # the restart prose: what has to restart, what proves it, and what class the unmeasured fall into.  It used to
+    # sit collapsed on the dashboard, which the request of 2026-12-29 called clutter and 2026-12-30 called
+    # unfindable; it is now on the page where the box-switch tick is offered, and still claimed.
+    {"needle": "What has to restart", "routes": ("start",), "source": "hub/render.py"},
+    {"needle": "ships no systemd unit", "routes": ("start",), "source": "hub/render.py"},
+    {"needle": "stat -c %Y /proc", "routes": ("start",), "source": "hub/render.py"},
+    {"needle": "what the hub will do to this box", "routes": ("start",), "source": "hub/render.py"},
+    {"needle": "apt-manage add -y popdev:", "routes": ("start",), "source": "hub/render.py"},
+    {"needle": "versions to show", "routes": ("start",), "source": "hub/render.py"},
     {"needle": "how it checks it", "routes": ("checklist-suite",), "source": "hub/render.py"},
     {"needle": "One row per checklist", "routes": ("checklist",), "source": "hub/render.py"},
     {"needle": "What our test does", "routes": ("item24",), "source": "hub/render.py"},
@@ -163,7 +173,17 @@ STATIC_ABSENT: list[dict[str, str]] = [
      "why": "the checkbox-by-checkbox rundown, which belongs on /checklist/<suite>"},
     {"needle": "how it checks it", "route": "checklist",
      "why": "/checklist is the list of checklists; the lines are one click away"},
-    {"needle": "Start a run", "route": "history", "why": "/history is the record, not the switch"},
+    # Two absences asked for on 2026-12-30, both about the dashboard's shape.  A block that left the page has to be
+    # pinned as gone, or the next person who thinks a dashboard wants a checklist puts it back and nothing complains.
+    {"needle": "<h2>The checklist</h2>", "route": "index",
+     "why": "the checklist is not a block on the dashboard: the nav bar links the page from everywhere, and a copy "
+            "here would grow with the tree"},
+    {"needle": "action=/submit", "route": "index",
+     "why": "the dashboard reads; /start is the switch, and only one page may queue a job"},
+    {"needle": "action=/submit", "route": "history",
+     "why": "/history is the record, not the switch: the nav may link to the switch, no page but /start may BE one"},
+    {"needle": "action=/submit", "route": "checklist-suite",
+     "why": "a form for starting a run belongs on one page, wherever the reader is when they decide"},
     # The export cites the checklist at the page a person can read, not the endpoint a script fetched, and its
     # index stays in the reader's vocabulary: suites and builds, not the harness's join keys.
     {"needle": "raw.githubusercontent.com", "route": "export-suite",
@@ -299,6 +319,11 @@ def offline_pages() -> dict[str, str]:
         "jobs": render.jobs(store),
         "settings": render.config_page(store, store.load_config()),
         "boxsettings": render.config_page(store, store.load_config(), editing="10.17.90.120"),
+        # `/coverage` and `/items` were in the route table but never rendered offline, so a claim about them was
+        # silently unchecked ("not rendered, so the claim was never checked").  The nav-bar claim below covers every
+        # page, which is only honest if every page in the table is actually rendered.
+        "coverage": render.coverage(store, checklists=checklists),
+        "items": render.items(store),
         "checklist": render.checklist_page(store, checklists=checklists),
         "checklist-suite": render.checklist_page(store, checklists=checklists, suite="cosmic-settings"),
         "item24": render.checklist_item(store, "cosmic-settings", "24", checklists=checklists),
@@ -308,6 +333,7 @@ def offline_pages() -> dict[str, str]:
         "export-suite": render.export_page(store, "cosmic-settings", checklists=checklists),
         "box": render.box(store, "10.17.90.120"),
         "boxes": render.boxes(store),
+        "start": render.start(store),
     }
 
 

@@ -109,10 +109,11 @@ def index(store: Store, *, checklists: Path | None = None) -> str:
 
     The hub's purpose is to be asked "what has this rig proved, and where is the proof", so the first screen is
     the store's own state - newest runs, what is running now, what last failed, what is waiting on a person.
-    The form to start a run is in this page's last block and nowhere else: a hub that only shows a form invites
-    runs, a hub that shows history gets read.  (`/history` deliberately has no form: it is the record, and a page
-    that is both a record and a switch makes it easy to start a run while meaning to read one.  Checked 2026-12-29
-    against the deployed page, after this docstring had claimed otherwise for a while.)
+    The switch lives on its own page (`/start`), linked from the nav on every page: asked on 2026-12-30 whether the
+    form should move above the run history or off the page, a switch at the top of the page a person opens to read
+    is the worse answer, and a form at the bottom of a page that grows is found only by scrolling.  Every block here
+    is capped and says what it left out, because this page has to keep working when the store holds 20 checklists
+    and 200 runs rather than 2 and 3.  (`/history` deliberately has no form either: it is the record.)
     """
     runs = store.runs()
     boxes = store.boxes()
@@ -137,12 +138,18 @@ def index(store: Store, *, checklists: Path | None = None) -> str:
     body.append(_metric(len(runs), "runs collected"))
     body.append(_metric(f'{len(boxes)}', "boxes reporting"))
     body.append('</div>')
+    if rows_by_suite:
+        body.append(
+            f'<p class=note>The checklist is the contract, so its numbers come first: {checkboxes} checkboxes across '
+            f'{len(rows_by_suite)} suite(s), {settled} of them with a verdict recorded, {not_pass} of those verdicts '
+            f'not a pass, and {checkboxes - settled} with none.  '
+            f'<b>A checkbox with no verdict is not a failed checkbox</b>: the kinds of absence are counted apart at '
+            f'<a href=/checklist>Checklists</a>, a nav-bar link on every page, and the A/B pairing is at '
+            f'<a href=/coverage>Coverage</a>.</p>')
     body.append(
-        f'<p class=note>The checklist is the contract, so it is the first thing on this page: {checkboxes} '
-        f'checkboxes across {len(rows_by_suite)} suite(s), {settled} of them with a verdict recorded, {not_pass} '
-        f'of those verdicts not a pass. Below it, {len(runs)} collected run(s): {passed_runs} ended passed and '
-        f'{failed_runs} ended failed; the rest are <span class=mono>unknown</span> because their bundle never '
-        'arrived or never finalised. A run that was never collected is not a run that passed.</p>')
+        f'<p class=note>{len(runs)} collected run(s) below: {passed_runs} ended passed and {failed_runs} ended '
+        'failed; the rest are <span class=mono>unknown</span> because their bundle never arrived or never '
+        'finalised. A run that was never collected is not a run that passed.</p>')
 
     # ---- in flight
     if live:
@@ -157,30 +164,22 @@ def index(store: Store, *, checklists: Path | None = None) -> str:
         body.append('<p class=note>The Jobs page refreshes itself while a job is in flight; this one does not, so '
                     'a job that started after this page was rendered is not shown as finished.</p>')
 
-    # ---- the checklist: a count per suite, and nothing else.  Asked on 2026-12-29: the dashboard is for the
-    # runs, and the checkbox-by-checkbox rundown belongs a click away on `/checklist/<suite>`.  What stays here is
-    # the number that tells a reader which suite to click, split by kind of absence because "23 of 36" hides
-    # whether the rest are unwritten tests, deliberate human checks, or runs nobody collected.
-    body.append("<h2>The checklist</h2>")
+    # ---- the checklist is not a block on this page.  Asked on 2026-12-30: "the checklist block just doesn't belong
+    # on the dashboard, we have a checklist link in the navigation menu at the top".  Two suites read fine and 20
+    # would not, and the nav bar reaches the real thing from every page without scrolling.  What stays is the
+    # contract's two numbers in the strip above - a count is not a block - and the link.
     if not rows_by_suite:
         body.append(banner("No checklist manifests in this hub's tree",
-                           "The hub reads checklists/&lt;suite&gt;.json from its own checkout. Without them this "
-                           "page has no checklist to show - a fact about the hub's files, not about whether the "
-                           "project has a checklist."))
-    else:
-        body.append(_checklist_cards(store, checklists))
-    body.append('<p class=note>Each count is the newest verdict this store holds for a checkbox. <b>A checkbox '
-                'with no verdict is not a failed checkbox</b>, which is why the kinds of absence are counted '
-                'apart. The wording, the witness, the decision prose and the evidence files are one click away: '
-                '<a href=/checklist>the checklist, suite by suite</a>. The A/B pairing is on '
-                '<a href=/coverage>Coverage</a>.</p>')
+                           "The hub reads checklists/&lt;suite&gt;.json from its own checkout. Without them nothing "
+                           "here is measured against a checklist - a fact about the hub's files, not about whether "
+                           "the project has a checklist."))
 
     # ---- runs: what this dashboard is for.  A row is a brief summary - when it ran, how long the record says it
     # took, what it counted - and the run page holds the detail.  The item-by-item view of the same store is
     # `/items` and `/checklist/<suite>`.
     body.append("<h2>Runs</h2>")
-    body.append(_dashboard_run_rows(runs[:12], known_machines=store.all_machines()))
-    shown = min(12, len(runs))
+    body.append(_dashboard_run_rows(runs[:DASHBOARD_RUNS], known_machines=store.all_machines()))
+    shown = min(DASHBOARD_RUNS, len(runs))
     not_passed = [meta for meta in runs if _verdict_of(meta) != "passed"]
     body.append(
         f'<p class=note>Showing the newest {shown} of {len(runs)} collected runs.  {len(not_passed)} of all '
@@ -239,11 +238,54 @@ def index(store: Store, *, checklists: Path | None = None) -> str:
         ("open manual entries", esc(len(open_manual))),
     ]))
 
-    # ---- start a run, last rather than first
-    body.append("<h2>Start a run</h2>")
-    body.append(_submit_form(store, boxes))
+    # ---- where the switch lives now: a link, not the form.  Asked on 2026-12-30: "starting a run either deserves
+    # its own page with a link to it higher up so it doesn't need to be scrolled for, or the form needs to be above
+    # the run history".  Above the history is the option that makes the dashboard worse - a switch at the top of the
+    # page a person opens to read - so the form leaves this page entirely and the nav carries it.
+    body.append('<p class=action><a class=button href="/start">start a run</a> '
+                '<span class=note>the switch is its own page, one click from the nav bar on every page.  Nothing on '
+                'this page starts anything: the dashboard is for reading, and a page that is both a record and a '
+                'switch makes it easy to start a run while meaning to read one.</span></p>')
     return page("Test results", "\n".join(body), current="/",
                 subtitle="Every verdict the harness has recorded from machine state, with the files behind it.")
+
+
+def start(store: Store) -> str:
+    """The switch: ask the hub for a run, on its own page, reachable from the nav without scrolling.
+
+    Moved off the dashboard on 2026-12-30 for the reason the request gave - a form at the bottom of a long page is
+    found by scrolling, and a form jammed above the run history turns the reading page into a control panel.  What
+    travels with it is the reference prose about what a job does to a box: rungs, restarts, overlays.  It is the
+    material for the decision the form asks for, and it had no business on a dashboard at all.
+
+    The page also says what is already in flight, because starting a second run on a box that is busy is the most
+    common way to waste ten minutes: `deploy.sh` refuses a busy box, and the hub files that refusal, so a person
+    who did not know the box was busy gets a failed job instead of a run.
+    """
+    jobs = store.jobs()
+    live = [job for job in jobs if str(job.get("state")) in LIVE_JOB_STATES]
+    body: list[str] = []
+    if live:
+        rows = [[badge(job.get("state")),
+                 f'<a href="/jobs">{esc(job.get("id"))}</a>',
+                 f'<code>{esc(job.get("host"))}</code>',
+                 esc(job.get("suite")),
+                 _elapsed_cell(job)] for job in live]
+        body.append(table(["state", "job", "box", "suite", "so far"], rows))
+        body.append('<p class=note>These are in flight now.  A box that is already running a suite refuses a new '
+                    'deploy - <code>deploy.sh</code> answers busy and the hub files that as a failed job, not as a '
+                    'run - so start a second suite on a <b>different box</b>, or wait.  Live progress is on '
+                    '<a href=/running>Running now</a>.</p>')
+    else:
+        body.append('<p class=note>Nothing is in flight, so no box is busy.  Live progress for whatever you start '
+                    'appears on <a href=/running>Running now</a>.</p>')
+    body.append(_submit_form(store, store.boxes()))
+    body.append('<p class=note>Started here, a job is queued and a worker takes it: the hub does not talk to a box '
+                'while you are filling this in.  What the job then does is recorded step by step on '
+                '<a href=/jobs>Jobs</a>, and every run it produces is on <a href=/history>Runs</a>.</p>')
+    return page("Start a run", "\n".join(body), current="/start",
+                crumbs=_crumbs(("/", "Dashboard"), (None, "Start a run")),
+                subtitle="One suite, one box, one side of the A/B pair - and the hub checks the build before it arms.")
 
 
 def checklist_dir(store: Store, override: Path | None = None) -> Path:
@@ -459,7 +501,7 @@ def checklist_page(store: Store, *, checklists: Path | None = None, suite: str =
     how many have a verdict, how many are not a pass, and how many no test covers.  A single "covered" number
     would hide the last one, which is usually the interesting one.
     """
-    from hub import checklist
+    from hub import checklist, qareport
 
     directory = checklist_dir(store, checklists)
     rows_by_suite = _coverage_rows(store, directory)
@@ -485,9 +527,14 @@ def checklist_page(store: Store, *, checklists: Path | None = None, suite: str =
                 continue
             tally = checklist.counts(checklist.paired(rows, store.item_index(), suite=name))
             settled = tally["with a verdict"]
+            source = str(manifest.get("source") or "")
+            citation = ('<span class=note>no upstream document named</span>' if not source else
+                        f'<a href="{esc(qareport.blob(manifest))}">upstream <code>TESTING.md</code></a>'
+                        f'<br><span class=note>document sha256 '
+                        f'<code>{esc(str(manifest.get("document_sha256") or "not recorded"))}</code></span>')
             rows_html.append([
                 f'<a href="/checklist/{esc(name)}"><b>{esc(name)}</b></a>',
-                f'<span class=note>{esc(str(manifest.get("source") or "no upstream document named"))}</span>',
+                citation,
                 f'<span class=n>{tally["checklist items"]}</span>',
                 f'<span class=n>{settled}</span>',
                 f'<span class=n>{tally["passed"]}</span>',
@@ -921,50 +968,12 @@ def coverage(store: Store, *, checklists: Path | None = None) -> str:
                 subtitle="The upstream checklists, this project's coverage of each item, and the verdicts on record.")
 
 
-def _checklist_cards(store: Store, checklists: Path | None = None) -> str:
-    """One card per suite on the dashboard: the counts a reader uses to decide what to click.
-
-    The checkbox-by-checkbox rundown lives on `/checklist/<suite>`; this is its index.  Asked on 2026-12-29, after
-    the dashboard had grown into a copy of that page: a dashboard that lists every checkbox answers nobody's
-    question, because the question is "is this suite in better or worse shape than it was", and the answer is four
-    numbers.
-
-    The counts are split by **kind of absence** deliberately.  "13 of 36 settled" hides the useful difference
-    between a checkbox no test covers, a checkbox a person decided is a human check, and a checkbox whose verdict
-    exists in a bundle nobody collected.  Those three need different work, and one number would let them look
-    identical.
-    """
-    from hub import checklist
-
-    directory = checklist_dir(store, checklists)
-    if not checklist_suites(directory):
-        return ('<p class=note>No checklist manifests in this hub\'s tree, so nothing here is measured against the '
-                'upstream checklists. That is a fact about the hub\'s files: put the manifests in '
-                '<code>checklists/</code> and this block fills in.</p>')
-    index = store.item_index()
-    cards = []
-    for suite in checklist_suites(directory):
-        manifest = checklist.load_manifest(directory, suite)
-        if manifest.get("_unreadable"):
-            cards.append(f'<div class=card><b>{esc(suite)}</b><p class=note>manifest unreadable: '
-                         f'{esc(manifest["_unreadable"])}</p></div>')
-            continue
-        rows = checklist.paired(checklist.rows(manifest, index, store.manuals()), index, suite=suite)
-        tally = checklist.counts(rows)
-        settled = tally["with a verdict"]
-        cards.append(
-            f'<div class=card><b><a href="/checklist/{esc(suite)}">{esc(suite)}</a></b>'
-            f'<div class=strip>'
-            f'<span class="chip"><b>{tally["checklist items"]}</b> checkboxes</span>'
-            f'<span class="chip"><b>{settled}</b> with a verdict</span>'
-            f'<span class="chip"><b>{tally["passed"]}</b> passed</span>'
-            f'<span class="chip"><b>{tally["failed"]}</b> failed</span>'
-            f'<span class="chip"><b>{tally["checklist items"] - settled}</b> no verdict</span>'
-            f'<span class="chip"><b>{tally["manual"]}</b> needs a person</span>'
-            f'<span class="chip"><b>{tally["not-automated"]}</b> no test yet</span>'
-            f'</div><p class=note>{tally["paired on both builds"]} paired on both builds, '
-            f'{tally["baseline (A) only"] + tally["candidate (B) only"]} recorded on one build only</p></div>')
-    return f'<div class=cards>{"".join(cards)}</div>'
+#: How many runs the front page lists before it says "and N more, on the page that lists them".  Asked on
+#: 2026-12-30: "it's fine at the start where we've so far only got 2 but what about when there are 20 or more?"  A
+#: dashboard that grows with the store stops being a dashboard, so the front page caps its list - and always states
+#: how many it left out, so a capped page never reads as the whole store.  The checklist block is gone rather than
+#: capped: the nav bar reaches it from every page, so a copy here would only grow.  See `index`.
+DASHBOARD_RUNS = 12
 
 
 def _build_chip(build: Any) -> str:

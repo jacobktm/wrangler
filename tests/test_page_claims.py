@@ -50,26 +50,34 @@ class TestTheShippedPages:
         assert checker.ungrounded_needles(
             checker.STATIC_CLAIMS + checker.OFFLINE_ONLY_CLAIMS + checker.LIVE_ONLY_CLAIMS) == []
 
-    def test_the_front_page_carries_the_branch_rungs_in_the_order_that_works(self):
-        """The sequence the user corrected: add the branch, then `apt-get update`, or the branch looks empty."""
-        index = pages()["index"]
-        assert "apt-manage add -y popdev:" in index
-        assert index.index("apt-manage add -y popdev:") < index.index("versions to show")
+    def test_the_start_page_carries_the_branch_rungs_in_the_order_that_works(self):
+        """The sequence the user corrected: add the branch, then `apt-get update`, or the branch looks empty.
+
+        It is claimed against `/start` since 2026-12-30, when the form and this prose became one page: the rungs
+        are what the box-switch tick authorises, so they belong where the tick is offered and nowhere else.
+        """
+        start = pages()["start"]
+        assert "apt-manage add -y popdev:" in start
+        assert start.index("apt-manage add -y popdev:") < start.index("versions to show")
 
     def test_the_restart_prose_names_the_witness_and_not_a_file_mtime(self):
-        index = pages()["index"]
-        assert "stat -c %Y /proc" in index
-        assert "mtime" in index, "the page has to say why an mtime is not proof"
+        start = pages()["start"]
+        assert "stat -c %Y /proc" in start
+        assert "mtime" in start, "the page has to say why an mtime is not proof"
 
     def test_the_record_page_carries_no_form_to_start_a_run(self):
-        """Pinned because the code's own docstring claimed otherwise, and the deployed page disagreed.
+        """`/history` is the record; `/start` is the switch; the nav links them for people who need to scroll for neither.
 
-        `/history` is the record; the switch lives on the front page.  A page that is both makes it easy to start
-        a run while meaning to read one, and a comment that says otherwise sends the next reader to the wrong file.
+        Pinned because a docstring once claimed the form was nowhere but the front page and the deployed page
+        disagreed, and again on 2026-12-30 when the form moved: what is asserted is that exactly one page can queue
+        a job, which is the rule that survives any rearrangement.
         """
         rendered = pages()
-        assert "Start a run" not in rendered["history"]
-        assert "Start a run" in rendered["index"]
+        assert "action=/submit" not in rendered["history"], "the runs page is a record, not a switch"
+        assert "action=/submit" not in rendered["index"], "nor is the dashboard"
+        assert "action=/submit" in rendered["start"]
+        assert 'href="/start"' in rendered["index"] and 'href="/start"' in rendered["history"], \
+            "the way to the switch is one click from every page, which is what the scroll complaint was about"
 
 
     def test_the_dashboard_row_names_its_window_and_both_counts(self):
@@ -102,10 +110,10 @@ class TestTheShippedPages:
 class TestTheGateSpeaks:
     def test_a_sentence_that_stopped_being_said_is_named_with_its_page(self):
         rendered = pages()
-        stripped = rendered["index"].replace("What has to restart", "Things to do", 1)
-        problems = checker.check_pages({**rendered, "index": stripped}, claims=checker.STATIC_CLAIMS,
+        stripped = rendered["start"].replace("What has to restart", "Things to do", 1)
+        problems = checker.check_pages({**rendered, "start": stripped}, claims=checker.STATIC_CLAIMS,
                                        absent=checker.STATIC_ABSENT)
-        assert any("index" in problem and "What has to restart" in problem for problem in problems), problems
+        assert any("start" in problem and "What has to restart" in problem for problem in problems), problems
 
     def test_a_column_header_that_reverted_is_caught(self):
         """The claim-stamp header: the old header said "started" and showed the queued time under it."""

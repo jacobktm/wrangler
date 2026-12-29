@@ -51,6 +51,11 @@ a:hover, a:focus { text-decoration: underline; }
 code, pre, .mono { font-family: var(--mono); font-size: 13px; }
 pre { background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius);
       padding: 10px 12px; overflow: auto; max-height: 26em; }
+/* One action, findable without scanning: the dashboard's only control, and it is a link, not a form. */
+p.action { margin: 4px 0 26px; }
+a.button { display: inline-block; padding: 9px 16px; background: var(--accent); color: var(--accent-ink);
+           border-radius: var(--radius); font-weight: 600; }
+a.button:hover, a.button:focus { text-decoration: none; background: #6cb0ff; }
 header.top { position: sticky; top: 0; z-index: 5; background: #0b0f14;
              border-bottom: 1px solid var(--line); }
 header.top .bar { display: flex; align-items: center; gap: 18px; padding: 10px 22px; flex-wrap: wrap; }
@@ -226,7 +231,10 @@ document.addEventListener('input', function (e) {
 NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("results", (("/checklist", "Checklists"), ("/export", "QA exports"), ("/coverage", "Coverage"),
                  ("/items", "Items"), ("/manual", "Manual checks"))),
-    ("the lab", (("/running", "Running now"), ("/history", "Runs"), ("/boxes", "Boxes"), ("/jobs", "Jobs"))),
+    # `Start a run` is in the nav bar, not at the bottom of a page: asked on 2026-12-30, a control that needs
+    # scrolling for is a control people stop using, and a switch at the top of the reading page is the wrong fix.
+    ("the lab", (("/start", "Start a run"), ("/running", "Running now"), ("/history", "Runs"),
+                 ("/boxes", "Boxes"), ("/jobs", "Jobs"))),
     ("the hub", (("/resources", "Resources"), ("/settings", "Settings"))),
 )
 

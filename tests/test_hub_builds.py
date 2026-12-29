@@ -13,7 +13,7 @@ import pytest
 
 from hub import builds
 from hub.checklist import counts, paired, rows
-from hub.render import config_page, coverage, index, item, items, jobs, run
+from hub.render import config_page, coverage, item, items, jobs, run, start
 from hub.store import Store
 
 DECLARED = {"defaults": {"targets": {"cosmic-settings": {
@@ -377,7 +377,7 @@ class TestThePages:
         assert "33991c1" in html and "abcdef1" in html, "the declared values are shown, not blanked"
 
     def test_the_submit_form_asks_which_side_a_run_is_about(self, store):
-        html = index(store)
+        html = start(store)
         assert 'name=build' in html and "A · baseline" in html and "B · candidate" in html
 
     def test_the_coverage_page_shows_an_item_s_verdict_on_each_side(self, store, tmp_path):
@@ -567,7 +567,7 @@ class TestThePagesSayTheSide:
         return Store(tmp_path / "store")
 
     def test_the_submit_form_asks_for_both_sides_and_names_the_switch(self, store):
-        html = index(store)
+        html = start(store)
         assert "name=pair" in html and "name=switch_build" in html and "name=password" in html
         assert "apt-get install --allow-downgrades" in html, \
             "the page says what ticking the box actually authorises"
@@ -652,10 +652,11 @@ class TestTheSelectionFieldMeansWhatTheWorkerDoes:
     `TestTheRunIdIsTheNewRun` pins.
     """
 
-    def test_the_index_form_shows_the_verbatim_shape(self, tmp_path):
-        from hub.render import index
+    def test_the_start_page_shows_the_verbatim_shape(self, tmp_path):
+        """The selection field's warning lives where the selection is typed - on `/start` since 2026-12-30."""
+        from hub.render import start
         from hub.store import Store
-        html = index(Store(tmp_path / "store"))
+        html = start(Store(tmp_path / "store"))
         assert "passed verbatim" in html
         assert '-k "audio or sound"' in html, ("the placeholder is the real working value, quoting and all - "
                                                "the attribute is single-quoted in the source, so demanding "

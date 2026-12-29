@@ -19,7 +19,7 @@ import pytest
 from hub import render
 from hub.render import (box, boxes, checklist_item, checklist_page, config_page, directory_listing, history, index,
                         item, items, jobs,
-                        manual_entry, manual_list, resources, run)
+                        manual_entry, manual_list, resources, run, start)
 from hub.store import Store
 
 
@@ -146,12 +146,21 @@ class TestTheRunPageTellsTheTruth:
 class TestTheStoreIsBrowseable:
     """A data store has to answer "what happened lately" and "has this ever failed" without a query language."""
 
-    def test_the_dashboard_opens_on_the_store_not_on_a_form(self, store):
+    def test_the_dashboard_opens_on_the_store_and_links_to_the_switch(self, store):
+        """Asked on 2026-12-30: the form needed to stop needing a scroll.
+
+        Two answers were offered - the form above the run history, or the form on its own page with a link high up.
+        This is the second, because a switch at the top of the page a person opens to read is the wrong shape, and
+        because a form on a page that also reports what is running makes it easy to start a run while meaning to
+        read one.  The link is on the dashboard AND in the nav bar, so no page needs scrolling to find it.
+        """
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="unknown")
         html = index(store)
-        assert "Runs" in html and "Start a run" in html
-        assert html.index("Runs") < html.index("Start a run"), \
-            "the form is the last thing on the page: a hub is consulted for its history, not its input box"
+        assert 'href="/start"' in html, "one click from the front page to the switch"
+        assert "start a run" in html and "the switch is its own page, one click from the nav bar" in html
+        assert "action=/submit" not in html, \
+            "and the dashboard is not the switch: it is what the hub has proved, with a way to ask for more"
+        assert "Start a run" in start(store) and "action=/submit" in start(store)
         assert "what was run" in history(store), \
             "the selection expression is a run-level fact and it lives on the runs page, not squeezed into the " \
             "dashboard's summary row"
@@ -525,11 +534,12 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 
 
 class TestTheChecklistIsThePrimaryView:
-    """The front page opens on the checklist, in plain words, with the harness's vocabulary one click away.
+    """The checklist is the contract; the dashboard reports its numbers and the lines live one click away.
 
-    The ask, from someone reading the live hub: the primary view for the tests is the checklist - friendly by
-    default, detail accessible.  These pins hold both halves: a checkbox line a person can read, and the item ids,
-    witnesses and evidence reachable but not in the way.
+    The ask, from someone reading the live hub, twice: first that the primary view for the tests is the checklist -
+    friendly by default, detail accessible - and then, on 2026-12-30, that its block does not belong on the
+    dashboard at all.  These pins hold both halves: a checkbox line a person can read on the checklist page, and
+    the item ids, witnesses and evidence reachable from it but never printed on the front page.
     """
 
     def manifests(self, tmp_path):
@@ -562,20 +572,23 @@ class TestTheChecklistIsThePrimaryView:
             ]}, indent=2), encoding="utf-8")
         return directory
 
-    def test_the_front_page_summarises_the_checklist_and_the_rundown_is_a_click_away(self, store, tmp_path):
-        """Asked on 2026-12-29, from someone reading the live hub: the dashboard had become a second checklist page.
+    def test_the_front_page_keeps_the_checklists_counts_and_loses_the_block(self, store, tmp_path):
+        """Asked on 2026-12-29, and again on 2026-12-30, by the same person reading the live hub.
 
-        The checklist still leads - it is the contract, so its counts come before the runs - but the readable line
-        per checkbox is on `/checklist/<suite>`, where a reader has gone looking for it.  Pinned from both sides:
-        absent here, present there.
+        First the dashboard had grown a copy of `/checklist/<suite>`; it was cut to one row of counts per suite.
+        Then the ask was smaller and firmer: "the checklist block just doesn't belong on the dashboard, we have a
+        checklist link in the navigation menu at the top".  So the block is gone and the counts stay - in the strip
+        and in one sentence - because a number is not a block, and the nav bar reaches the real page from every
+        page without scrolling.  Pinned from both sides: the readable lines absent here, present on the suite page.
         """
         add_run(store, "h", "r1", manifest=FAILED_LATER)
         directory = self.manifests(tmp_path)
         html = index(store, checklists=directory)
-        assert "<h2>The checklist</h2>" in html and html.index("<h2>The checklist</h2>") < \
-            html.index("<h2>Runs</h2>"), \
-            "the counts come first (the nav says 'Runs' too, which is why this compares the headings, not words)"
-        assert "checkboxes" in html and "with a verdict" in html, "the per-suite counts are the summary"
+        assert "<h2>The checklist</h2>" not in html, \
+            "the block is gone, not capped: a dashboard copy of the checklist grows with the tree"
+        assert "checkboxes" in html and "with a verdict" in html, \
+            "the contract's numbers are still on the front page, and labelled with what they counted"
+        assert 'href=/checklist' in html, "and the sentence says where the checklist itself is"
         for sentence in ("Balance moving left and right, and surviving a volume change.",
                          "Apps that are playing sound appearing on the Applications sub-page."):
             assert sentence not in html, f"{sentence!r} is a checkbox line, and those live a click away now"
@@ -743,19 +756,17 @@ class TestTheChecklistRowSaysWhyNotJustWhatIsMissing:
 
 
 class TestTheFrontPageKeepsTheHarnessVocabularyOut:
-    """Every bundle id in the shipped manifests must be absent from the front page's checklist.
+    """Every bundle id in the shipped manifests must be absent from the front page.
 
     Not a style preference: the primary view is for someone who has not read this repository, and the ids are how
     the harness names its claims.  Listing them here rather than naming three examples is what keeps the rule true
     when a new item is wired - the day a checkbox gains `added.something_new`, this pin checks the front page still
-    does not print it.
+    does not print it.  It used to scan the section between the checklist heading and the runs; with the block gone
+    the whole page is the section, which is the stronger version of the same rule.
     """
 
-    def test_no_bundle_id_appears_between_the_checklist_heading_and_the_runs(self, store):
+    def test_no_bundle_id_appears_on_the_dashboard(self, store):
         html = index(store, checklists=REPO / "checklists")
-        start = html.index("<h2>The checklist</h2>")
-        stop = html.index("<h2>Runs</h2>")
-        section = html[start:stop]
         vocabulary = set()
         for suite in ("cosmic-settings", "system76-power"):
             manifest = json.loads((REPO / "checklists" / f"{suite}.json").read_text(encoding="utf-8"))
@@ -763,7 +774,7 @@ class TestTheFrontPageKeepsTheHarnessVocabularyOut:
                 vocabulary.update(str(name) for name in entry.get("items") or [])
                 vocabulary.update(str(name) for name in entry.get("manual_ids") or [])
         assert len(vocabulary) >= 40, f"only {len(vocabulary)} ids found; the manifests are not being read"
-        leaked = sorted(name for name in vocabulary if name in section)
+        leaked = sorted(name for name in vocabulary if name in html)
         assert not leaked, f"these ids are the harness's vocabulary and belong on the item's page: {leaked}"
 
     def test_the_detail_page_shows_what_the_front_page_left_out(self, store):
