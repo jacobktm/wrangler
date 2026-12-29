@@ -410,6 +410,40 @@ And the probe's traceback found a real defect in the workflow: `slider_read("Bal
 run log reads as a broken harness rather than as a page that has no such row.  Fixed, with two static pins
 holding the rule.
 
+## Item 22 is a row, not a slider — and the applet page is reachable
+
+Two read-only surveys, both in the same armed window, both finishing with `config unchanged by this probe`:
+
+**The Sound page (item 22, "device profiles change and reflect on the main Sound page").** The slider
+machinery's candidate words answered the page as drawn:
+
+    'Output volume'  band=[2726, 322, 636, 24] row='Output volume 58'  value 58 by=model  ratio 0.576
+    'Balance'        band=[2726, 421, 636, 24] row='Balance Left Right' value=None  ratio 0.5 (centre)
+    'Profile'        band=[2726, 832, 636, 25] row='Device profiles'    handle None  ("no saturated colour")
+    'Mute' / 'Port'  not a word on this page
+
+so the profile control is **not a slider**: it is a row labelled `Device profiles` with an arrow at the right
+edge — the model's own reading of the crop was *"a menu item labeled 'Device profiles' with a right-pointing
+arrow icon on the far right"*.  That changes what item 22's test has to do: open that row the way the
+Applications sub-page is opened, read the list, choose a different profile, and witness the change on the
+server (`pactl list cards`) before claiming the page reflects it.  The survey also confirms `Mute` and `Port`
+are not words on this page — icon-only, so they belong to the set-of-marks path, not to a phrase aim.
+
+**The clock applet's settings page (items 33/34/35).** `VERDICT: applet sub-page reached`, and the words
+name the controls exactly as the checklist describes them:
+
+    'Seconds'  @ [3062, 419]      with a switch glyph at [3302, 413]
+    'First' 'day' 'of' 'week'  @ y 615
+    'Date' rows at y 321 / 351 / 372 (the `Date & time applet` section, plus a row that closes: aim [3356, 261])
+    'Time zone', 'format', '24-hour time', 'Date & time applet'
+
+The switch glyph reads to OCR as `Ol` at x≈3302 — a measured x for the toggle column, which is what a test
+needs to aim at without a phrase.  What is still owed before items 33/34/35 can be asserted: the
+**act-then-diff** that names the config keys those toggles write.  `docs/cosmic-settings-checklist.md` has
+long claimed `CosmicAppletTime/v1/first_day_of_week` and friends, but this harness has only ever read the
+page, never written a toggle and diffed the tree — and the rule here is that a key goes into an assertion
+only after a probe has watched it change.
+
 ## Hub state at end of day
 
 
