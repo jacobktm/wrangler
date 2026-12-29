@@ -2,6 +2,7 @@
   "suite": "cosmic-settings",
   "source": "https://github.com/pop-os/cosmic-settings/blob/master/TESTING.md",
   "parsed_from": "docs/cosmic-settings-checklist.md (## Item map)",
+  "join_gaps": [],
   "items": [
     {
       "n": 1,
@@ -230,12 +231,15 @@
       "n": 20,
       "section": "Sound",
       "checkbox": "output balance works and not reset by the volume slider",
-      "mode": "unknown",
-      "items": [],
-      "test": "",
-      "decision": "",
-      "decided": "",
-      "needs": "not automated yet: the row prints no number, so the aim has to come from the track's ends and the assertion has to compare channels, not a percent"
+      "mode": "automated",
+      "items": [
+        "added.sound_balance_works",
+        "added.sound_balance_after_volume"
+      ],
+      "test": "tests/cosmic-settings/test_sound_balance.py",
+      "decision": "output balance - covered by `added.sound_balance_works` and `added.sound_balance_after_volume` (`tests/cosmic-settings/test_sound_balance.py`): the row is pressed by fraction of its own track because it prints no number, and the witness is `pactl`'s two channel percents and its `Balance:`, with the channel ratio required to survive a volume press.  Recorded by hand because the item map cell still says `not automated yet` in plain prose, which the parser will not read as a mode.",
+      "decided": "2026-12-29",
+      "needs": "no verdict stands yet: the 2026-12-28 attempt (bundle `20261228T215233Z-2c45a6`) failed at `setup.sound_page`, and every balance item under it is cascade-failed, not judged"
     },
     {
       "n": 21,
@@ -263,9 +267,11 @@
       "n": 23,
       "section": "Sound",
       "checkbox": "applications using sound appear on the Applications sub-page",
-      "mode": "unknown",
-      "items": [],
-      "test": "",
+      "mode": "automated",
+      "items": [
+        "added.sound_apps_streams_visible"
+      ],
+      "test": "tests/cosmic-settings/test_sound_applications.py",
       "decision": "",
       "decided": "",
       "needs": "**wired** as `added.sound_apps_streams_visible` (`tests/cosmic-settings/test_sound_applications.py`), first run pending"
@@ -274,20 +280,24 @@
       "n": 24,
       "section": "Sound",
       "checkbox": "application volume/mute affects only the selected stream",
-      "mode": "unknown",
-      "items": [],
-      "test": "",
-      "decision": "",
-      "decided": "",
-      "needs": "**wired** (volume half) as `added.sound_app_volume_only_selected`; the mute control is unmeasured and stays unwired"
+      "mode": "automated",
+      "items": [
+        "added.sound_app_volume_only_selected"
+      ],
+      "test": "tests/cosmic-settings/test_sound_applications.py",
+      "decision": "application volume affects only the selected stream - covered by `added.sound_app_volume_only_selected`, which moves one stream's slider and re-reads the other stream's row and the sound server, so the direction is witnessed rather than assumed. Recorded by hand because the checkbox ALSO names mute, and the mute control is unmeasured: the coverage is half the checkbox, and a bare `automated` would read as the whole line.",
+      "decided": "2026-12-29",
+      "needs": "the mute control on the Applications sub-page stays unwired; a mute press has to be witnessed in the server (that stream muted, the other not)"
     },
     {
       "n": 25,
       "section": "Sound",
       "checkbox": "closing a playback stream removes it from the sub-page",
-      "mode": "unknown",
-      "items": [],
-      "test": "",
+      "mode": "automated",
+      "items": [
+        "added.sound_apps_stream_removal"
+      ],
+      "test": "tests/cosmic-settings/test_sound_applications.py",
       "decision": "",
       "decided": "",
       "needs": "**wired** as `added.sound_apps_stream_removal`, first run pending"
@@ -310,27 +320,22 @@
       "section": "Input Devices - Touchpad",
       "checkbox": "all click behaviour settings work as expected",
       "mode": "manual",
-      "items": [
-        "input.touchpad_click_settings_write",
-        "input.touchpad_scroll_settings_write"
-      ],
-      "test": "tests/cosmic-settings/test_touchpad_settings.py",
-      "decision": "finger/touchpad events - manual by decision (2026-12-28, on instruction): dotool injects keyboard and virtual-mouse events, and a virtual mouse is not a touch device; click/scroll behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing these proves a claim about a path no hand ever takes. A uinput multi-touch device was considered and rejected: it would exercise libinput, never the sensor. The settings half (write, read-back, radio-disc witness) stays automated; the effect stays a human check.",
+      "items": [],
+      "test": "",
+      "decision": "finger/touchpad events - manual by decision (2026-12-28, on instruction): dotool injects keyboard and virtual-mouse events, and a virtual mouse is not a touch device; click/scroll behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing these proves a claim about a path no hand ever takes. A uinput multi-touch device was considered and rejected: it would exercise libinput, never the sensor. The effect stays a human check. Measured 2026-12-29 and corrected here: the settings half this entry once described as automated does not exist in this tree - no `test_touchpad_settings.py`, no `input.touchpad_*` id anywhere in `tests/` - so the honest mode for the checkbox today is manual, with an automated settings half still to be written.",
       "decided": "2026-12-28",
-      "needs": "a human at the touchpad, recording the verdict in a manual entry on the hub"
+      "needs": "the effect half is a human check on this hardware, recorded in a manual entry on the hub; the settings half is ALSO still owed - `input.touchpad_*` ids and `tests/cosmic-settings/test_touchpad_settings.py` do not exist in this tree"
     },
     {
       "n": 28,
       "section": "Input Devices - Touchpad",
       "checkbox": "all scrolling settings work as expected",
       "mode": "manual",
-      "items": [
-        "input.touchpad_scroll_settings_write"
-      ],
-      "test": "tests/cosmic-settings/test_touchpad_settings.py",
-      "decision": "two-finger/natural scrolling behaviour - manual by decision (2026-12-28, on instruction), for the same measured reason as item 27: dotool injects keyboard and virtual-mouse events, and scrolling behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing this proves a claim about a path no hand ever takes. The settings half (write, read-back, radio-disc witness) stays automated; the 'as expected' half is a person's judgement about the hardware stack.",
+      "items": [],
+      "test": "",
+      "decision": "two-finger/natural scrolling behaviour - manual by decision (2026-12-28, on instruction), for the same measured reason as item 27: dotool injects keyboard and virtual-mouse events, and scrolling behaviour lives in libinput's per-device touch pipeline, so a synthetic pointer passing this proves a claim about a path no hand ever takes. The 'as expected' half is a person's judgement about the hardware stack.  Measured 2026-12-29 and corrected here: the settings half this entry once described as automated does not exist in this tree - no `test_touchpad_settings.py`, no `input.touchpad_*` id anywhere in `tests/` - so the honest mode for the checkbox today is manual, with an automated settings half still to be written.",
       "decided": "2026-12-28",
-      "needs": "a human at the touchpad, recording the verdict in a manual entry on the hub"
+      "needs": "the effect half is a human check on this hardware, recorded in a manual entry on the hub; the settings half is ALSO still owed - `input.touchpad_*` ids and `tests/cosmic-settings/test_touchpad_settings.py` do not exist in this tree"
     },
     {
       "n": 29,
@@ -349,10 +354,9 @@
       "checkbox": "global shortcuts in X11 applications work (e.g. Discord)",
       "mode": "user-stand-in",
       "items": [
-        "applications.default_terminal",
-        "applications.x11_global_shortcut"
+        "shortcuts.global_x11"
       ],
-      "test": "tests/cosmic-settings/test_default_terminal.py",
+      "test": "tests/cosmic-settings/test_global_shortcuts_x11.py",
       "decision": "the global-shortcut item names an application (Discord). The harness's own Xlib grabber (probes/x11_grab_witness.py, chord Super+Ctrl+Alt+F10, chosen to dodge the wlroots VT-switch family) proves the compositor delivers the chord; the application-shaped version the box's owner uses by hand is OBS Studio start/stop recording, recorded as a substitute and never reported as the checklist's example app.",
       "decided": "2026-12-28",
       "needs": "a first-boot measurement of OBS on a lab box: the wizard, global.ini chords, and a recording-file witness"

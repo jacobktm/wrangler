@@ -245,6 +245,19 @@ def coverage(store: Store, *, checklists: Path | None = None) -> str:
         if manifest.get("_unreadable"):
             body.append(banner("This suite's manifest could not be read", str(manifest["_unreadable"])))
             continue
+        # Which checkbox is covered by which item id is a hand-kept join (`scripts/checklist_map.py`), and a join
+        # that has drifted makes the tallies below wrong in a direction the page cannot see: a wired checkbox
+        # counted as uncovered, or an id that no test file contains counted as covered.  The generator refuses to
+        # write such a manifest when the gate runs, so anything reaching this page is a manifest written by hand
+        # or by an older checkout - and the page says so rather than printing the number.
+        join_gaps = manifest.get("join_gaps") or []
+        if join_gaps:
+            body.append(banner("This suite's coverage join is broken",
+                               "The checkbox-to-item-id table in this manifest contradicts the test tree, so the "
+                               "counts on this page are not trustworthy: "
+                               + "<br>".join(esc(str(gap)) for gap in join_gaps)
+                               + ".  Regenerate with <code>python3 scripts/checklist_map.py</code> - it fails "
+                                 "rather than writing a manifest whose coverage claims it cannot verify."))
         tally = checklist.counts(rows)
         body.append(strip({}, extra={
             "checklist items": tally["checklist items"],

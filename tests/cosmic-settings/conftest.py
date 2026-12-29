@@ -48,7 +48,10 @@ def residue_report():
     The verification is measured after the restore, on the same tree, so the sentence
     "every probed value is back where the run found it" is an observation rather than a hope.  What cannot
     be put back - an audio card that vanished mid-run, a config file the run could not read - is named as a
-    gap, never as a pass.
+    gap, never as a pass.  And a value the harness asked the server to write back, and the server did not
+    write back, is named as **the harness's** failure rather than as state the run left behind: the box is in
+    the same state either way, but the sentence decides whether the next person debugs cosmic-settings or our
+    own `pactl` path.
     """
     from harness.cosmic.audio import default_device, device_state, set_volume
     from harness.cosmic.state import (CONFIG_ROOT, read_config_value, restore_config_contents,
@@ -72,6 +75,9 @@ def residue_report():
 
     left: list[str] = []
     gaps: list[str] = []
+    #: things the harness asked the server to put back and the server did not put back.  Separate from `left`
+    #: on purpose - see the print at the end.
+    restore_failed: list[str] = []
 
     # 1. Put the config tree back, then look again.
     restored = restore_config_contents(contents=tree_baseline)
@@ -101,10 +107,12 @@ def residue_report():
             gaps.append(f"{which}: no device at session start - nothing to compare against at the end")
             continue
         channels = was.get("channels") or {}
+        attempted = False
         if channels:
             target = {channel: value.get("percent") for channel, value in channels.items()
                       if isinstance(value, dict) and value.get("percent") is not None}
             written = set_volume(which, target or was.get("percent"))
+            attempted = True
             if not written.get("ok"):
                 gaps.append(f"{which}: could not write the baseline back ({written.get('note')})")
         now = device_state(which)
@@ -113,6 +121,14 @@ def residue_report():
             if name != audio_names[which]:
                 gaps.append(f"{which}: the default device changed ({audio_names[which]} -> {name}); "
                             f"its volumes cannot be compared as the same object")
+            elif attempted:
+                # The harness issued `pactl set-*-volume` with the saved percents and the server answered
+                # something else.  That is our write path failing, and saying so is not politeness: a line
+                # reading "this run LEFT the sink at 51%" sends the next person to look at cosmic-settings,
+                # when the thing to look at is our own restore.  The value really is still wrong on the box
+                # either way, so it is reported, never hidden.
+                restore_failed.append(f"{which} {name}: asked the server for {channels}, it answered "
+                                      f"{now.get('channels')}")
             else:
                 left.append(f"{which} {name}: {channels} -> {now.get('channels')}")
 
@@ -120,11 +136,16 @@ def residue_report():
         print("[residue] could not verify these, so they are NOT counted as clean:", flush=True)
         for line in gaps:
             print(f"  [residue] {line}", flush=True)
+    if restore_failed:
+        print("[residue] the harness's OWN restore write did not land these - our tooling, not the "
+              "settings app:", flush=True)
+        for line in restore_failed:
+            print(f"  [residue] {line}", flush=True)
     if left:
         print("[residue] this run LEFT these away from where it found them, after restoring:", flush=True)
         for line in left:
             print(f"  [residue] {line}", flush=True)
-    if not left and not gaps:
+    if not left and not gaps and not restore_failed:
         print("[residue] none: the config tree and the sound state are byte-for-byte and percent-for-percent "
               "where the run found them", flush=True)
 

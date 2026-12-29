@@ -39,10 +39,12 @@ COSMIC_IDS: dict[int, list[str]] = {
     12: ["desktop.dock_autohide_immediate"],
     15: ["displays.rearrange_by_dragging"],
     16: ["displays.rearrange_by_dragging"],
+    20: ["added.sound_balance_works", "added.sound_balance_after_volume"],
+    23: ["added.sound_apps_streams_visible"],
+    24: ["added.sound_app_volume_only_selected"],
+    25: ["added.sound_apps_stream_removal"],
     26: ["power.mode_applies_and_shows_in_applet"],
-    27: ["input.touchpad_click_settings_write", "input.touchpad_scroll_settings_write"],
-    28: ["input.touchpad_scroll_settings_write"],
-    30: ["applications.default_terminal", "applications.x11_global_shortcut"],
+    30: ["shortcuts.global_x11"],
     32: ["time.twenty_four_hour_everywhere", "time.seconds_in_preview_and_panel"],
     36: ["system.hostname_changes"],
 }
@@ -56,10 +58,12 @@ COSMIC_TESTS: dict[int, str] = {
     12: "tests/cosmic-settings/test_dock_autohide.py",
     15: "tests/cosmic-settings/test_display_rearrange.py",
     16: "tests/cosmic-settings/test_display_rearrange.py",
+    20: "tests/cosmic-settings/test_sound_balance.py",
+    23: "tests/cosmic-settings/test_sound_applications.py",
+    24: "tests/cosmic-settings/test_sound_applications.py",
+    25: "tests/cosmic-settings/test_sound_applications.py",
     26: "tests/cosmic-settings/test_power_mode.py",
-    27: "tests/cosmic-settings/test_touchpad_settings.py",
-    28: "tests/cosmic-settings/test_touchpad_settings.py",
-    30: "tests/cosmic-settings/test_default_terminal.py",
+    30: "tests/cosmic-settings/test_global_shortcuts_x11.py",
     32: "tests/cosmic-settings/test_time_format.py",
     36: "tests/cosmic-settings/test_system_hostname.py",
 }
@@ -69,11 +73,49 @@ def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")[:60]
 
 
+def join_gaps(entries: list[dict[str, str]], ids_by_number: dict[int, list[str]],
+              tests_by_number: dict[int, str], *, repo: Path = REPO) -> list[str]:
+    """Where a hand-kept checkbox-to-item-id join contradicts the documents or the test tree.
+
+    Which id covers which numbered checkbox joins only through a human who has read both vocabularies, and a
+    hand-kept table drifts in two directions that both put a wrong number on `/coverage`:
+
+    * the item map says **wired** as an id and the join table has no row for that checkbox - the checkbox renders
+      "no test covers this item", under-claiming work that exists (measured 2026-12-29 on checkboxes 23, 24 and
+      25, all three real tests in `tests/cosmic-settings/test_sound_applications.py`, all three shown `unknown`);
+    * the join table names an id that is not a string in the file it names, or names a file that is not in the
+      tree - the checkbox is counted as covered by something that does not exist (measured the same day:
+      checkboxes 27 and 28 joined to `input.touchpad_*` in a `test_touchpad_settings.py` that has never been in
+      this repository, and 30 joined to `applications.default_terminal`, which appears nowhere in `tests/`).
+
+    Its own function so both directions can be pinned against a temporary tree, rather than only by editing the
+    project's real join table and seeing what the gate says.
+    """
+    gaps: list[str] = []
+    for entry in entries:
+        number = entry["n"]
+        ids = ids_by_number.get(number, [])
+        verdict = entry.get("doc_verdict", "")
+        named = re.findall(r"`([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)`", verdict)
+        if "**wired**" in verdict.lower() and not ids:
+            gaps.append(f"#{number}: the document says **wired** as "
+                        f"{', '.join(named) or 'an id'} and the join table has nothing")
+        for id_ in ids:
+            test = tests_by_number.get(number, "")
+            if not test or not (repo / test).is_file():
+                gaps.append(f"#{number}: {id_} is joined to {test or 'no test file'}")
+            elif id_ not in (repo / test).read_text(encoding="utf-8"):
+                gaps.append(f"#{number}: {id_} is not a string in {test}")
+    return gaps
+
+
 def cosmic(decisions: dict[str, list[dict[str, str]]]) -> dict:
     """The 36 upstream COSMIC checkboxes, in the order the item map lists them."""
     items = []
+    entries = parse_item_map(DOCS / "cosmic-settings-checklist.md")
+    joins = [f"cosmic-settings {gap}" for gap in join_gaps(entries, COSMIC_IDS, COSMIC_TESTS)]
     by_number = {decision["n"]: decision for decision in decisions.get("cosmic-settings", [])}
-    for entry in parse_item_map(DOCS / "cosmic-settings-checklist.md"):
+    for entry in entries:
         number = entry["n"]
         decision = by_number.get(number, {})
         ids = COSMIC_IDS.get(number, [])
@@ -94,7 +136,7 @@ def cosmic(decisions: dict[str, list[dict[str, str]]]) -> dict:
     return {"suite": "cosmic-settings",
             "source": "https://github.com/pop-os/cosmic-settings/blob/master/TESTING.md",
             "parsed_from": "docs/cosmic-settings-checklist.md (## Item map)",
-            "items": items}
+            "join_gaps": joins, "items": items}
 
 
 def power(decisions: dict[str, list[dict[str, str]]]) -> dict:
@@ -149,6 +191,13 @@ def main(argv: list[str]) -> int:
         for item in manifest["items"]:
             modes[item["mode"]] = modes.get(item["mode"], 0) + 1
         print(f"{suite}: {len(manifest['items'])} items, modes {modes}")
+        # A coverage table that under-claims is a wrong number on the page a person uses to choose what to write
+        # next, so a broken hand-join fails the gate rather than printing a tally that looks plausible.
+        gaps = manifest.get("join_gaps") or []
+        for gap in gaps:
+            print(f"  JOIN GAP {gap}")
+        if checking and gaps:
+            stale.append(f"{suite} join table")
     if stale:
         print("stale: " + ", ".join(stale))
         return 1

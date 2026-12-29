@@ -46,3 +46,20 @@ class TestTheSessionReportsItsOwnResidue:
                                                                        "baselined before the first test")
         assert "[residue] this run LEFT" in body and "[residue] none" in body, (
             "both outcomes are stated - silence about residue is how it accumulates")
+
+    def test_a_write_the_harness_itself_could_not_land_is_not_reported_as_the_apps_doing(self):
+        """Three buckets, not two: left behind, unverifiable, and **our own restore failed**.
+
+        Measured 2026-12-28 and again in review on 2026-12-29: a sink left at 51% against a 40% start is
+        reported by the session check, but if the harness issued the `pactl` write and the server answered
+        something else, the only line available said "this run LEFT these ... after restoring" - which sends
+        the next person to read cosmic-settings when the thing to read is our write path.  A tooling gap
+        reported as product behaviour is the same mistake as a tooling gap reported as a pass.
+        """
+        body = CONFTEST.read_text().split("def residue_report")[1]
+        assert "restore_failed" in body and "OWN restore write" in body, ("the third bucket exists and says "
+                                                                        "whose write it was")
+        assert "elif attempted:" in body, ("the diff is filed against the write we just attempted, so it is "
+                                           "not counted twice and not blamed on the app")
+        assert "if not left and not gaps and not restore_failed" in body, ("a clean report requires all three "
+                                                                          "buckets to be empty")

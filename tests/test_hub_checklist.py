@@ -107,6 +107,25 @@ def test_the_counts_add_up_and_name_what_they_counted():
     assert tally["failed"] == 1 and tally["with a verdict"] == 1
 
 
+def test_a_manifest_whose_join_has_drifted_says_so_on_the_coverage_page(tmp_path):
+    """The checkbox-to-item-id join is hand-kept, and the tallies are only as honest as it is.
+
+    A join that has drifted is wrong in a direction the page cannot see by itself: a wired checkbox sitting in
+    the "no test covers this item" column, or an id that no test file contains being counted as coverage.  The
+    generator refuses to write such a manifest, so the page's job is to refuse to present the numbers as
+    settled when one arrives anyway - hand-written, or from an older checkout.
+    """
+    (tmp_path / "suite.json").write_text(json.dumps({
+        "suite": "suite", "source": "example/TESTING.md", "parsed_from": "docs/test.md",
+        "join_gaps": ["suite #27: input.touchpad_click_settings_write is not a string in tests/t.py"],
+        "items": [{"n": 1, "checkbox": "a", "mode": "automated", "items": ["x.one"], "test": "tests/t.py"},
+                  {"n": 2, "checkbox": "b", "mode": "manual", "items": ["x.two"], "test": "tests/t.py"}]}),
+        encoding="utf-8")
+    html = coverage(Store(tmp_path / "store"), checklists=tmp_path)
+    assert "coverage join is broken" in html, "the page has to name the broken join, not just print counts"
+    assert "input.touchpad_click_settings_write" in html, "and name the specific row, so it is fixable"
+
+
 def test_an_unreadable_manifest_is_reported_rather_than_emptied(tmp_path):
     (tmp_path / "broken.json").write_text("{ not json", encoding="utf-8")
     manifest = checklist.load_manifest(tmp_path, "broken")
