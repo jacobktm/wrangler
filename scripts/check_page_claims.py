@@ -87,7 +87,15 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
     {"needle": "baseline cosmic-settings branch", "routes": ("settings", "boxsettings"),
      "source": "hub/config.py"},
     {"needle": "The builds this box is expected to run", "routes": ("boxsettings",), "source": "hub/render.py"},
-    {"needle": "Not asked yet.", "routes": ("box",), "source": "hub/render.py"},
+]
+
+#: Copy this project owns, but on a page whose content depends on what the store knows about a machine.  Checked
+#: offline, where the fixture store has a defined shape, and never live: the deployed 10.17.90.120 has been asked
+#: how it is provisioned, so its page carries the box's answer rather than the "not asked" sentence.  Measured
+#: 2026-12-29, when this claim was first put in the live table and correctly failed there.
+OFFLINE_ONLY_CLAIMS: list[dict[str, Any]] = [
+    {"needle": "Not asked yet.", "routes": ("box",), "source": "hub/render.py",
+     "note": "the freshness rule's honest answer for a box the hub has never asked"},
 ]
 
 #: Copy that must NOT appear on a page.  Item ids and harness vocabulary belong on item pages; a job id belongs on
@@ -235,13 +243,14 @@ def main(argv: list[str]) -> int:
             print(f"unrecognised argument: {argument}")
             return 2
 
-    problems = ungrounded_needles(STATIC_CLAIMS + LIVE_ONLY_CLAIMS)
+    problems = ungrounded_needles(STATIC_CLAIMS + OFFLINE_ONLY_CLAIMS + LIVE_ONLY_CLAIMS)
     for problem in problems:
         print(f"  UNGROUNDED {problem}")
 
     pages = offline_pages()
-    offline_problems = check_pages(pages, claims=STATIC_CLAIMS, absent=STATIC_ABSENT)
-    print(f"offline: {len(pages)} page(s) rendered, {len(STATIC_CLAIMS)} claim(s), {len(STATIC_ABSENT)} absence(s)")
+    offline_problems = check_pages(pages, claims=STATIC_CLAIMS + OFFLINE_ONLY_CLAIMS, absent=STATIC_ABSENT)
+    print(f"offline: {len(pages)} page(s) rendered, {len(STATIC_CLAIMS + OFFLINE_ONLY_CLAIMS)} claim(s), "
+          f"{len(STATIC_ABSENT)} absence(s)")
     for problem in offline_problems:
         print(f"  OFFLINE {problem}")
     problems += offline_problems

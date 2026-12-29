@@ -27,11 +27,28 @@ def pages() -> dict[str, str]:
 class TestTheShippedPages:
     def test_every_static_claim_is_on_its_page(self):
         """The gate may not bless itself: it has to pass against the pages as this checkout renders them."""
-        assert checker.check_pages(pages(), claims=checker.STATIC_CLAIMS, absent=checker.STATIC_ABSENT) == []
+        rendered = pages()
+        assert checker.check_pages(rendered, claims=checker.STATIC_CLAIMS, absent=checker.STATIC_ABSENT) == []
+        assert checker.check_pages(rendered, claims=checker.OFFLINE_ONLY_CLAIMS, absent=[]) == []
+
+    def test_a_claim_about_machines_state_is_never_asserted_against_the_live_hub(self):
+        """Pinned after the live run caught it: the deployed 10.17.90.120 has been asked how it is provisioned.
+
+        "Not asked yet." is real copy and the freshness rule's honest answer, but it belongs on a page for a box
+        the hub has never asked.  Asserting it against today's hub made a correct page read as a failure, which
+        is how a gate gets distrusted - so state-dependent claims live in their own table and say why.
+        """
+        static = {(claim["needle"], route) for claim in checker.STATIC_CLAIMS for route in claim["routes"]}
+        for claim in checker.OFFLINE_ONLY_CLAIMS + checker.LIVE_ONLY_CLAIMS:
+            for route in claim["routes"]:
+                assert (claim["needle"], route) not in static, f"{claim['needle']!r} is in two tables"
+            assert "note" in claim, f"{claim['needle']!r} is state-dependent but says why it is"
+        assert not any(claim["needle"] == "Not asked yet." for claim in checker.STATIC_CLAIMS)
 
     def test_every_needle_exists_in_the_file_it_claims_to_come_from(self):
-        """A needle is a quotation, not a paraphrase.  Both tables are held to it, live-only included."""
-        assert checker.ungrounded_needles(checker.STATIC_CLAIMS + checker.LIVE_ONLY_CLAIMS) == []
+        """A needle is a quotation, not a paraphrase.  All three tables are held to it."""
+        assert checker.ungrounded_needles(
+            checker.STATIC_CLAIMS + checker.OFFLINE_ONLY_CLAIMS + checker.LIVE_ONLY_CLAIMS) == []
 
     def test_the_front_page_carries_the_branch_rungs_in_the_order_that_works(self):
         """The sequence the user corrected: add the branch, then `apt-get update`, or the branch looks empty."""
