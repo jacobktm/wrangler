@@ -79,6 +79,10 @@ th { color: var(--ink-dim); font-size: 12px; text-transform: uppercase; letter-s
 tr:hover td { background: #141a22; }
 td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
 table.compact td, table.compact th { padding: 5px 8px; }
+/* An identifier that carries a program and a version is longer than the column that used to hold a timestamp.
+   Breaking it is better than the alternative: a wide code cell pushes the rest of the row out of the window, and a
+   reader cannot see the counts beside it. */
+table td code { overflow-wrap: anywhere; word-break: break-all; }
 .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px;
          font-weight: 620; border: 1px solid transparent; white-space: nowrap; }
 .b-passed { background: #12261a; color: var(--passed); border-color: #1d3b28; }

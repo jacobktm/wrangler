@@ -359,6 +359,22 @@ class Store:
 
     # ---------- jobs ----------
 
+    def job_exists(self, job_id: str) -> bool:
+        return (self.root / "jobs" / f"{_slug(job_id)}.json").is_file()
+
+    def next_job_id(self, base: str) -> str:
+        """A job id that is not already taken, so two jobs asked for in the same second cannot overwrite each other.
+
+        The ids are timestamped to the second, and a pair or a quick retry can produce two jobs inside one second.
+        Before the id carried anything but a timestamp the collision was possible but faceless; now it reads as
+        `job-…-cosmic-settings-candidate-1.12.0-93fdf5e-2`, which still says what the job is.
+        """
+        candidate, attempt = base, 1
+        while self.job_exists(candidate):
+            attempt += 1
+            candidate = f"{base}-{attempt}"
+        return candidate
+
     def create_job(self, job: dict[str, Any]) -> Path:
         job_id = job["id"]
         path = self.root / "jobs" / f"{_slug(job_id)}.json"

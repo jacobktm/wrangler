@@ -30,6 +30,7 @@ packages by itself.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 #: The two sides of a comparison.  Names, not letters, so a run record reads as an argument: "A" and "B" mean
@@ -114,6 +115,49 @@ def context_for(suite: str) -> tuple[str, ...]:
 def packages_for(suite: str) -> tuple[str, ...]:
     """Everything to ask `apt-cache policy` about: the subject first, then its context."""
     return (subject_for(suite),) + context_for(suite)
+
+
+def version_tail(version: str) -> str:
+    """The two parts of a Pop!_OS version that identify a build in a name a person reads.
+
+    `1.12.0~1798041764~24.04~93fdf5e` is package version, build epoch, release, commit.  All four are worth seeing
+    on a page, which is what the build column does; in an identifier the epoch and the release repeat what the box
+    and the timestamp already say, so the id carries the first and the last - `1.12.0-93fdf5e`.  A version with no
+    commit-shaped tail keeps its whole cleaned form, because guessing which part matters is how an id ends up
+    naming the wrong build.
+    """
+    parts = [part for part in re.split(r"[~+]", str(version or "").strip()) if part]
+    if not parts:
+        return ""
+    commit = parts[-1]
+    if len(parts) >= 2 and re.fullmatch(r"[0-9a-f]{7,12}", commit):
+        return _ident(f"{parts[0]}-{commit}")
+    return _ident("-".join(parts))[:28]
+
+
+def _ident(text: str) -> str:
+    """A fragment usable inside an identifier: letters, digits, dot, dash, plus - nothing that needs escaping."""
+    return re.sub(r"[^A-Za-z0-9.+-]+", "-", str(text or "").strip()).strip("-")
+
+
+def job_slug(document: dict[str, Any] | None, job: dict[str, Any]) -> str:
+    """What a job is a claim about, in the identifier itself: program, side, and the version declared for it.
+
+    Asked after reading the queue: a job id of `job-20261229T175422Z` says when and nothing about what.  The
+    timestamp stays - it is what orders and disambiguates - and the program and version come after it, read from
+    this hub's own declaration for that box and side.
+
+    What it does **not** do is name a version nobody declared.  A hub whose id says `cosmic-settings-1.12.0` when
+    the Settings page holds no declaration is inventing a subject for the run; such a job's id says
+    `no-version-declared`, which is the fact, and matches what the build column and the refusal say.
+    """
+    if job.get("kind") == "reprovision":
+        return _ident(f"overlay-{job.get('overlay') or 'unnamed'}") or "overlay-unnamed"
+    suite = str(job.get("suite") or "")
+    side = side_of({"build": job.get("build")})
+    expected = declared(document, suite, side, host=job.get("host"))
+    tail = version_tail(str(expected.get("version") or "")) or "no-version-declared"
+    return _ident(f"{subject_for(suite)}-{side}-{tail}")
 
 
 def compare(expected: dict[str, Any], collected: dict[str, Any] | None, *, subject: str,

@@ -337,6 +337,8 @@ class Handler(BaseHTTPRequestHandler):
                "password": fields.get("password") or "",
                "note": f"reprovision {plan_kind}: overlay {overlay or '(unnamed)'} - this reboots the box",
                "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "created_epoch": int(time.time())}
+        # The identifier says which machine change this is, not just when it was asked for.
+        job["id"] = self.hub.store.next_job_id(f"{job['id']}-{builds.job_slug(self.hub.store.load_config(), job)}")
         self.hub.store.create_job(job)
         self._redirect("/jobs")
 
@@ -353,7 +355,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 "One suite per box, and the hub does not know which box you "
                                                 "mean until it is free.</div>").encode())
             return
-        job = {"id": f"job-{time.strftime('%Y%m%dT%H%M%SZ')}", "state": "queued",
+        job = {"state": "queued",
                "host": host, "user": (fields.get("user") or "system76").strip(),
                # Which side of the A/B pair this run is a claim about, settled at submission so a job sitting in
                # the queue means the same thing when it starts as when it was asked for.
@@ -366,6 +368,14 @@ class Handler(BaseHTTPRequestHandler):
                "password": fields.get("password") or "", "suite": fields.get("suite") or "cosmic-settings",
                "tests": fields.get("tests") or "", "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                "created_epoch": int(time.time())}
+        # Built before the id, because the id is derived from it: `job-20261229T175422Z` says only when, and a
+        # queue of those is a list nobody can tell apart.  The timestamp stays first - it is what orders the
+        # column and keeps ids unique - and the program, side and declared version follow:
+        # `job-20261229T175422Z-cosmic-settings-candidate-1.12.0-93fdf5e`.  A job with no version declared says
+        # `no-version-declared` rather than naming a build the Settings page never promised.
+        stamp = time.strftime("%Y%m%dT%H%M%SZ")
+        slug = builds.job_slug(self.hub.store.load_config(), job)
+        job["id"] = self.hub.store.next_job_id(f"job-{stamp}-{slug}")
         self.hub.store.create_job(job)
         self._redirect("/jobs")
 

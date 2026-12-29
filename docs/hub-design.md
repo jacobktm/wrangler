@@ -26,6 +26,35 @@ arms, launches the suite (`scripts/lab-run.sh` - its hardcoded password lines be
 and collects the result into the store.  The submitted password is used once to plant a key;
 after that, key auth.
 
+### What a job id says (changed 2026-12-29)
+
+Asked after reading the live queue: "as far as job identifiers, the timestamp is useful but program names and
+version tested is friendlier". A queue of `job-20261229T175422Z` rows is a list nobody can tell apart, and a pair
+queues two of them a second apart. So an id is now read in three parts:
+
+```
+job-20261229T175422Z-cosmic-settings-candidate-1.12.0-33991c1
+    └── when ────────┘└─ program ───┘└─ side ─┘└─ version ─────┘
+```
+
+* **the timestamp stays first** - it is what orders the column and keeps two requests apart;
+* **the program** is the package the suite's verdicts are a claim about (`hub/builds.py: subject_for`), not the
+  directory name;
+* **the side** is `baseline`/`candidate`, so the two halves of a pair say which is which instead of both reading
+  `-other-side`;
+* **the version** is the tail of the version *this hub declares for that box and side* - package version plus the
+  commit that `apt-cache policy` embeds, because the epoch and release repeat what the box and timestamp already
+  say. Per box, because the 24.04 and 26.04 lab machines are declared different builds;
+* a reprovision job's id names the overlay it will create (`…-overlay-campaign-a`), since it changes the machine
+  rather than running a suite.
+
+Two rules keep that honest. **A slot is never filled with something nobody declared:** a side with no version on the
+Settings page gets `no-version-declared` in its own id - the same fact the install step refuses on - rather than a
+plausible build number. **Existing ids are never rewritten:** an identifier is a citation that job records, run
+pages and notes already quote, so jobs submitted before this format keep their ids. Uniqueness moved into the store
+(`Store.next_job_id`), because two submissions in the same second would otherwise overwrite each other's file; the
+second gets a `-2`, which still says what the job is.
+
 ## Settings (`/config`)
 
 Some facts about a run cannot be measured on the box that runs it: where the vision model lives (address, port,

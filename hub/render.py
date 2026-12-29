@@ -1874,7 +1874,8 @@ def _job_rows(jobs: list[dict[str, Any]]) -> str:
                      _when(job.get("started") or job.get("created")), link,
                      f'<span class=note>{esc(reason[:300])}</span>' if reason
                      else '<span class=note>no reason recorded</span>'])
-    return table(["state", "job", "box", "suite", "build", "selection", "started", "run", "note"], rows,
+    return table(["state", "job: when, what, which build", "box", "suite", "build", "selection", "started",
+                  "run", "note"], rows,
                  compact=True, empty="the hub has not been asked to run anything yet")
 
 
@@ -1904,6 +1905,15 @@ def jobs(store: Store) -> str:
                 'why - an abandonment, a refused pair, a collect that failed. "abandoned" means the hub lost '
                 'track of it, usually because the hub was restarted mid-job, and the button on such a row asks '
                 'the box what that job launched rather than guessing at a verdict.</p>')
+    body.append('<p class=note>A job id is read in three parts: <code>job-&lt;when&gt;-&lt;program&gt;-&lt;side&gt;-'
+                '&lt;version&gt;</code>, as in <code>job-20261229T175422Z-cosmic-settings-candidate-1.12.0-93fdf5e</code>. '
+                'The timestamp stays first because it is what orders the column and keeps two requests apart; the '
+                'rest is the claim the job makes - which package, which side of the A/B pair, and the version this '
+                'hub declared for that box. A job whose side has no declaration says <code>no-version-declared</code> '
+                'in that slot: the hub does not name a build the Settings page never promised, and the job is '
+                'refused at the install step for the same reason. Jobs submitted before this format keep their old '
+                'ids - an identifier is a citation, and rewriting one would break the pages and notes that '
+                'already quote it.</p>')
     return page("Jobs", "\n".join(body), current="/jobs", refresh=15 if live else None,
                 subtitle="Deploy, launch, wait, collect - each step recorded with its exit code.")
 

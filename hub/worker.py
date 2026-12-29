@@ -809,7 +809,7 @@ def queue_follow_up(store: Store, job: dict[str, Any], meta: dict[str, Any]) -> 
     follow = {key: value for key, value in job.items()
               if key in ("host", "user", "password", "suite", "tests")}
     follow.update({
-        "id": f"job-{time.strftime('%Y%m%dT%H%M%SZ')}-other-side",
+        "id": "",
         "state": "queued",
         "build": other,
         # The tick that let the hub move the box is what queues the switch with the follow-up; a pair submitted
@@ -822,6 +822,10 @@ def queue_follow_up(store: Store, job: dict[str, Any], meta: dict[str, Any]) -> 
         "note": f"the {builds.SIDE_LABEL[other]} side of the pair started by {job['id']}"
                 + ("" if job.get("switch_build") else " - the box must be moved to that build by hand first"),
     })
+    # The follow-up is a second claim about a different build, so its id names that build rather than borrowing
+    # the word "other-side": two queued jobs that both say `other-side` tell a reader nothing about which side is
+    # which, and the pair's whole point is that the two sides differ.
+    follow["id"] = store.next_job_id(f"job-{time.strftime('%Y%m%dT%H%M%SZ')}-{builds.job_slug(store.load_config(), follow)}")
     store.create_job(follow)
     return follow
 
@@ -985,7 +989,9 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
         **({"_unreadable": machine["_unreadable"]} if machine.get("_unreadable") else {})}
     (store.run_dir(host, run_id or "unidentified") / "versions.txt").write_text(raw, encoding="utf-8")
 
-    store.save_run(host, run_id or f"job-{job['id']}", meta)
+    # A job id already begins with `job-`, so wrapping it in another `job-` produced an identifier that read as a
+    # mistake (`job-job-20261229T…`); the id is kept as it is, because it is what the job page links to.
+    store.save_run(host, run_id or job["id"], meta)
     follow = queue_follow_up(store, job, meta)
     if follow:
         meta["follow_up_job"] = follow["id"]

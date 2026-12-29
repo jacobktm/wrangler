@@ -1146,3 +1146,32 @@ exactly because a setup failure is why no verdict stands).
 **One line of prose was wrong on the box-side probe, and is fixed here rather than there.** The provisioning probe's
 plan output labels steps `will run` / `hub does` / `NOT RUN:`, and a refused plan now marks *every* step not runnable
 - the earlier version left the reboot step looking runnable, which is the kind of thing a person reads as permission.
+
+## Job identifiers: the timestamp stays, and the id says what the job claims
+
+Asked while looking at the live queue: *"as far as job identifiers the timestamp is useful but program names and
+version tested is friendlier."* Fair. A page of `job-20261229T175422Z` rows is unorderable by eye, and a pair job
+queues two of them a second apart.
+
+An id is now `job-<when>-<program>-<side>-<version>`, e.g. `job-20261229T175422Z-cosmic-settings-candidate-1.12.0-33991c1`.
+The timestamp stays first: it is what orders the column and keeps two requests apart. The program is the package the
+suite is a claim about (`subject_for`, not the test directory), the side is `baseline`/`candidate`, and the version
+is the tail of what this hub **declares for that box and side** - package version plus the `apt-cache policy` commit,
+because the build epoch and release repeat what the box and the timestamp already say. Per box, since the 24.04 and
+26.04 machines are declared different builds. A reprovision job's id names the overlay it will create instead:
+`…-overlay-campaign-a`. The follow-up job of a pair used to be `…-other-side`, which told a reader nothing about
+which side it was; it now carries its own side and version.
+
+Two rules, both pinned (`tests/test_job_identity.py`, 14 pins):
+
+* **no slot is filled with something nobody declared.** A side with no version on the Settings page gets
+  `no-version-declared` in its own id - the same fact the install step refuses on. A hub whose id reads
+  `cosmic-settings-1.12.0` while the declaration is empty would be inventing the subject of a run.
+* **existing ids are never rewritten.** An identifier is a citation: the abandoned job `job-20261229T150657Z` is
+  quoted in this record, in the store, and in the recover control's action URL. The jobs page says explicitly that
+  older jobs keep their ids.
+
+Uniqueness moved into the store (`Store.next_job_id`): ids are timestamped to the second, and a pair or a quick retry
+can produce two inside one second - before, the second `create_job` would have overwritten the first's file. The
+second one now gets a `-2` and still says what the job is. Also fixed on the way: a collected run with no `run_id`
+was filed under `f"job-{job['id']}"`, which read as `job-job-20261229T…`.
