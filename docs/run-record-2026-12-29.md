@@ -352,6 +352,30 @@ inlined the alias, and `wait_for_streams` used without being imported - which is
 existing: both were unexercised-path NameErrors that the offline suite would have found only after a
 deploy.
 
+## The Applications sub-page, and three tooling defects in one window
+
+The probe that reads the Sound → Applications sub-page with two named streams playing failed three times,
+each time for a different reason, and each time the reason was in this harness rather than in the product:
+
+1. **stream timing**: `server sink inputs: {}` — `start_streams()` returns at launch and PipeWire names the
+   inputs ~2 s later; a single read called a healthy box barren.  `wait_for_streams(names)` now re-asks
+   inside a budget and reports `_wait`/`_missing`, and the Sound applications item uses it too (it had only
+   survived this race by reading late by accident);
+2. **label as key**: that probe still passed `PAGE = "Sound"` to `go_to_page`, the same error two hub runs
+   had already written into their own skip text.  Now the key `sound`, and the page opened with
+   `active_page='sound' expected 'sound', 50065 px changed`;
+3. **numpy bookkeeping**: `list(frame.size)` — `.size` is a pixel count, `.shape` is (height, width) — which
+   raised `TypeError: 'int' object is not iterable` *after* the sub-page had opened correctly
+   (`'Applications': 28658 px, 5 new words`), spending a box window to learn nothing.  The static pin
+   `TestFrameShapeIdioms` refuses that pattern tree-wide while leaving the legitimate emptiness test
+   (`if not crop.size`) alone — and it was checked against the whole tree before it shipped, so the gate
+   fires on the mistake rather than on the checker's own over-reach.
+
+None of these are reasons to distrust the probe once fixed: what it prints is what the page draws, and what
+it cannot see it says in words.  Each is a lesson the same day, in the same window, because the box is the
+scarce resource and a runner that gates its own preconditions (session, audio card, streams) is what keeps
+the window usable.
+
 ## Hub state at end of day
 
 
