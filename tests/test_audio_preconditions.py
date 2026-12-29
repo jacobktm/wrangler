@@ -111,7 +111,9 @@ class TestStreamPresenceIsWaitedForNotGuessed:
     def test_the_callers_use_the_waiter(self):
         probe = (REPO / "probes" / "sound_apps_rows.py").read_text()
         item = (REPO / "tests" / "cosmic-settings" / "test_sound_applications.py").read_text()
+        fixture = (REPO / "tests" / "cosmic-settings" / "conftest.py").read_text()
         for name, text in (("probes/sound_apps_rows.py", probe),
-                           ("test_sound_applications.py", item)):
+                           ("test_sound_applications.py", item),
+                           ("tests/cosmic-settings/conftest.py", fixture)):
             assert "wait_for_streams" in text, (f"{name} reads stream presence - it must use the waiter, "
                                                 "or the 2026-12-29 race comes back")

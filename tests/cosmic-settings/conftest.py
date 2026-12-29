@@ -255,13 +255,18 @@ def probe_streams_running():
     The state print makes every witness answer readable in the state it was taken in; playback
     itself never decides a verdict.
     """
-    from harness.cosmic.audio import probe_streams, sink_states, start_streams, stop_streams, \
-        stream_bands, stream_peaks
+    from harness.cosmic.audio import STREAM_APPS, probe_streams, sink_states, start_streams, \
+        stop_streams, stream_bands, stream_peaks, wait_for_streams
 
     streams = start_streams(2)
+    #: The read is a wait, not a glance: measured 2026-12-29, the sink inputs exist ~2 s after the players
+    #: are launched, and a single read here printed `{}` about a box whose streams were starting fine - a
+    #: state line that lies is worse than no state line, because the next person reads it as a fact.
+    inputs = wait_for_streams(tuple(app for app, _ in STREAM_APPS))
     print(f"[audio] live streams: pids={streams['pids']} apps={streams.get('apps')} "
           f"note={streams['note']} states={sink_states()} peaks={stream_peaks()} "
-          f"bands={stream_bands()} inputs={probe_streams()}", flush=True)
+          f"bands={stream_bands()} waited={inputs.get('_wait')}s missing={inputs.get('_missing')} "
+          f"inputs={probe_streams()}", flush=True)
     try:
         yield streams
     finally:
