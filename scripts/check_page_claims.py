@@ -84,6 +84,7 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
     {"needle": "apt-manage add -y popdev:", "routes": ("index",), "source": "hub/render.py"},
     {"needle": "versions to show", "routes": ("index",), "source": "hub/render.py"},
     {"needle": "how it checks it", "routes": ("checklist-suite",), "source": "hub/render.py"},
+    {"needle": "One row per checklist", "routes": ("checklist",), "source": "hub/render.py"},
     {"needle": "What our test does", "routes": ("item24",), "source": "hub/render.py"},
     {"needle": "Verdicts the harness recorded for it", "routes": ("item24",), "source": "hub/render.py"},
     {"needle": "No item 999", "routes": ("noitem",), "source": "hub/render.py", "stem": "No item "},
@@ -120,6 +121,8 @@ STATIC_ABSENT: list[dict[str, str]] = [
     {"needle": "job-2026", "route": "index", "why": "a job id, which belongs on /jobs"},
     {"needle": "how it checks it", "route": "index",
      "why": "the checkbox-by-checkbox rundown, which belongs on /checklist/<suite>"},
+    {"needle": "how it checks it", "route": "checklist",
+     "why": "/checklist is the list of checklists; the lines are one click away"},
     {"needle": "Start a run", "route": "history", "why": "/history is the record, not the switch"},
 ]
 

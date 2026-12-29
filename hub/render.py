@@ -431,7 +431,55 @@ def checklist_page(store: Store, *, checklists: Path | None = None, suite: str =
             "report against. That is a fact about the hub's files, not about whether the project has a "
             "checklist."), current="/checklist")
 
-    wanted = [entry for entry in rows_by_suite if not suite or entry[0] == suite]
+    # ---- `/checklist` with no suite named is a list of checklists, not every checklist laid out end to end.
+    # Asked on 2026-12-29, one step after the same request about the dashboard: two suites of 36 and 35 readable
+    # lines is 71 rows on one page, which nobody reads, and the page that answers "which checklist am I looking
+    # for" needs one row per checklist.
+    if not suite:
+        body = []
+        rows_html = []
+        for name, manifest, rows in rows_by_suite:
+            if manifest.get("_unreadable"):
+                rows_html.append([f'<b>{esc(name)}</b>',
+                                  f'<span class=note>manifest unreadable: {esc(manifest["_unreadable"])}</span>']
+                                 + [""] * 6)
+                continue
+            tally = checklist.counts(checklist.paired(rows, store.item_index(), suite=name))
+            settled = tally["with a verdict"]
+            rows_html.append([
+                f'<a href="/checklist/{esc(name)}"><b>{esc(name)}</b></a>',
+                f'<span class=note>{esc(str(manifest.get("source") or "no upstream document named"))}</span>',
+                f'<span class=n>{tally["checklist items"]}</span>',
+                f'<span class=n>{settled}</span>',
+                f'<span class=n>{tally["passed"]}</span>',
+                f'<span class=n>{tally["failed"]}</span>',
+                f'<span class=n>{tally["checklist items"] - settled}</span>',
+                f'<span class=n>{tally["manual"]}</span>',
+            ])
+        body.append(table(["checklist", "upstream document", "checkboxes", "with a verdict", "passed", "failed",
+                           "no verdict", "needs a person"], rows_html, compact=True))
+        body.append('<p class=note>One row per checklist: click it for the line-by-line view, where each checkbox '
+                    'is written as a sentence and carries its state and a detail page.  <b>A checkbox with no '
+                    'verdict is not a failed checkbox</b>, and the last two columns count two different kinds of '
+                    'absence - nothing recorded yet, and a person\'s judgement by decision.  What each item is '
+                    'covered by, on which side of the A/B pair, is on <a href=/coverage>Coverage</a>.</p>')
+        broken = [name for name, manifest, _ in rows_by_suite if manifest.get("join_gaps")]
+        if broken:
+            body.append(banner("These checklists have a broken coverage join",
+                               "The checkbox-to-item-id table in " + ", ".join(esc(name) for name in broken)
+                               + " contradicts the test tree, so the verdict counts on its row may be missing "
+                                 "verdicts that exist.  Regenerate with <code>python3 scripts/checklist_map.py"
+                                 "</code>, which refuses to write a manifest whose coverage claims it cannot "
+                                 "verify."))
+        return page("Checklists", "\n".join(body), current="/checklist",
+                    subtitle="One row per checklist in this hub's tree; the lines are a click away.")
+
+    wanted = [entry for entry in rows_by_suite if entry[0] == suite]
+    if not wanted:
+        known = ", ".join(esc(name) for name, _manifest, _rows in rows_by_suite)
+        return page("Checklist", banner("No such checklist",
+                                        f'This hub has no manifest named "{esc(suite)}".  It reads: {known}.'),
+                    current="/checklist")
     body: list[str] = []
     for name, manifest, rows in wanted:
         body.append(f"<h2>{esc(name)}</h2>")

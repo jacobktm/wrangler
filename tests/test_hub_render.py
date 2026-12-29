@@ -601,12 +601,33 @@ class TestTheChecklistIsThePrimaryView:
         assert "a person recorded this; the harness cannot observe it" in html, \
             "the record is shown, and shown as what it is"
 
-    def test_the_checklist_page_lists_every_item_and_links_its_detail(self, store, tmp_path):
-        html = checklist_page(store, checklists=self.manifests(tmp_path))
+    def test_the_checklist_page_is_a_list_of_checklists_not_every_checklist_laid_out(self, store, tmp_path):
+        """Asked on 2026-12-29: `/checklist` should be a list of checklists, with the lines one click away.
+
+        Two suites at 36 and 35 items is 71 rows on one page, which is the clutter being asked about.  Pinned from
+        both sides: the directory carries a row per checklist and none of the sentences; the suite page carries the
+        sentences and the item links.
+        """
+        directory = self.manifests(tmp_path)
+        listing = checklist_page(store, checklists=directory)
+        assert 'href="/checklist/cosmic-settings"' in listing, "one row per checklist, clicking into its lines"
+        assert "checkboxes" in listing and "with a verdict" in listing, "the counts that make a row worth reading"
+        for sentence in ("Balance moving left and right, and surviving a volume change.",
+                         "Every scrolling setting behaving as labelled, judged by a person's fingers."):
+            assert sentence not in listing, f"{sentence!r} is a checkbox line: it belongs on the suite page"
+
+    def test_the_suite_page_lists_every_item_and_links_its_detail(self, store, tmp_path):
+        html = checklist_page(store, suite="cosmic-settings", checklists=self.manifests(tmp_path))
         assert 'href="/checklist/cosmic-settings/1"' in html
         assert 'href="/checklist/cosmic-settings/4"' in html
         assert "Every scrolling setting behaving as labelled" in html
         assert "checkboxes in this suite" in html
+        assert "upstream document" not in html, "the directory's column heading has no business on a suite page"
+
+    def test_an_unknown_suite_names_the_ones_that_exist(self, store, tmp_path):
+        html = checklist_page(store, suite="bluetooth", checklists=self.manifests(tmp_path))
+        assert "No such checklist" in html and "cosmic-settings" in html, \
+            "a wrong name is answered with what is there, not with an empty page"
 
     def test_an_item_page_shows_the_words_the_front_page_left_out(self, store, tmp_path):
         add_run(store, "h", "r1", manifest={"run_id": "r1", "created": "2026-12-29T09:00:00Z", "status": "failed",

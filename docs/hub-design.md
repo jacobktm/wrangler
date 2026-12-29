@@ -111,12 +111,16 @@ Two asks on the same day, in this order, and the second revised the first's impl
 
 So the plain-words requirement moved off the dashboard and onto the page a reader goes to for it:
 
-* **`/checklist`** lists the suites, **`/checklist/<suite>`** is the readable rundown - one line per checkbox,
-  grouped by section, in a plain sentence, with its state and a detail link - and
-  **`/checklist/<suite>/<n>`** is one item's page: the checkbox's upstream wording, what our test does when the
-  coverage is ours, the decision prose, what the item still needs, the verdicts recorded under each bundle id, and
-  the evidence files.  The harness's vocabulary (`added.sound_apps_streams_visible`, `sound.balance`) is absent
-  from the summary pages; pins fail if an item id appears there.
+* **`/checklist` is a list of checklists - one row per suite** (name, its upstream document, checkboxes, with a
+  verdict, passed, failed, no verdict, needs a person) - and not every checklist laid out end to end.  Asked a few
+  minutes after the dashboard change, in the same direction: *the checklist page is too cluttered, that should be a
+  list of checklists not all of the checklists laid out*.  Two suites at 36 and 35 items is 71 rows on one page.
+* **`/checklist/<suite>`** is the readable rundown - one line per checkbox, grouped by section, in a plain
+  sentence, with its state and a detail link - and **`/checklist/<suite>/<n>`** is one item's page: the checkbox's
+  upstream wording, what our test does when the coverage is ours, the decision prose, what the item still
+  needs, the verdicts recorded under each bundle id, and the evidence files.  A suite name that does not exist is
+  answered with the names that do.  The harness's vocabulary (`added.sound_apps_streams_visible`, `sound.balance`)
+  is absent from the summary pages; pins fail if an item id appears there.
 * **`/` keeps the checklist's numbers and drops its sentences.**  One card per suite: checkboxes, with a verdict,
   passed, failed, no verdict, needs a person, no test yet, plus one line about how many items are paired on both
   builds.  The kinds of absence stay separate on purpose - "13 of 36 settled" hides whether the rest are unwritten

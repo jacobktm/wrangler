@@ -88,6 +88,17 @@ class TestTheShippedPages:
         assert any("how it checks it" in problem for problem in problems), problems
 
 
+    def test_the_checklist_index_is_a_list_of_checklists_and_says_so(self):
+        """Asked on 2026-12-29: `/checklist` laid every suite's lines end to end; it should list the checklists."""
+        rendered = pages()
+        assert "One row per checklist" in rendered["checklist"]
+        assert "how it checks it" not in rendered["checklist"], "the lines belong on /checklist/<suite>"
+        leaked = rendered["checklist"] + "<span>how it checks it</span>"
+        problems = checker.check_pages({**rendered, "checklist": leaked}, claims=checker.STATIC_CLAIMS,
+                                       absent=checker.STATIC_ABSENT)
+        assert any("checklist: says 'how it checks it'" in problem for problem in problems), problems
+
+
 class TestTheGateSpeaks:
     def test_a_sentence_that_stopped_being_said_is_named_with_its_page(self):
         rendered = pages()
