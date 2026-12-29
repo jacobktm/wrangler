@@ -63,7 +63,7 @@ from workflows.cosmic_settings import CosmicSettingsWorkflow  # noqa: E402
 
 ITEM = "added.touchpad_page"
 #: the sidebar word, measured in this tree's issue-2006 probe line (`Input devices` -> `Keyboard`).
-SIDEBAR = "Input devices"
+SIDEBAR = "input"  # the measured key: SIDEBAR_LABELS -> `Input devices`, PAGE_IDS -> `input-devices`
 #: the row inside it, measured in the issue-1573 probe line (`Input devices` -> `Touchpad`).
 SUBPAGE = "Touchpad"
 #: what a touchpad looks like on this lab's hardware.  Both witnesses are read-only and both are kept:

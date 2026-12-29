@@ -35,7 +35,13 @@ pytestmark = [pytest.mark.cosmic, pytest.mark.destructive]
 CLICK_ITEM = "touchpad.settings_click_behaviour"
 TAP_ITEM = "touchpad.settings_tap_to_click"
 SCROLL_ITEM = "touchpad.settings_two_finger_scroll"
-SIDEBAR = "Input devices"
+#: navigate by the **key** the workflow's measured tables expect (`SIDEBAR_LABELS` maps `input` to the drawn
+#: `Input devices`, `PAGE_IDS` maps it to the stored id `input-devices`).  A hub job (run
+#: `20261229T081505Z-94039d`) skipped all four tests with `active_page='input-devices' expected 'Input
+#: devices', 0 px changed`: I passed the drawn label as if it were the key, the stored id then matched
+#: nothing, and the settings had opened on that page anyway - a page right in front of the harness that it
+#: refused to believe.  `test_time_format.py` navigates by key ("time"); this file now follows suit.
+SIDEBAR = "input"
 SUBPAGE = "Touchpad"
 #: the one key every control on this page writes - measured, not guessed (module docstring)
 TOUCHPAD_KEY = "com.system76.CosmicComp/v1/input_touchpad"

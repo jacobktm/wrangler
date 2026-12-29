@@ -49,7 +49,7 @@ from harness.gui.ocr import OcrUnavailable, words_in_region  # noqa: E402
 from workflows.cosmic_settings import CosmicSettingsWorkflow  # noqa: E402
 
 ITEM = "added.applications_page"
-PAGE = "Applications"
+PAGE = "applications"  # the measured key; run 20261229T081505Z showed the same label-as-key error here
 SUBPAGE = "Default Applications"
 WITNESSES = (
     "xdg-settings get default-terminal-emulator 2>&1",
