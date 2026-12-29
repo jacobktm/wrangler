@@ -85,3 +85,34 @@ class TestFrameShapeIdioms:
                         offenders.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()}")
         assert not offenders, ("`list(x.size)` asks for a shape from a pixel count - use x.shape[:2]:\n"
                                + "\n".join(offenders))
+
+
+class TestAnAbsentRowIsReportedNotCrashed:
+    """A locator's "not found" path must return a report, not raise - the way every other call site does.
+
+    Measured 2026-12-29 on the Sound → Applications sub-page: `slider_read("Balance", ...)` died with
+    `KeyError: 'band'` because it indexed `_slider_band(...)["band"]`, while an absent row's report carries
+    a `note` and no band.  Every other caller of that helper already reads `.get("band")`; the one site that
+    indexed turned a missing control into a traceback, which in a run log reads like a broken harness rather
+    than a page without that row.
+    """
+
+    def test_no_call_site_indexes_the_band_report(self):
+        import re
+        pattern = re.compile(r"_slider_band\([^)]*\)\s*\[\s*['\"]band['\"]\s*\]")
+        offenders = []
+        for path in (ROOT / "workflows").rglob("*.py"):
+            if "__pycache__" in path.parts:
+                continue
+            for number, line in enumerate(path.read_text().splitlines(), start=1):
+                if pattern.search(line):
+                    offenders.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()}")
+        assert not offenders, ("read the band report with .get(\"band\") and report a missing row as "
+                               "found=False with a note:\n" + "\n".join(offenders))
+
+    def test_the_read_reports_a_missing_row(self):
+        source = (ROOT / "workflows" / "cosmic_settings" / "settings.py").read_text()
+        body = source.split("def slider_read")[1].split("def slider_value")[0]
+        assert 'located.get("band")' in body, "the band is read optionally, so an absent row cannot raise"
+        assert '"found": False' in body and "note" in body, (
+            "the absent-row path returns the same shape as every other not-found: found False, note named")

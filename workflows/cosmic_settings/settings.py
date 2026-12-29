@@ -2466,7 +2466,17 @@ class CosmicSettingsWorkflow(Workflow):
         frame, _ = self._shoot(item_id, "verify", "slider-read")
         if frame is None:
             return {"found": False, "note": "no frame", "control": label}
-        band = list(band or self._slider_band(label, item_id=item_id)["band"])
+        if band is None:
+            # Every other caller of `_slider_band` reads `.get("band")`: when the row is not there the
+            # report has a `note` and no band at all, and indexing it raised `KeyError: 'band'` in the
+            # field on 2026-12-29 - a "cannot find it" path that crashed instead of saying so.
+            located = self._slider_band(label, item_id=item_id)
+            band = located.get("band")
+            if not band:
+                return {"found": False, "control": label,
+                        "note": f"no row for {label!r}: "
+                                f"{located.get('note') or located.get('band_note') or 'no band reported'}"}
+        band = list(band)
         track = read_track(frame, band, accent=accent)
         track["control"] = label
         track["band"] = band
