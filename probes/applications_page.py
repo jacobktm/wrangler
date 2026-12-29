@@ -43,23 +43,54 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from harness.artifacts import RunArtifacts  # noqa: E402
 from harness.cosmic.rows import content_box  # noqa: E402
-from harness.cosmic.state import (CONFIG_ROOT, STATE_ROOT, active_page, diff_config, run_witness,
-                                  restore_config_contents, snapshot_config, snapshot_config_contents)  # noqa: E402
+from harness.cosmic.state import (CONFIG_ROOT, STATE_ROOT, active_page, diff_config, read_config_value,
+                                  run_witness, restore_config_contents, snapshot_config,
+                                  snapshot_config_contents)  # noqa: E402
 from harness.gui.ocr import OcrUnavailable, words_in_region  # noqa: E402
 from workflows.cosmic_settings import CosmicSettingsWorkflow  # noqa: E402
 
 ITEM = "added.applications_page"
 PAGE = "applications"  # the measured key; run 20261229T081505Z showed the same label-as-key error here
 SUBPAGE = "Default Applications"
+#: the one key the Terminal picker is measured to write (act-diff, 2026-12-29) - the walk's witness
+SHORTCUTS_KEY = "com.system76.CosmicSettings.Shortcuts/v1/system_actions"
 WITNESSES = (
     "xdg-settings get default-terminal-emulator 2>&1",
     "ls /usr/share/applications 2>/dev/null | grep -iE 'terminal' | head -8",
 )
 NAVIGATION_KEYS = ("com.system76.CosmicSettings/v1/active_page",)
+PICKER_MARK = "preferences"   # measured 2026-12-29: `Terminal Preferences` is stable in both picker readings
 
 
 def _brief(answer: dict) -> str:
     return answer["answer"] or answer["stderr"] or "(no output)"
+
+
+def _terminal_lines(workflow) -> list[tuple[int, list[dict]]]:
+    """Every word line carrying 'Terminal', grouped by y, with boxes - the picker walk's candidates."""
+    reading = workflow.positioned_words(item_id=f"{ITEM}.picker-read")
+    lines: dict[int, list[dict]] = {}
+    for word in reading.get("words", []):
+        if word["word"].lower().startswith("terminal"):
+            lines.setdefault(word["box"][1] // 12, []).append(word)
+    return [(band, sorted(words, key=lambda w: w["box"][0])) for band, words in sorted(lines.items())]
+
+
+def _open_picker(workflow, log: list) -> bool:
+    """Open the Terminal picker and believe it only by its stable word.
+
+    Measured: the row's drawn value reads `COSMIC Terminal` in one run and `Terminal ४७` in the next
+    (the icon fuses into the word), so no single phrase is safe; `Terminal Preferences` was stable in
+    both readings, and only that decides whether the popup is open.
+    """
+    for label, below in (("COSMIC Terminal", None), ("Terminal", "Thunderbird")):
+        result = workflow.act(label, item_id=f"{ITEM}.picker", below=below, config_roots=())
+        reading = workflow.positioned_words(item_id=f"{ITEM}.picker")
+        seen = any(w["word"].lower() == PICKER_MARK for w in reading.get("words", []))
+        log.append({"aim": label, "below": below, "act": result.summary, "picker_seen": seen})
+        if seen:
+            return True
+    return False
 
 
 def main() -> int:
@@ -73,6 +104,12 @@ def main() -> int:
                              "2026-12-29: the terminal picker's second item reads `{$_] Terminal` to OCR - "
                              "the label a person sees is not a phrase the matcher can demand, and the honest "
                              "aim is 'the Terminal row BELOW COSMIC Terminal', which is what a person says.")
+    parser.add_argument("--picker", action="store_true",
+                        help="walk the Terminal picker with measured geometry: open it, print every "
+                             "Terminal-bearing word line with its box, and click each candidate's center in "
+                             "turn, printing the key diff after each.  Written after run "
+                             "20261229T093223Z-f07966: the phrase anchor aimed at a line that dismissed the "
+                             "popup, and only per-candidate key witnesses can say which line is the real item.")
     args = parser.parse_args()
 
     artifacts = RunArtifacts.create("/tmp/opencode/applications-page-runs",
@@ -113,6 +150,46 @@ def main() -> int:
         for key in sorted(lines):
             row = sorted(lines[key], key=lambda word: word.box[0])
             print(f"  y {row[0].box[1]:5}  {' '.join(word.word for word in row)}", flush=True)
+
+        if args.picker:
+            print("\n=== 3b. the Terminal picker, walked by measured geometry ===", flush=True)
+            attempts: list[dict] = []
+            if not _open_picker(workflow, attempts):
+                for record in attempts:
+                    print(f"  open attempt {record}", flush=True)
+                print("VERDICT: the picker never opened under either measured aim", flush=True)
+            else:
+                for record in attempts:
+                    print(f"  open: {record['act']} -> picker seen={record['picker_seen']}", flush=True)
+                candidates = _terminal_lines(workflow)
+                print(f"  Terminal-bearing lines while the picker is open ({len(candidates)}):", flush=True)
+                for band, words in candidates:
+                    boxes = " ".join(f"{w['word']}@{w['box']}" for w in words)
+                    print(f"    y {band * 12:5}  {boxes}", flush=True)
+                for band, words in candidates:
+                    box = words[0]["box"]
+                    point = (box[0] + box[2] // 2, box[1] + box[3] // 2)
+                    before_contents = {root: snapshot_config_contents(root)
+                                       for root in (CONFIG_ROOT, STATE_ROOT)}
+                    click = workflow.click_at(point, item_id=f"{ITEM}.picker-click",
+                                              note=f"terminal-line-y{band * 12}")
+                    stored = read_config_value(CONFIG_ROOT, SHORTCUTS_KEY)
+                    changed = any((snapshot_config_contents(root) != before_contents[root])
+                                  for root in (CONFIG_ROOT, STATE_ROOT))
+                    print(f"\n  click at {point} (line y {band * 12}, first word {words[0]['word']!r}): "
+                          f"{click.summary} | keys changed={changed} | "
+                          f"{SHORTCUTS_KEY}={stored!r}", flush=True)
+                    if changed or (stored and "gnome" in stored):
+                        print("  -> this line is a real item; re-opening for the next candidate is "
+                              "pointless, stop the walk", flush=True)
+                        break
+                    if not _open_picker(workflow, []):
+                        print("  picker did not re-open; walk ends here", flush=True)
+                        break
+                print("VERDICT: the walk above names, by key witness, which measured line the picker's "
+                      "real item is - the boxes are the geometry a test may use", flush=True)
+            workflow.close_settings(item_id=ITEM)
+            return 0
 
         if args.act:
             print("\n=== 4/5. act, diff, and re-ask xdg ===", flush=True)

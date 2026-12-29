@@ -886,6 +886,51 @@ class CosmicSettingsWorkflow(Workflow):
                                           step="content")
         return record
 
+    def positioned_words(self, *, item_id: str | None = None,
+                         phase: str = "detect") -> dict[str, Any]:
+        """The page's words **with their boxes** - the missing half of `content_words`.
+
+        Measured on 2026-12-29 in run `20261229T093223Z-f07966`: the Terminal picker popup was open and
+        carried three items, but `content_words` throws coordinates away, so the test's phrase anchor
+        ("Terminal below Text Editor") aimed at whichever `Terminal` the page happened to put there and
+        clicked a point that dismissed the popup - `witnesses moved 0, config keys 0` on a page that was
+        displaying exactly what the test wanted.  A test that must choose between several occurrences of
+        a word needs the positions; the anchor-by-label trick only works when one occurrence exists.
+
+        Returns `{"words": [{"word", "box"}...], "text", "box", "note"?}`; the note names the failure
+        when there is no frame or no OCR, and empty words then.
+        """
+        frame, _ = self._shoot(item_id, phase, "positioned")
+        if frame is None or not self.window:
+            return {"words": [], "text": "", "note": "no frame or no window"}
+        box = content_box(self.window)
+        try:
+            found = words_in_region(frame, box)
+        except OcrUnavailable as error:
+            return {"words": [], "text": "", "note": str(error)}
+        record = {"words": [{"word": item.word, "box": list(item.box)} for item in found],
+                  "text": " ".join(item.word for item in found), "box": box}
+        return record
+
+    def click_at(self, point: Sequence[int], *, item_id: str, note: str = "") -> WorkflowResult:
+        """Click a measured frame point, with the frames before and after archived as evidence.
+
+        For the aims no readable phrase can address - a popup's second item, a row whose word an icon
+        has fused into.  The point must come from a measurement (`positioned_words`, an effect's changed
+        `boxes`), never from a guess about the layout; the before/after frames and the aim record are
+        archived under `item_id` so the audit can see what was clicked and what it did.  Success here
+        means only "a click was sent and the screen answered" - the verdict is always the system's own
+        witness read afterwards, the same as `act()`'s.
+        """
+        self._shoot(item_id, "verify", f"click-before-{note or 'point'}")
+        record = self._click_frame(int(point[0]), int(point[1]), note=note or "measured point",
+                                   item_id=item_id)
+        after, _ = self._shoot(item_id, "verify", f"click-after-{note or 'point'}", evidence=True)
+        sent = bool(record.get("commands"))
+        return WorkflowResult(sent, item_id,
+                              f"click at {record['at']} {'sent' if sent else 'REFUSED: not on any output'}",
+                              data={"aim": record["at"], "commands": record.get("commands")})
+
     # ------------------------------------------------------------------ sub-pages
 
     def open_subpage(self, label: str, *, item_id: str, attempts: int = 2) -> WorkflowResult:
