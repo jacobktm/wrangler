@@ -19,7 +19,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from hub.store import Store, parse_branch_probe, parse_apt_policy, version_evidence_text
+from hub.store import (MACHINE_FACTS_COMMAND, Store, parse_apt_policy, parse_branch_probe,
+                       parse_machine_facts, version_evidence_text)
 
 RUN_ID_RE = re.compile(r"artifacts/(\d{8}T\d{6}Z-[0-9a-f]{6,12})")
 
@@ -269,6 +270,17 @@ def version_evidence(host: str, user: str, *, packages: tuple[str, ...] | None =
     command = version_evidence_text(packages) if packages else version_evidence_text()
     done = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}", command], timeout=120)
     return done["output"], parse_apt_policy(done["output"])
+
+
+def machine_facts(host: str, user: str, *, options: list[str] | None = None) -> tuple[str, dict[str, Any]]:
+    """What the box says the machine is - model code, product, vendor, OS - verbatim plus parsed.
+
+    Asked with no sudo, because that is the only way this stays true during a run: these paths are world-readable
+    on this lab's firmware (measured 2026-12-30) and a password prompt in the middle of a job is a job that fails.
+    A box that answers nothing comes back as an empty dict, which the pages render as "the box did not say".
+    """
+    done = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}", MACHINE_FACTS_COMMAND], timeout=60)
+    return done["output"], parse_machine_facts(done["output"])
 
 
 #: the witness questions, one line each.  Module-level so the pin can run the SAME assembled script the
@@ -1295,6 +1307,14 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
 
     raw, parsed = version_evidence(host, user, options=options)
     meta["versions_raw"], meta["versions"] = raw, parsed
+    # Which machine this run came off, from the machine.  Asked in the same breath as the versions because both are
+    # facts about the box the run just ran on, and both outlive this run: the version is what the verdicts describe
+    # and the model is who described them.  Both lab boxes call themselves `pop-os` (measured), so an address is
+    # the only label that separates them - and an address is not a fact about a machine.
+    identity_raw, identity = machine_facts(host, user, options=options)
+    meta["machine_raw"], meta["machine"] = identity_raw, identity
+    store.save_machine(host, {"host": host, **identity, "command": MACHINE_FACTS_COMMAND,
+                              "collected": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
     # Which side the box is **on now**, as the box itself says.  A pair job leaves the machine on the other build,
     # and the next run's expectation depends on that, so it is a fact about the machine worth recording rather
     # than something the next person has to guess.

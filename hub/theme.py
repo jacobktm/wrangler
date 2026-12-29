@@ -100,6 +100,11 @@ th, td { text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--lin
          vertical-align: top; }
 th { color: var(--ink-dim); font-size: 12px; text-transform: uppercase; letter-spacing: .06em;
      position: sticky; top: 44px; background: var(--bg); }
+/* Two columns that carry an identifier rather than a sentence.  Without a width, the longest version string in the
+   store decides where `cosmic-settings 1.12.0~1798469446~26.04~081599f` wraps, and a build name broken over three
+   lines stops being the one thing a row should be easy to read. */
+col.build { width: 25rem; }
+col.machine { width: 9rem; }
 tr:hover td { background: #141a22; }
 table.striped tbody tr:nth-child(even) td { background: #12171f; }
 table.striped tbody tr:nth-child(even):hover td { background: #17202b; }
@@ -185,6 +190,11 @@ img.frame { max-width: 100%; border: 1px solid var(--line); border-radius: var(-
 #: Client-side, and only the two things a server-rendered page cannot do by itself: filter a table you are
 #: already looking at, and keep "state as of" honest against the viewer's clock.  Nothing here decides what a
 #: verdict means - that stays in the record and the server.
+#: Header text that also names a layout, spelled out rather than inferred from the first word: three other tables
+#: have a column called `build` and it holds an A/B chip, so a rule that guessed would make those 25rem wide.
+#: The two run tables are the only ones whose `build`/`machine` columns carry an identifier rather than a sentence.
+COLUMN_CLASSES = {"build the box reported": "build", "machine": "machine"}
+
 SCRIPT = """
 function filterTable(input) {
   var needle = input.value.trim().toLowerCase();
@@ -332,18 +342,39 @@ def banner(head: str, detail: str = "", *, ok: bool = False, info: bool = False)
 def table(headers: list[str], rows: list[list[str]], *, empty: str = "nothing recorded",
           compact: bool = False, striped: bool | None = None) -> str:
     """A table, or a sentence.  The sentence matters: an empty table looks like "no rows exist" and a sentence
-    can say which of the two it is."""
+    can say which of the two it is.
+
+    A header word that is also a CSS name (`build`, `machine`) adds a class to its column, so the columns that carry
+    an identifier can be given a width instead of letting the longest string in the store wrap them to ribbons.
+    """
     if not rows:
         return f'<p class=note>{esc(empty)}</p>'
-    head = "".join(f'<th class="{ "n" if h.startswith("#") else "" }">{esc(h.lstrip("#"))}</th>' for h in headers)
-    body = "".join("<tr>" + "".join(cell for cell in row) + "</tr>" for row in rows)
+    head = ""
+    for header in headers:
+        attribute = ' class="n"' if header.startswith("#") else ""
+        head += f"<th{attribute}>{esc(header.lstrip('#'))}</th>"
+    # A column whose name is a layout name gets a `<col>` with that class, so the columns carrying an identifier
+    # can be given a width without every caller having to know about it.  `<col>` is the only place a width can go
+    # that applies to the whole column: cells arrive here as opaque strings from 30 different builders.
+    columns = "".join(f'<col class="{COLUMN_CLASSES[header]}">' if header in COLUMN_CLASSES else "<col>"
+                      for header in headers)
+    # Every cell is an element, and that is not a cosmetic detail.  HTML5 does not wrap loose text inside a `<tr>`
+    # in a cell: it foster-parents it **out of the table**, before it.  Until 2026-12-30 this function joined bare
+    # cell strings, so every table on the hub rendered as an empty grid with its contents run together above it -
+    # which is exactly the wall of text the dashboard was criticised for ("…on 10.17.90.12011 min deploy →
+    # collect38 items38 passed…"), and why no column, no row height and no striping ever took effect.  A caller
+    # that already wrote its own `<td>` (the manual-entry form, which needs `name=` attributes on its inputs) is
+    # left alone rather than double-wrapped.
+    body = "".join("<tr>" + "".join(cell if cell.lstrip().lower().startswith("<td") else f"<td>{cell}</td>"
+                                    for cell in row) + "</tr>" for row in rows)
     # Striping is for the long tables - `/history`, `/items`, a 36-row checklist - where the eye has to carry a row
     # across six columns.  On a two-row table it is noise, so the default is by length, and a caller that knows
     # better can say so.  There is deliberately no scroll wrapper: a wrapper makes the wrapper the sticky
     # containing block, and the column headers would stop following a long table down the page.
     classes = [ "compact" if compact else "", "striped" if (len(rows) >= 8 if striped is None else striped) else "" ]
     attributes = " ".join(name for name in classes if name)
-    return f'<table class="{attributes}"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+    return (f'<table class="{attributes}"><colgroup>{columns}</colgroup>'
+            f'<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>')
 
 
 def facts(pairs: list[tuple[str, str]]) -> str:

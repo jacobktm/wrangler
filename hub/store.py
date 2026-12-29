@@ -313,7 +313,8 @@ class Store:
     def boxes(self) -> list[dict[str, Any]]:
         """One row per box, counted from the runs on disk - no separate box registry to drift."""
         by_host: dict[str, dict[str, Any]] = {}
-        machines = self.all_provisioning()
+        provisioning = self.all_provisioning()
+        identities = self.all_machines()
         for meta in self.runs():
             host = str(meta.get("host") or "unknown")
             row = by_host.setdefault(host, {"host": host, "runs": 0, "last": None,
@@ -327,7 +328,12 @@ class Store:
             for key in ("passed", "failed", "skipped", "unknown"):
                 row[key] += int(summary.get(key) or 0)
         for host, row in by_host.items():
-            record = machines.get(host) or {}
+            record = provisioning.get(host) or {}
+            identity = identities.get(host) or {}
+            row["model"] = identity.get("model") or ""
+            row["product"] = identity.get("product") or ""
+            row["os"] = identity.get("os") or ""
+            row["machine_collected"] = identity.get("collected") or ""
             row["overlay"] = record.get("overlay") or ""
             row["scheme"] = record.get("scheme") or ""
             row["provisioning_collected"] = record.get("collected") or ""
@@ -356,6 +362,31 @@ class Store:
 
     def all_provisioning(self) -> dict[str, dict[str, Any]]:
         return {path.stem: _read_json(path) for path in sorted((self.root / "provisioning").glob("*.json"))}
+
+    # ---------- which machine a box is ----------
+    #
+    # The provisioning record answers *how a box is put together* - overlay, mounts, verbs.  This answers *which
+    # box it is*: model code, product name, vendor, OS.  Its own file for the same reasons: it is a fact about the
+    # machine rather than a run, it is collected by asking the box, and it carries the time it was asked.  There is
+    # deliberately no table of expected machines - lab boxes get replaced, and a registry that outlives the machine
+    # it describes becomes the hub's own stale fact.
+
+    def machine_path(self, host: str) -> Path:
+        return self.root / "machines" / f"{_slug(host)}.json"
+
+    def save_machine(self, host: str, record: dict[str, Any]) -> Path:
+        path = self.machine_path(host)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_json(path, record)
+        return path
+
+    def machine(self, host: str) -> dict[str, Any]:
+        """What this box last said the machine is, or `{}` when the hub has never asked."""
+        path = self.machine_path(host)
+        return _read_json(path) if path.is_file() else {}
+
+    def all_machines(self) -> dict[str, dict[str, Any]]:
+        return {path.stem: _read_json(path) for path in sorted((self.root / "machines").glob("*.json"))}
 
     # ---------- jobs ----------
 
@@ -783,6 +814,48 @@ def parse_branch_probe(text: str) -> dict[str, Any]:
 def version_evidence_text(packages: tuple[str, ...] = VERSION_PACKAGES) -> str:
     """The command a person would type, recorded here so the store and the shell agree."""
     return f"apt-cache policy {' '.join(packages)}"
+
+
+# ---------------------------------------------------------------- the machine itself
+#
+# Asked on 2026-12-30 what a run row should lead with, the answer was "the machine type like bonw16 or oryp14",
+# not the address.  Both lab boxes call themselves `pop-os` (measured: `hostname` on 10.17.90.120 and
+# 10.17.91.235 is the same word), so the address is the only thing that tells them apart today - and an address
+# says nothing about which machine a verdict came off.  The model code is what a reviewer reads.
+#
+# Every path below is world-readable on this lab's boxes, measured 2026-12-30 on both: `product_version` is
+# `bonw16` and `oryp14` with no password and no sudo.  That is deliberate.  A machine fact the hub can only get by
+# prompting for a password is a machine fact the hub will not have during a run, and a field that is usually empty
+# is a field that gets guessed.
+
+#: What to ask a box for the machine it is.  Recorded with the answer so the two agree.
+MACHINE_FACTS_COMMAND = (
+    'echo "model=$(cat /sys/class/dmi/id/product_version 2>/dev/null)"; '
+    'echo "product=$(cat /sys/class/dmi/id/product_name 2>/dev/null)"; '
+    'echo "vendor=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)"; '
+    'echo "hostname=$(hostname 2>/dev/null)"; '
+    'echo "os=$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME $VERSION_CODENAME")"'
+)
+
+#: The fields `MACHINE_FACTS_COMMAND` asks for, in the order a reader sees them.
+MACHINE_KEYS = ("model", "product", "vendor", "hostname", "os")
+
+
+def parse_machine_facts(text: str) -> dict[str, Any]:
+    """A box's answer to :data:`MACHINE_FACTS_COMMAND`, as fields.
+
+    Only the fields the box actually answered are in the result.  `/sys/class/dmi/id` is root-only on some
+    firmware, and a box that will not answer comes back without `model` - the page then says the box did not
+    say, which is a different fact from a box that is not a System76 machine, and a different fact again from a
+    model inferred from an address, which is not a fact at all.
+    """
+    facts: dict[str, Any] = {}
+    for line in str(text or "").splitlines():
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if key in MACHINE_KEYS and value.strip():
+            facts[key] = value.strip()
+    return facts
 
 
 # ---------------------------------------------------------------- helpers

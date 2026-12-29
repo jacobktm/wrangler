@@ -22,7 +22,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from hub.store import Store
+from hub.store import Store, parse_version_commit
 from hub.theme import (CSS, SCRIPT, badge, banner, dot, esc, facts, page, progress, search_box, strip, table)
 
 # Re-exported so callers (and the pins in tests/) keep the one name for "the hub's HTML".
@@ -179,7 +179,7 @@ def index(store: Store, *, checklists: Path | None = None) -> str:
     # took, what it counted - and the run page holds the detail.  The item-by-item view of the same store is
     # `/items` and `/checklist/<suite>`.
     body.append("<h2>Runs</h2>")
-    body.append(_dashboard_run_rows(runs[:12]))
+    body.append(_dashboard_run_rows(runs[:12], known_machines=store.all_machines()))
     shown = min(12, len(runs))
     not_passed = [meta for meta in runs if _verdict_of(meta) != "passed"]
     body.append(
@@ -205,7 +205,7 @@ def index(store: Store, *, checklists: Path | None = None) -> str:
     body.append("<h2>Boxes</h2>")
     rows = []
     for row in boxes:
-        rows.append([f'<a href="/box/{esc(row["host"])}"><code>{esc(row["host"])}</code></a>',
+        rows.append([_box_label(row),
                      f'<span class=n>{esc(row["runs"])}</span>',
                      badge(row.get("last_status")),
                      _when(row.get("last")),
@@ -1324,30 +1324,154 @@ def _host_names(document: dict[str, Any]) -> list[str]:
     return hubconfig.host_names(document)
 
 
-def _run_cell_counts(meta: dict[str, Any]) -> str:
-    """One run's own counts, from its bundle's manifest summary, with any caveat that changes what they mean.
+def _box_label(row: dict[str, Any]) -> str:
+    """A box named as a person names it: the model it reported, its address as the link.
 
-    `passed`/`failed`/`error`/`skipped`/`not_run` are the harness counting its own tests; `deselected` is quieter
-    and separate because it is a fact about the selection, not a result - `-k "sound_applications or time_format"`
-    deselects hundreds of items in a run that passed everything it was asked to run.  A bundle the hub knows it
-    did not finish pulling says so in this cell, because a count from a partial bundle is not that run's count.
+    `store.boxes()` carries `model` only when the box has been asked, and it says which ask the answer came from.
+    A box that has never answered keeps its address as the headline rather than a blank cell - the address is a
+    real identifier, it is just a worse one than a model.
+    """
+    host = str(row["host"])
+    link = f'<a href="/box/{esc(host)}"><code>{esc(host)}</code></a>'
+    if not row.get("model"):
+        return link + '<br><span class=note>model not recorded - <a href="/boxes">the boxes page</a> says how to ask' \
+                      '</span>'
+    return (f'<b>{esc(row["model"])}</b> {link}'
+            + (f'<br><span class=note>{esc(row["product"])} · asked {esc(_when(row.get("machine_collected")))}'
+               '</span>' if row.get("product") else ''))
+
+
+def _measured_build(meta: dict[str, Any]) -> tuple[str, str, str, str]:
+    """`(package, version, commit, why-not)` for the build one run was measured on.
+
+    Read from what the **box** answered: the build check's `found` block first, then the run's own version block.
+    Never from what this hub *declared* the build should be - a declared version the box did not confirm is a plan,
+    and labelling a row with a plan is how a run starts to read as a claim about a build it never touched.  An
+    empty version comes back with the sentence the caller prints, because "the box said nothing about this package"
+    and "this package is not installed" are different facts and neither is a guess at a version.
+    """
+    build = meta.get("build") if isinstance(meta.get("build"), dict) else {}
+    versions = meta.get("versions") if isinstance(meta.get("versions"), dict) else {}
+    found = build.get("found") if isinstance(build.get("found"), dict) else {}
+    subject = str(build.get("subject") or "")
+    if not subject:
+        # No build block, or one that never named a subject: the box's own version block may still name exactly
+        # one package, and that is the box's word, not a guess.  Two packages and no subject is a record that
+        # cannot say which one its verdicts describe, and saying so beats picking one.
+        named = [name for name, state in versions.items()
+                 if isinstance(state, dict) and str(state.get("installed") or "")]
+        if len(named) != 1:
+            return "", "", "", ("this run recorded no version block at all" if not named else
+                                f"this run's version block names {len(named)} packages and does not say which one "
+                                "its verdicts are a claim about")
+        subject = named[0]
+    entry: dict[str, Any] = {}
+    for source in (found.get(subject), versions.get(subject)):
+        if isinstance(source, dict) and str(source.get("installed") or ""):
+            entry = source
+            break
+    version = str(entry.get("installed") or "")
+    if not version:
+        return subject, "", "", f"the box's version block reports no installed {subject}"
+    commit = str(entry.get("commit") or "") or str(parse_version_commit(version) or "")
+    return subject, version, commit, ""
+
+
+def _build_label_cell(meta: dict[str, Any], host: str, run_id: str) -> str:
+    """Which build a run is a claim about, as the box named it, and that is the row's link.
+
+    Asked on 2026-12-30 about the front page's run list:
+
+        the most important thing is the version including the commit hash, that should be first, and then summary
+        bundle isn't necessary at all if the version is a hyperlink
+
+    so the version carries the version string with its commit tail spelled out, and the link goes to the run page -
+    which is where the summary, the bundle archive and the individual results already live.  The bundle id stays
+    visible underneath: it is the citation a person quotes, and the fallback link when no version was recorded.
+    """
+    build = meta.get("build") if isinstance(meta.get("build"), dict) else {}
+    subject, version, commit, why = _measured_build(meta)
+    link = f'<a href="/run/{esc(host)}/{esc(run_id)}">'
+    if version:
+        head = f'{esc(subject)} <code>{esc(version)}</code>'
+        tail = (f'commit <code>{esc(commit)}</code>' if commit
+                else "no commit tail in this version, so the commit was never checked")
+    else:
+        head, tail = f'<code>{esc(run_id)}</code>', esc(why)
+    return (f'{link}{head}</a><br><span class=note>{tail} · record <code>{esc(run_id)}</code></span>'
+            f'<br>{_build_chip(build)}')
+
+
+def _machine_cell(meta: dict[str, Any], *, known: dict[str, Any] | None = None) -> str:
+    """Which machine a run came off: the model the box itself reported, address underneath.
+
+    Asked on 2026-12-30 to show the machine type - `bonw16`, `oryp14` - rather than the IP.  Measured then: both
+    lab boxes answer `hostname` with the same word `pop-os`, so an address is the only label that has ever told
+    them apart, and it labels a cable, not a machine.
+
+    Three states, three sentences.  This run asked: show its own answer.  A later ask for the same address exists:
+    show it and say it did not come from this run, because a machine fact from a different run is that run's fact.
+    Neither: show the address and say the model was never recorded.  Inferring a model from an address is not
+    offered at all.
+
+    The model is not a link, and neither is the address in this cell: on `/history` the row is already about one
+    box, and a cell with three links in it reads as three different places to go.
+    """
+    host = str(meta.get("host") or "unknown")
+    facts = meta.get("machine") if isinstance(meta.get("machine"), dict) else {}
+    source = "this run"
+    if not facts.get("model"):
+        record = (known or {}).get(host) or {}
+        if record.get("model"):
+            facts, source = record, f"asked {_when(record.get('collected'))}, not by this run"
+    if not facts.get("model"):
+        return f'<code>{esc(host)}</code><br><span class=note>model not recorded for this box</span>'
+    detail = " · ".join(part for part in (esc(str(facts.get("product") or "")),
+                                          f'<code>{esc(host)}</code>') if part)
+    return f'<b>{esc(str(facts["model"]))}</b><br><span class=note>{detail}<br>{esc(source)}</span>'
+
+
+def _counts_cell(meta: dict[str, Any]) -> str:
+    """Both of a run's honest counts, in one cell, each still labelled with what did the counting.
+
+    One bundle carries two counts of the same run and neither replaces the other: the checklist counting items that
+    got a verdict, and the harness counting its own tests.  They were two columns until 2026-12-30, when the front
+    page was read back as ten numbers in a row; one cell with both labels kept says the same thing in half the
+    width.  A run with no bundle shows no counts and says why, because an absent bundle is not a run that recorded
+    nothing.
     """
     if not meta.get("has_bundle"):
         return '<span class=note>no bundle collected, so no item was counted</span>'
     summary = meta.get("summary") or {}
-    counts = " ".join(f'<span class=n>{esc(int(summary.get(key) or 0))}</span> {word}'
-                      for key, word in (("passed", "passed"), ("failed", "failed"),
-                                        ("error", "errors"), ("skipped", "skipped")))
-    extra: list[str] = []
     per_item = meta.get("item_statuses") or {}
+    out: list[str] = []
+    extra: list[str] = []
     if per_item:
-        unresolved = sum(count for status, count in per_item.items() if status not in ("passed", "failed"))
-        total = sum(per_item.values())
-        if unresolved or total != int(summary.get("passed") or 0) + int(summary.get("failed") or 0):
-            # A manifest can hold an item entry that never got a pass or a fail - an item that started and never
-            # finished, which is what a crash or a reboot mid-run leaves - and the test-level summary will not
-            # show it.  Both numbers belong on the row when they disagree: neither replaces the other.
-            extra.append(f'{total} checklist items in the manifest, {unresolved} without a pass or a fail')
+        total = sum(int(count or 0) for count in per_item.values())
+        items = " ".join(f'<span class=n>{esc(int(per_item.get(key) or 0))}</span> {word}'
+                         for key, word in (("passed", "passed"), ("failed", "failed"), ("error", "errors"),
+                                           ("skipped", "skipped"), ("unknown", "not recorded")))
+        out.append(f'<b>{esc(total)}</b> checklist items recorded<br><span class=note>{items}</span>')
+        unresolved = total - sum(int(per_item.get(key) or 0) for key in ("passed", "failed"))
+        if unresolved:
+            kinds = ", ".join(f'{int(per_item.get(key) or 0)} {word}'
+                              for key, word in (("error", "an error"), ("skipped", "skipped"),
+                                                ("unknown", "no verdict")) if per_item.get(key))
+            extra.append(f'{total} checklist items in the manifest, {unresolved} without a pass or a fail'
+                         + (f' ({kinds})' if kinds else ''))
+    else:
+        out.append('<span class=note>this bundle recorded no checklist items</span>')
+    tests = " ".join(f'<span class=n>{esc(int(summary.get(key) or 0))}</span> {word}'
+                     for key, word in (("passed", "passed"), ("failed", "failed"),
+                                       ("error", "errors"), ("skipped", "skipped")))
+    out.append(f'<span class=note>harness counts: {tests}</span>')
+    if per_item and not extra:
+        counted = sum(int(per_item.get(key) or 0) for key in ("passed", "failed"))
+        if int(summary.get("passed") or 0) + int(summary.get("failed") or 0) != counted:
+            # The two counters disagree, which is normal (one checklist item can be settled by several tests) and
+            # worth one sentence, because a reader who adds them up expects them to match.
+            extra.append("the two counts count different things: a checklist item can be settled by more than one "
+                         "test")
     not_run = int(summary.get("not_run") or 0)
     if not_run:
         extra.append(f'{not_run} collected but not run')
@@ -1360,7 +1484,7 @@ def _run_cell_counts(meta: dict[str, Any]) -> str:
         extra.append(esc(str(meta["note"])[:180]))
     if meta.get("error"):
         extra.append(f'the hub\'s own step failed: {esc(str(meta["error"])[:180])}')
-    return counts + (f'<br><span class=note>{" · ".join(extra)}</span>' if extra else "")
+    return "<br>".join(out) + (f'<br><span class=note>{" · ".join(extra)}</span>' if extra else "")
 
 
 def _selection_cell(meta: dict[str, Any]) -> str:
@@ -1422,76 +1546,53 @@ def _duration_cell(meta: dict[str, Any]) -> str:
     return f'{esc(length)}<br><span class=note>deploy → collect</span>'
 
 
-def _checklist_counts_cell(meta: dict[str, Any]) -> str:
-    """What this run recorded <i>for the checklist</i>, counted as items rather than as tests.
+def _dashboard_run_rows(runs: list[dict[str, Any]], *, known_machines: dict[str, Any] | None = None) -> str:
+    """The dashboard's run table, in the order a release call is actually made.
 
-    A bundle's manifest groups its tests under checklist items, so the same run has two honest counts: pytest's
-    (how many tests passed) and the checklist's (how many checkboxes got a verdict).  They are different columns
-    and neither replaces the other, which is the whole reason `summary` and `item_statuses` are both read here.
+    Asked on 2026-12-29 what this row is for: "start time, duration, and what the run counted".  Asked on
+    2026-12-30 what order it should be in, and the answer was the release-call order:
 
-    No bundle means no counts, and the cell says so: zeros would read as a run that recorded nothing rather than a
-    run whose record never arrived.
-    """
-    if not meta.get("has_bundle"):
-        return '<span class=note>no bundle collected, so no item was counted</span>'
-    per_item = meta.get("item_statuses") or {}
-    if not per_item:
-        return '<span class=note>this bundle recorded no checklist items</span>'
-    total = sum(int(count or 0) for count in per_item.values())
-    parts = " ".join(f'<span class=n>{esc(int(per_item.get(key) or 0))}</span> {word}'
-                     for key, word in (("passed", "passed"), ("failed", "failed"), ("error", "errors"),
-                                       ("skipped", "skipped"), ("unknown", "not recorded")))
-    unresolved = total - sum(int(per_item.get(key) or 0) for key in ("passed", "failed"))
-    return (f'<b>{esc(total)}</b> items<br><span class=note>{parts}'
-            + (f' · {unresolved} without a pass or a fail' if unresolved else '')
-            + '</span>')
+        the most important thing is the version including the commit hash, that should be first, and then summary
+        bundle isn't necessary at all if the version is a hyperlink, the timestamp is only necessary at all to
+        distinguish runs on the same machine of the same exact version, so should be package version machine then
+        timestamp
 
-
-def _dashboard_run_rows(runs: list[dict[str, Any]]) -> str:
-    """The dashboard's run table: one brief summary per run, and the detail a click away.
-
-    Asked on 2026-12-29 to make this the whole point of the front page: start time, duration, and what the run
-    counted.  Deliberately narrower than `_run_rows` on `/history`, which keeps the selection expression and the
-    hub's own link - both are facts a reviewer of one run needs and facts a reader scanning twelve runs does not.
+    so: the build the box reported (its own version string and commit tail, linking to the run page that holds the
+    summary and the bundle), which machine, when, what it counted, and the run's verdict.  Deliberately narrower
+    than `_run_rows` on `/history`, which keeps the selection expression and the hub's own link - facts a reviewer
+    of one run needs and a reader scanning twelve runs does not.
     """
     rows = []
     for meta in runs:
         host, run_id = str(meta.get("host")), str(meta.get("run_id"))
-        build = meta.get("build") if isinstance(meta.get("build"), dict) else {}
-        started = f'<a href="/run/{esc(host)}/{esc(run_id)}">{_when(meta.get("started"))}</a>' \
-                  f'<br><span class=note>{esc(run_id)} · {esc(str(meta.get("suite") or "suite not recorded"))}' \
-                  f' on <code>{esc(host)}</code></span>'
-        # The proof links appear only when the bundle is here.  A link to a bundle folder the hub never collected
-        # is a click that leads to a 404 and reads like the evidence exists somewhere.
-        proof = (f'<a href="/run/{esc(host)}/{esc(run_id)}">summary</a> · '
-                 f'<a href="{_bundle_root(host, run_id)}/">bundle</a>') if meta.get("has_bundle") else \
-                '<span class=note>no bundle: nothing to open</span>'
-        rows.append([badge(_verdict_of(meta)), started, _duration_cell(meta), _checklist_counts_cell(meta),
-                     _run_cell_counts(meta), _build_chip(build), proof])
-    return table(["run", "started", "job window", "checklist items recorded", "harness counts", "build",
-                  "proof"], rows, empty="no runs collected yet", compact=True)
+        started = (f'<a href="/run/{esc(host)}/{esc(run_id)}">{_when(meta.get("started"))}</a><br>'
+                   f'<span class=note>{esc(str(meta.get("suite") or "suite not recorded"))}</span> '
+                   f'{_duration_cell(meta)}')
+        rows.append([_build_label_cell(meta, host, run_id), _machine_cell(meta, known=known_machines),
+                     started, _counts_cell(meta), badge(_verdict_of(meta))])
+    return table(["build the box reported", "machine", "started (job window)", "what it counted", "run verdict"],
+                 rows, empty="no runs collected yet", compact=True)
 
 
-def _run_rows(runs: list[dict[str, Any]]) -> str:
-    """One row per run: what it was asked to test, what it counted, which build it claims about.
+def _run_rows(runs: list[dict[str, Any]], *, known_machines: dict[str, Any] | None = None) -> str:
+    """One row per run: which build it is a claim about, which box, what was asked, what it counted.
 
-    This is the level the hub is read at.  The item-by-item view of the same store is `/items` and the run page;
-    listing every test of every run here buries the question a dashboard gets asked.
+    This is the level the hub is read at, and it leads with the build for the same reason the dashboard does: the
+    version and its commit tail are what a verdict describes.  The item-by-item view of the same store is `/items`
+    and the run page; listing every test of every run here buries the question a runs page gets asked.
     """
     rows = []
     for meta in runs:
         host, run_id = str(meta.get("host")), str(meta.get("run_id"))
-        build = meta.get("build") if isinstance(meta.get("build"), dict) else {}
-        rows.append([badge(_verdict_of(meta)),
-                     f'<a href="/run/{esc(host)}/{esc(run_id)}"><code>{esc(run_id)}</code></a>',
-                     f'<code>{esc(host)}</code>',
-                     _selection_cell(meta),
-                     _run_cell_counts(meta),
-                     _build_chip(build),
+        rows.append([_build_label_cell(meta, host, run_id),
+                     _machine_cell(meta, known=known_machines),
                      _started_cell(meta),
+                     _selection_cell(meta),
+                     _counts_cell(meta),
+                     badge(_verdict_of(meta)),
                      _link_cell(meta.get("link"))])
-    return table(["run verdict", "bundle", "box", "what was run", "verdicts counted by the harness", "build",
-                  "started", "hub link used"], rows, empty="no runs collected yet")
+    return table(["build the box reported", "machine", "started", "what was run", "verdicts counted by the harness",
+                  "run verdict", "hub link used"], rows, empty="no runs collected yet")
 
 
 def _items_needing_attention(store: Store) -> list[tuple[str, dict[str, Any], str]]:
@@ -1790,10 +1891,14 @@ def history(store: Store, *, query: str = "", host: str = "", verdict: str = "")
 
     body.append("<h2>Runs</h2>")
     body.append(search_box(placeholder="narrow these rows as you type"))
-    body.append(_run_rows(shown))
-    body.append(f'<p class=note>{len(shown)} of {len(every)} runs shown. "verdicts counted by the harness" '
+    body.append(_run_rows(shown, known_machines=store.all_machines()))
+    body.append(f'<p class=note>{len(shown)} of {len(every)} runs shown.  Every row starts with the build the box '
+                'reported - the package, its version and the commit tail inside it - because that is what the '
+                'row\'s verdicts describe.  "verdicts counted by the harness" '
                 'is that run\'s own manifest summary: items it passed and failed, and separately what its selection '
-                'left out of the run. A run with no bundle shows no counts because the hub has no manifest to '
+                'left out of the run.  It sits beside the checklist\'s own count of the same run in one cell, and '
+                'the two are never added or exchanged: an item can be settled by several tests.  A run with no '
+                'bundle shows no counts because the hub has no manifest to '
                 'read, and that is written on the row rather than left blank.  A row is a run: click it for the '
                 'checkboxes it settled, and click again for the individual test results.</p>')
     body.append('<p class=note>Other questions have their own page, rather than more tables here: '
@@ -2254,7 +2359,7 @@ def box(store: Store, host: str) -> str:
     body.append("<h2>How this box is put together</h2>")
     body.append(_provisioning_block(store, host))
     body.append("<h2>Runs</h2>")
-    body.append(_run_rows(runs))
+    body.append(_run_rows(runs, known_machines={host: store.machine(host)}))
     body.append("<h2>Items with a non-pass here</h2>")
     attention = []
     for name in store.item_names():
@@ -2268,14 +2373,16 @@ def box(store: Store, host: str) -> str:
              badge(verdict), _when(latest.get("started"))] for name, latest, verdict in attention[:40]]
     body.append(table(["", "item", "latest here", "when"], rows, compact=True,
                       empty="every item this box has recorded most recently has a pass"))
-    return page(host, "\n".join(body), current="/boxes",
+    identity = store.machine(host)
+    title = f'{identity["model"]} · {host}' if identity.get("model") else host
+    return page(title, "\n".join(body), current="/boxes",
                 subtitle="Everything this store holds about one machine.")
 
 
 def boxes(store: Store) -> str:
     rows = []
     for row in store.boxes():
-        rows.append([f'<a href="/box/{esc(row["host"])}"><code>{esc(row["host"])}</code></a>',
+        rows.append([_box_label(row),
                      f'<span class=n>{esc(row["runs"])}</span>', badge(row.get("last_status")),
                      _when(row.get("last")), f'<span class=n>{esc(row.get("passed", 0))}</span>',
                      f'<span class=n>{esc(row.get("failed", 0))}</span>',
@@ -2287,13 +2394,20 @@ def boxes(store: Store) -> str:
         "boxes reporting": len(rows),
         "runs total": sum(int(row["runs"]) for row in store.boxes()),
     }),
-            search_box(placeholder="filter by address"),
+            search_box(placeholder="filter by model or address"),
             table(["box", "#runs", "last run", "last run started", "#passed", "#failed", "#not recorded",
                    "overlay it was last seen in", ""],
                   rows, empty="no box has reported a run to this hub yet"),
             '<p class=note>A box appears here because a run was collected from it; there is no separate registry '
             'to drift out of date. A box that is merely configured on the Settings page but has never reported is '
-            'not listed, because it has said nothing.</p>']
+            'not listed, because it has said nothing.</p>',
+            '<p class=note>The model on the left is what the box itself answered from '
+            '<code>/sys/class/dmi/id/product_version</code> - <code>bonw16</code>, <code>oryp14</code> - which is '
+            'how a person names these machines. Both lab boxes call themselves <code>pop-os</code>, so the address '
+            'is the only thing that has ever told them apart, and an address says nothing about which machine a '
+            'verdict came off. The hub asks during every run and every collect; to fill in a box without running '
+            'a suite, run <code>python3 -m hub identify system76@&lt;address&gt;</code> on the hub. A box whose '
+            'firmware will not answer, or which has never been asked, shows its address and says so.</p>']
     return page("Boxes", "\n".join(body), current="/boxes",
                 subtitle="One row per machine that has reported results here.")
 

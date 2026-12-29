@@ -211,12 +211,23 @@ class TestTheStoreIsBrowseable:
         html = index(store)
         assert "no end recorded, so no duration" in html
 
-    def test_a_run_rows_proof_links_appear_only_when_the_bundle_is_there(self, store):
+    def test_a_run_row_links_to_its_evidence_and_never_to_a_bundle_that_never_arrived(self, store):
+        """The build label is the row's link now; the bundle link stays guarded on the run page.
+
+        Asked on 2026-12-30: "summary bundle isn't necessary at all if the version is a hyperlink".  So the front
+        page links once, from the version the box reported to the run page - and the rule that made the old proof
+        column honest still runs where the bundle link lives: no bundle, no bundle link.
+        """
         add_run(store, "10.17.90.120", "r1", manifest=None, run_status="unknown")
         html = index(store)
-        assert "no bundle: nothing to open" in html
+        assert "/run/10.17.90.120/r1" in html, "the row is still one click from whatever record exists"
+        assert "no bundle collected, so no item was counted" in html
         assert "/bundle/10.17.90.120/r1/" not in html, \
             "a link to a bundle the hub never collected is a click that leads nowhere and implies evidence"
+        add_run(store, "10.17.90.120", "r2", manifest=MANIFEST)
+        assert f'/bundle/10.17.90.120/r2/' not in index(store), \
+            "and not when the bundle IS here either: the front page's link is the build, and the bundle lives " \
+            "one page deeper - two links to the same place in one row is the clutter that was asked about"
 
     def test_a_run_row_carries_the_counts_that_run_recorded(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="passed")

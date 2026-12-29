@@ -61,6 +61,7 @@ ROUTES: dict[str, str] = {
     "export": "/export",
     "export-suite": "/export/cosmic-settings",
     "box": "/box/10.17.90.120",
+    "boxes": "/boxes",
 }
 
 #: Copy this project owns: it must be on these pages whether the store is empty or full, so it is checkable
@@ -99,6 +100,15 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
     {"needle": "when, what, which build", "routes": ("jobs",), "source": "hub/render.py"},
     {"needle": "started (claimed)", "routes": ("jobs",), "source": "hub/render.py"},
     {"needle": "verdicts counted by the harness", "routes": ("history",), "source": "hub/render.py"},
+    {"needle": "build the box reported", "routes": ("index", "history"), "source": "hub/render.py"},
+    {"needle": "no commit tail in this version", "routes": ("index", "history"), "source": "hub/render.py",
+     "note": "the sentence for a version string that carries no commit: the commit was not checked, and the row "
+             "says so rather than showing a shorter guess"},
+    {"needle": "model not recorded", "routes": ("index", "history"), "source": "hub/render.py",
+     "note": "a box the hub has never asked shows its address and says the model is unknown; an address is never "
+             "presented as a machine type"},
+    {"needle": "/sys/class/dmi/id/product_version", "routes": ("boxes",), "source": "hub/store.py",
+     "note": "where a machine label comes from, stated on the page that shows machine labels"},
     {"needle": "A row is a run", "routes": ("history",), "source": "hub/render.py"},
     {"needle": "Nothing is in flight", "routes": ("running",), "source": "hub/render.py"},
     # The sentence is wrapped across two string literals in render.py, so the grounding probe is the first half and
@@ -260,6 +270,18 @@ def offline_pages() -> dict[str, str]:
     store.save_run("10.17.91.235", "20261229T150657Z-9c0ffee",
                    {"host": "10.17.91.235", "run_id": "20261229T150657Z-9c0ffee", "suite": "system76-power",
                     "selection": '-k "power"', "started": "2026-12-29T15:06:57+0000", "run_status": "unknown"})
+    # A build block and a machine block on the first run, because the run table now leads with both and its two
+    # honest absences ("no commit tail in this version", "model not recorded") have to be checkable offline.  The
+    # version here deliberately carries no commit: seeding one would make the sentence about a missing commit
+    # untestable, and the second run deliberately has neither block, which is the state of every run collected
+    # before the hub started asking.
+    first = store.read_meta("10.17.90.120", "20261229T175933Z-5f1883")
+    first["build"] = {"side": "candidate", "verdict": "matched", "subject": "cosmic-settings",
+                      "expected": {"version": "1.12.0~1798469446~26.04"},
+                      "found": {"cosmic-settings": {"installed": "1.12.0~1798469446~26.04", "commit": ""}}}
+    first["machine"] = {"model": "bonw16", "product": "Bonobo WS", "vendor": "System76",
+                        "hostname": "pop-os", "os": "Pop!_OS 24.04 LTS noble"}
+    store.save_run("10.17.90.120", "20261229T175933Z-5f1883", first)
     checklists = ROOT / "checklists"
     document = store.load_config()
     # A declared pair, because the export's build columns and its count claims only exist when the hub has been
@@ -285,6 +307,7 @@ def offline_pages() -> dict[str, str]:
         "export": render.export_index(store, checklists=checklists),
         "export-suite": render.export_page(store, "cosmic-settings", checklists=checklists),
         "box": render.box(store, "10.17.90.120"),
+        "boxes": render.boxes(store),
     }
 
 
