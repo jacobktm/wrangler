@@ -95,11 +95,27 @@ def _toggle_to(settings, wanted: str, *, row: str, item_id: str, attempts: int =
 
 
 def test_the_page_draws_the_measured_rows(settings, touchpad_page):
-    """The controls items 27/28 are about exist and are named as measured, witnessed by OCR words."""
+    """The controls items 27/28 are about exist, witnessed by the page's own words.
+
+    The assertion is per-word, not per-phrase, and run `20261229T084226Z-a8f15d` is the reason: the page drew
+    `Tap to click / Tap and drag / Drag lock` exactly as measured, and the OCR text stream read them as
+    `click Tap to Tap and drag lock Drag Scr` - columns interleaved - so a contiguous `tap to click` failed on
+    a page that was right.  (The probe that first read these rows grouped words into lines by y-coordinate and
+    saw them clean; `content_words` does not group, and asserting contiguous phrases through it has been this
+    suite's recurring reading trap.)  The controls' real existence is proven by the stronger tests beside this
+    one, which locate their rows by phrase and click them; this test's job is that the page still draws the
+    vocabulary at all.
+    """
     words = settings.content_words(item_id=CLICK_ITEM).get("text", "")
-    for label in ("Click Behavior", "Tap to click", "Scroll with two fingers"):
-        assert label.lower() in words.lower(), (
-            f"the {SUBPAGE!r} page no longer draws {label!r}; words read: {words[:400]!r}")
+    needed = {"click behavior": ["click", "behavior"],
+              "tap to click row": ["tap", "click"],
+              "tap and drag": ["tap", "drag"],
+              "scrolling row": ["scroll", "fingers"]}
+    text = words.lower()
+    for label, tokens in needed.items():
+        missing = [token for token in tokens if token not in text]
+        assert not missing, (f"the {SUBPAGE!r} page no longer draws the words of {label!r} "
+                             f"(missing {missing}); words read: {words[:400]!r}")
 
 
 def test_the_click_behaviour_radio_writes_button_areas(settings, touchpad_page):
