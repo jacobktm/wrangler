@@ -309,6 +309,27 @@ replaced - and both died in `tests/test_picker_aim_pins.py`, the offline pin tha
 the box.  That is what pins are for here: this file's assertions only execute on a desktop, but its *logic*
 can be pinned against measured boxes without one.
 
+## Item 29 closed by the hub, with its own A/B control inside
+
+The job that ran the fixed tree (`20261229T094749Z-653397`, candidate, `matched`) came back **5/5 passed**
+with `[residue] none`, and the artifacts show the claim was witnessed rather than assumed:
+
+* the chooser clicked **two** popup lines - `item-band60` at (3277, 736) then `item-band63` at (3219, 772) -
+  which settles by key witness what the walk had left open: the first line is COSMIC's own item (it wrote
+  `cosmic-term`), the second wrote `{ Terminal: "gnome-terminal", }` and is the item the checklist is about;
+  the page's absolute y had shifted between the probe reading and this run (736/772 vs 752/788), which is
+  exactly why each attempt re-measures instead of reusing coordinates;
+* the behavior half carried its own control press: with the key set, Super-T left `cosmic-term 0 → 0` while a
+  transient `gnome-terminal` client was caught at +212 s of the watch window; after the key was restored, the
+  same chord produced `cosmic-term 0 → 1` and no GNOME client.  **The chord does consult the key** - item 29's
+  claim, in the system's own process table, with the mechanism named by the control press rather than
+  inferred from a green.
+
+`/coverage` now renders item 29 as `passed` with both join keys
+(`applications.default_terminal_writes_shortcuts`, `applications.default_terminal_super_t`) and the aim/navigate
+artifacts linked.  (The second item-29 row on that page is a different suite's 29 - the GNOME Shell graphics
+transition - still unrun; the checklist numbers collide across files and the page keeps them apart by suite.)
+
 ## Hub state at end of day
 
 
