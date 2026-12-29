@@ -64,7 +64,11 @@ def read_page(workflow, item_id: str) -> dict:
         words = words_in_region(frame, box) or []
     except OcrUnavailable as error:
         print(f"VERDICT: no witness - OCR unavailable: {error}", flush=True)
-        return {"frame": list(frame.size), "rows": [], "words": [], "word_count": 0, "text": "",
+        # `frame` is a numpy array: `.size` is the PIXEL COUNT and `.shape` is (height, width).  Asking for
+        # `list(frame.size)` raised `TypeError: 'int' object is not iterable` in the field on 2026-12-29,
+        # after the page and the sub-page had both opened correctly - a probe dying on its own bookkeeping
+        # wastes a box window, which is the scarcest thing here.
+        return {"frame": list(frame.shape[:2]), "rows": [], "words": [], "word_count": 0, "text": "",
                 "note": f"OCR unavailable: {error}"}
     lines: dict[int, list] = {}
     for word in words:
@@ -78,7 +82,7 @@ def read_page(workflow, item_id: str) -> dict:
             "opens": any(word.word.strip() in OPEN_MARKS for word in row),
             "boxes": [[word.word, word.box[0], word.box[1], word.box[2], word.box[3]] for word in row],
         })
-    return {"frame": list(frame.size), "box": list(box), "word_count": len(words),
+    return {"frame": list(frame.shape[:2]), "box": list(box), "word_count": len(words),
             "text": " ".join(word.word for word in words),
             "rows": rows, "words": [[w.word, w.box[0], w.box[1]] for w in words]}
 

@@ -61,3 +61,27 @@ class TestTheShadowingGate:
                   "    def store(self, tmp_path):\n        return 1\n"
                   "    def store(self, tmp_path):\n        return 2\n")
         assert checker.duplicates_in(ast.parse(source)) == ["FunctionDef 'store' defined twice"]
+
+
+class TestFrameShapeIdioms:
+    """A frame is a numpy array: `.shape` is (height, width) and `.size` is a pixel COUNT.
+
+    Measured 2026-12-29: `probes/sound_apps_rows.py` reported `TypeError: 'int' object is not iterable`
+    from `list(frame.size)` - after it had opened the Sound page and the Applications sub-page correctly,
+    burning a box window on bookkeeping.  `.size` in a boolean test (`if not crop.size`) is a legitimate
+    emptiness check and stays legal; wrapping it in `list(...)` can only mean the shape was meant.
+    """
+
+    def test_no_list_of_size_anywhere_in_the_shipped_tree(self):
+        import re
+        pattern = re.compile(r"list\(\s*\w+(?:\.\w+)*\.size\s*\)")
+        offenders = []
+        for folder in ("harness", "workflows", "probes", "tests", "hub"):
+            for path in (ROOT / folder).rglob("*.py"):
+                if "__pycache__" in path.parts:
+                    continue
+                for number, line in enumerate(path.read_text().splitlines(), start=1):
+                    if pattern.search(line):
+                        offenders.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()}")
+        assert not offenders, ("`list(x.size)` asks for a shape from a pixel count - use x.shape[:2]:\n"
+                               + "\n".join(offenders))
