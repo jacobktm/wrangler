@@ -1,0 +1,371 @@
+"""Pins for the Wi-Fi item: the settings that name a network, the refusal, and the way back in.
+
+The checklist's first line - ``Able to disconnect from and connect to a network.`` - is the only item in this
+project that can leave the lab unreachable, so these pins are mostly about what happens **before** a click:
+
+* the hub refuses a half-configured network: a name without a key is a one-way door, measured, because forgetting a
+  network deletes the profile that held its key;
+* the guard refuses when there is no proven way back in, and refuses a read of the situation never;
+* the harness's own `nmcli` is not privileged (measured: `settings.modify.system auth`), so the rejoin ladder ends
+  in the run's root grant, and the key goes to it on stdin - never into a command line, which this project records
+  verbatim;
+* the scan parsers are pinned against the strings the lab actually produced, including the lines that cannot be
+  named, and `same_name` refuses to call `System76` the same network as `TestNetFront`.
+
+Nothing here touches a box: every `nmcli` answer is the text measured from one, replayed through `run_witness`.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from harness.cosmic import network as net
+from harness.reboot import helper
+from harness.setup_requirements import network_setup, verify
+from hub import config as hubconfig
+
+REPO = Path(__file__).resolve().parent.parent
+
+#: Everything below is text measured on 10.17.91.235 on 2026-12-29, kept verbatim including the lines that cannot
+#: be named: a parser pinned against a tidy fixture proves nothing about the lab's real scan.
+SCAN = """System76:81:*:WPA2
+TestNetFront:100: :WPA3
+TestNetFront-2.4G:100: :WPA2 WPA3
+TP-Link_IoT_CC56:100: :WPA2
+:100: :WPA2
+TestNet Rma 2.4:90: :WPA2
+HotspotJtAQ:24: :WPA1 WPA2
+too:many:colons:here:WPA2
+"""
+DEVICES = """wlp192s0:wifi:connected:System76
+lo:loopback:connected (externally):lo
+p2p-dev-wlp192s0:wifi-p2p:disconnected:
+enp193s0:ethernet:unavailable:
+"""
+DEVICES_TWO_RADIOS = """wlp192s0:wifi:connected:System76
+wlan0:wifi:disconnected:
+enp193s0:ethernet:unavailable:
+"""
+ACTIVE = """System76:802-11-wireless:wlp192s0
+lo:loopback:lo
+"""
+ROUTE = "default via 10.17.88.1 dev wlp192s0 proto dhcp src 10.17.91.235 metric 600"
+ROUTES_TWO = ROUTE + "\ndefault via 10.17.88.1 dev enp193s0 metric 100"
+PROFILES = """System76:802-11-wireless
+lo:loopback
+Wired connection 1:802-3-ethernet
+"""
+#: NetworkManager's own answer about the ssh caller, reproduced exactly - `auth`, not `yes`, which is the whole
+#: reason the rejoin ladder needs the run's root grant.
+PERMISSIONS = """PERMISSION                                                        VALUE 
+org.freedesktop.NetworkManager.enable-disable-wifi                no    
+org.freedesktop.NetworkManager.network-control                    auth  
+org.freedesktop.NetworkManager.settings.modify.system             auth  
+org.freedesktop.NetworkManager.settings.modify.own                auth  
+org.freedesktop.NetworkManager.wifi.scan                          auth  
+"""
+
+
+def answers(monkeypatch, devices: str = DEVICES, routes: str = ROUTE, permissions: str = PERMISSIONS):
+    """Replay the lab's read-only answers through `run_witness`, so the parsers get the real strings."""
+    table = [("dev wifi list", SCAN), ("-f DEVICE,TYPE,STATE,CONNECTION dev", devices),
+             ("connection show --active", ACTIVE), ("ip route show default", routes),
+             ("general permissions", permissions), ("-f NAME,TYPE connection show", PROFILES)]
+
+    def fake(command: str, *, timeout: float = 60.0) -> dict:
+        for needle, stdout in table:
+            if needle in command:
+                return {"command": command, "returncode": 0, "stdout": stdout, "stderr": "", "answer": stdout[:200]}
+        raise AssertionError(f"the guard asked a question nothing was measured for: {command!r}")
+
+    monkeypatch.setattr(net, "run_witness", fake)
+
+
+class TestTheSettingsNameANetworkAndAWayBackIn:
+    def test_a_network_name_may_contain_a_space(self):
+        """`TestNet Rma 2.4` is in the lab's scan, so a space in an SSID is normal, not a mistake."""
+        document, errors = hubconfig.validate({"network.ssid": "TestNet Rma 2.4",
+                                              "network.psk": "a-test-key-8"})
+        assert errors == [], errors
+        assert document["network"]["ssid"] == "TestNet Rma 2.4"
+
+    def test_a_shell_metacharacter_in_a_name_is_refused(self):
+        """Every witness for this item runs through a shell, so a name is validated, not quoted-and-hoped-for."""
+        _, errors = hubconfig.validate({"network.ssid": "lab; rm -rf /", "network.psk": "a-test-key-8"})
+        assert errors and "shell" in errors[0], errors
+
+    def test_a_name_longer_than_80211_allows_is_refused(self):
+        _, errors = hubconfig.validate({"network.ssid": "x" * 33, "network.psk": "a-test-key-8"})
+        assert errors and "802.11" in errors[0], errors
+
+    def test_a_password_is_checked_without_being_echoed(self):
+        """A validation message is shown on a page and written to logs; echoing a key would leak it twice."""
+        _, errors = hubconfig.validate({"network.ssid": "TestNetFront", "network.psk": "short"})
+        assert errors, "a 5-character WPA key should not be accepted"
+        assert not any("short" in error for error in errors), errors
+
+    def test_a_key_with_a_newline_inside_is_refused(self):
+        """The rejoin feeds the key as one stdin line to `nmcli --ask`; a newline there is two answers."""
+        _, errors = hubconfig.validate({"network.ssid": "TestNetFront", "network.psk": "line1\nline2345"})
+        assert errors and "newline" in errors[0], errors
+
+    def test_a_name_without_its_key_is_refused_as_a_one_way_door(self):
+        _, errors = hubconfig.validate({"network.ssid": "TestNetFront"})
+        assert errors and "way back in" in " ".join(errors), errors
+
+    def test_a_key_without_a_name_is_refused(self):
+        _, errors = hubconfig.validate({"network.psk": "a-test-key-8"})
+        assert errors and "no network name" in " ".join(errors), errors
+
+    def test_the_pair_is_delivered_and_the_key_is_redacted(self):
+        document = {"network": {"ssid": "TestNetFront", "psk": "a-test-key-8", "interface": "wlp192s0"}}
+        assert hubconfig.dig(hubconfig.for_box(document), "network.ssid") == "TestNetFront", \
+            "the item's own half reads the box's config.json, so the name has to arrive"
+        assert "network.psk" in hubconfig.SECRET_PATHS, "redaction is driven by that list"
+        assert "a-test-key-8" not in hubconfig.dumps_redacted(document)
+
+    def test_the_box_reader_asks_for_the_same_keys(self):
+        reader = (REPO / "harness/config/config.py").read_text()
+        for key in ("ssid", "psk", "interface"):
+            assert f'"{key}"' in reader or f"'{key}'" in reader, \
+                f"the settings page writes network.{key} and the reader never asks for it"
+        assert "network_config" in (REPO / "harness/cosmic/network.py").read_text()
+
+    def test_the_helper_and_the_hub_agree_on_what_a_name_may_be(self):
+        """Two validators for one field drift, and the second is the one a mistake reaches."""
+        for ssid in ("System76", "TestNet Rma 2.4", "TestNetFront-2.4G"):
+            assert helper.SSID_RE.match(ssid) and hubconfig._SSID_RE.match(ssid), ssid
+        for bad in ("x" * 33, "bad;quote", "tab\there"):
+            assert not helper.SSID_RE.match(bad) and not hubconfig._SSID_RE.match(bad), bad
+        # 63 is the longest a WPA passphrase may be, so the boundary is worth naming in the pin: 64 is refused
+        # by both, and a hub that accepted one the helper refuses would store a key that cannot be used.
+        for psk in ("a-test-key-8", "a-lab-passphrase-placeholder-" * 2, "0" * 63):
+            assert helper.PSK_RE.match(psk) and hubconfig._PSK_RE.match(psk), psk
+        for too_long in ("0" * 64,):
+            assert not helper.PSK_RE.match(too_long) and not hubconfig._PSK_RE.match(too_long), too_long
+
+
+class TestTheGuardRefusesBeforeAnythingIsCut:
+    def _settings(self, monkeypatch, values: dict):
+        monkeypatch.setattr(net, "configured_network", lambda: dict(values))
+
+    def test_no_network_named_names_the_setting_that_is_empty(self, monkeypatch):
+        answers(monkeypatch)
+        self._settings(monkeypatch, {})
+        report = net.guard()
+        assert not report["ok"] and "network.ssid" in report["reasons"][0], report
+
+    def test_a_name_with_no_key_is_refused_as_a_one_way_door(self, monkeypatch):
+        answers(monkeypatch)
+        self._settings(monkeypatch, {"ssid": "TestNetFront"})
+        report = net.guard()
+        assert not report["ok"] and "network.psk" in " ".join(report["reasons"]), report
+
+    def test_two_radios_and_no_interface_named_is_refused(self, monkeypatch):
+        answers(monkeypatch, devices=DEVICES_TWO_RADIOS)
+        self._settings(monkeypatch, {"ssid": "TestNetFront", "psk": "a-test-key-8"})
+        monkeypatch.setattr(net, "priv_network_check", lambda **k: (0, "grant works"))
+        monkeypatch.setattr(net, "detached", lambda: {"detached": True, "controlling_terminal": False,
+                                                      "session_leader": True, "how": "measured"})
+        report = net.guard()
+        assert not report["ok"] and "2 Wi-Fi device" in " ".join(report["reasons"]), report
+
+    def test_a_network_not_in_this_scan_is_refused_with_what_the_scan_sees(self, monkeypatch):
+        answers(monkeypatch)
+        self._settings(monkeypatch, {"ssid": "NowhereNet", "psk": "a-test-key-8"})
+        monkeypatch.setattr(net, "priv_network_check", lambda **k: (0, "grant works"))
+        report = net.guard()
+        reasons = " ".join(report["reasons"])
+        assert not report["ok"] and "not in this box's scan" in reasons and "TestNetFront" in reasons, report
+
+    def test_no_way_back_in_refuses_the_destructive_half(self, monkeypatch):
+        """The one that matters: no sudoers grant plus no nmcli authority means the box would stay offline."""
+        answers(monkeypatch)
+        self._settings(monkeypatch, {"ssid": "TestNetFront", "psk": "a-test-key-8"})
+        monkeypatch.setattr(net, "priv_network_check", lambda **k: (1, "sudo: interactive authentication required"))
+        assert not net.guard()["ok"], "a run that is not armed must not be allowed to disconnect anything"
+        assert "no way back in" in " ".join(net.guard()["reasons"])
+        assert net.guard(destructive=False)["ok"], \
+            "reading the page and the scan is always allowed: the refusal is about the destructive half"
+
+    def test_the_uplink_refuses_only_when_this_process_could_be_killed(self, monkeypatch):
+        answers(monkeypatch)
+        self._settings(monkeypatch, {"ssid": "System76", "psk": "a-test-key-8"})
+        monkeypatch.setattr(net, "priv_network_check", lambda **k: (0, "grant works"))
+        monkeypatch.setattr(net, "detached", lambda: {"detached": False, "controlling_terminal": True,
+                                                      "session_leader": False, "how": "a tty answers"})
+        report = net.guard()
+        assert not report["ok"] and "controlling terminal" in " ".join(report["reasons"]), report
+        monkeypatch.setattr(net, "detached", lambda: {"detached": True, "controlling_terminal": False,
+                                                      "session_leader": True, "how": "no tty"})
+        assert net.guard()["ok"], "`nohup setsid` is why this item is automatable at all"
+
+    def test_a_second_default_route_is_recorded_as_a_second_path(self, monkeypatch):
+        answers(monkeypatch, routes=ROUTES_TWO)
+        assert net.uplink()["interfaces"] == ["wlp192s0", "enp193s0"]
+
+    def test_everything_measured_being_right_lets_the_item_run(self, monkeypatch):
+        answers(monkeypatch)
+        self._settings(monkeypatch, {"ssid": "TestNetFront", "psk": "a-test-key-8"})
+        monkeypatch.setattr(net, "priv_network_check", lambda **k: (0, "network check: uid=0 nmcli=/usr/bin/nmcli"))
+        monkeypatch.setattr(net, "detached", lambda: {"detached": True, "controlling_terminal": False,
+                                                      "session_leader": True, "how": "measured"})
+        report = net.guard()
+        assert report["ok"], report
+        assert report["device"] == "wlp192s0", "one radio on the box, so the device is named for the caller"
+        assert report["rejoin_paths"]["ok"] and not report["rejoin_paths"]["paths"][0]["ok"], \
+            "nmcli says no, the helper says yes - that is the ladder this box is in"
+
+
+class TestTheRejoinLadder:
+    def test_the_key_never_reaches_a_command_line(self, monkeypatch):
+        """`run_witness` records command text verbatim into the bundle, so a key in a command is a key in a bundle."""
+        seen = {}
+
+        def fake_run(command, **kwargs):
+            seen["command"] = command
+            seen["input"] = kwargs.get("input")
+
+            class Done:
+                returncode = 0
+                stdout = "Device 'wlp192s0' successfully activated with 'x'."
+                stderr = ""
+            return Done()
+
+        monkeypatch.setattr(net.subprocess, "run", fake_run)
+        monkeypatch.setattr(net, "unprivileged_write", lambda: (True, "settings.modify.system=yes"))
+        monkeypatch.setattr(net, "wait_until_connected", lambda **k: {"connected": True, "elapsed_s": 3.1})
+        result = net.rejoin(ssid="TestNetFront", psk="a-test-key-8", device="wlp192s0")
+        assert result["connected"], result
+        assert "a-test-key-8" not in " ".join(seen["command"]), seen
+        assert seen["command"][:2] == ["nmcli", "--ask"], seen
+        assert seen["input"] == "a-test-key-8\n"
+
+    def test_when_nmcli_may_not_write_the_helper_is_asked(self, monkeypatch):
+        calls = {}
+
+        def fake_rejoin(ssid, psk, *, device="", timeout=95.0):
+            calls.update({"ssid": ssid, "psk": psk, "device": device})
+            return 0, "$ nmcli --ask device wifi connect TestNetFront   (the key went on stdin)"
+
+        monkeypatch.setattr(net, "unprivileged_write", lambda: (False, "settings.modify.system=auth"))
+        monkeypatch.setattr(net, "priv_network_rejoin", fake_rejoin)
+        monkeypatch.setattr(net, "wait_until_connected", lambda **k: {"connected": True, "elapsed_s": 6.0})
+        result = net.rejoin(ssid="TestNetFront", psk="a-test-key-8", device="wlp192s0")
+        assert calls == {"ssid": "TestNetFront", "psk": "a-test-key-8", "device": "wlp192s0"}
+        assert result["attempts"][0]["ok"] is False and "not attempted" in result["attempts"][0]["answer"], \
+            "the unprivileged path is reported as skipped, not as a failure of NetworkManager"
+        assert result["attempts"][1]["how"] == "harness helper" and result["connected"], result
+
+    def test_a_rejoin_that_does_not_bring_the_box_back_says_so(self, monkeypatch):
+        monkeypatch.setattr(net, "unprivileged_write", lambda: (False, "settings.modify.system=auth"))
+        monkeypatch.setattr(net, "priv_network_rejoin", lambda *a, **k: (1, "nmcli: not authorized"))
+        monkeypatch.setattr(net, "wait_until_connected",
+                            lambda **k: {"connected": False, "final": {"devices": {"wlp192s0": "unavailable"}}})
+        result = net.rejoin(ssid="TestNetFront", psk="a-test-key-8")
+        assert not result["connected"] and "not connected after" in result["note"], result
+
+    def test_no_key_means_nothing_was_tried(self, monkeypatch):
+        monkeypatch.setattr(net, "configured_network", lambda: {})
+        result = net.rejoin()
+        assert result["attempts"] == [] and "nothing was tried" in result["note"], result
+
+
+class TestTheScanAndNameParsers:
+    def test_an_in_use_mark_is_read_as_the_uplink(self):
+        assert net.split_scan_line("System76:81:*:WPA2") == {"ssid": "System76", "signal": "81", "in_use": True,
+                                                             "security": "WPA2"}
+        assert not net.split_scan_line("TestNetFront:100: :WPA3")["in_use"]
+
+    def test_lines_that_cannot_be_named_are_reported_not_dropped(self):
+        assert net.split_scan_line(":100: :WPA2") is None, "a hidden network has no name to aim at"
+        assert net.split_scan_line("too:many:colons:here:WPA2") is None, "an SSID with a colon breaks -t"
+
+    def test_a_prefix_is_not_the_same_network(self):
+        """The lab's scan holds `System76` and `TestNetFront` in one list: calling them equal aims wrong."""
+        assert not net.same_name("System76", "TestNetFront")
+        assert net.same_name("TestNetFront-2.4G", "TestNetFront-2 4G"), "OCR splits the separators"
+        assert not net.same_name("", "")
+
+    def test_a_row_reads_as_a_name_loosely_and_that_is_stated(self):
+        assert net.row_reads_as("System76 ▂▄▆█ Connected", "System76")
+        assert net.row_reads_as("TestNetFront 100 Connected", "System76"), \
+            "containment is deliberate; more than one row back means the aim is ambiguous, which is a refusal"
+
+
+class TestTheRootGrantStaysNarrow:
+    def test_the_check_action_changes_nothing_and_names_the_command(self, monkeypatch):
+        monkeypatch.setattr(helper.shutil, "which", lambda name: "/usr/bin/nmcli")
+        rc, out = helper.dispatch("network", ["check"], stdin_text="")
+        assert rc == 0 and "--ask" in out and "stdin" in out, out
+        assert "uid=" in out, "the answer proves which identity the grant reached, which is the whole question"
+
+    def test_a_box_without_nmcli_says_no_rejoin_is_possible(self, monkeypatch):
+        monkeypatch.setattr(helper.shutil, "which", lambda name: None)
+        rc, out = helper.dispatch("network", ["check"], stdin_text="")
+        assert rc == 1 and "no nmcli" in out, out
+
+    def test_the_helper_refuses_a_name_or_key_outside_its_shape(self, monkeypatch):
+        import json as _json
+
+        def explode(*args, **kwargs):
+            raise AssertionError(f"the helper ran a command for a payload it should have refused: {args}")
+
+        monkeypatch.setattr(helper.subprocess, "run", explode)
+        for payload in ({"ssid": "", "psk": "a-test-key-8"},
+                        {"ssid": "x" * 33, "psk": "a-test-key-8"},
+                        {"ssid": "System76", "psk": "short"},
+                        {"ssid": "System76", "psk": "line\nbreak-here"},
+                        {"ssid": "System76", "psk": "a-test-key-8", "device": "wlp192s0; rm -rf /"}):
+            rc, out = helper.dispatch("network", ["rejoin"], stdin_text=_json.dumps(payload))
+            assert rc == 2 and "refused" in out, (payload, out)
+        rc, out = helper.dispatch("network", ["rejoin"], stdin_text="not json")
+        assert rc == 2 and "nothing was run" in out, out
+
+    def test_the_helper_gives_the_key_on_stdin_and_never_echoes_it(self, monkeypatch):
+        seen = {}
+
+        def fake_run(command, **kwargs):
+            seen["command"] = command
+            seen["input"] = kwargs.get("input")
+
+            class Done:
+                returncode = 0
+                stdout = "success"
+                stderr = ""
+            return Done()
+
+        monkeypatch.setattr(helper.subprocess, "run", fake_run)
+        import json as _json
+        rc, out = helper.dispatch("network", ["rejoin"],
+                                  stdin_text=_json.dumps({"ssid": "TestNetFront", "psk": "a-test-key-8",
+                                                          "device": "wlp192s0"}))
+        assert rc == 0, out
+        assert seen["command"] == ["nmcli", "--ask", "device", "wifi", "connect", "TestNetFront",
+                                   "ifname", "wlp192s0"], seen
+        assert seen["input"] == "a-test-key-8\n"
+        assert "a-test-key-8" not in out, "the helper's answer goes into a log; the key must not"
+
+    def test_the_sudoers_grant_names_one_command_and_not_nmcli(self):
+        """Root is for putting networking back, and the grant must not become a general `nmcli` grant."""
+        script = (REPO / "pytest.sh").read_text()
+        block = script.split('cat > "$sudoers_tmp" <<SUDOERS', 1)[1].split("\nSUDOERS", 1)[0]
+        assert "$PRIV_BIN" in block, "the rule that lets the harness reach root at all"
+        assert "nmcli" not in block, (
+            "a direct nmcli grant would let the test user do the destructive half as root as well, and the "
+            "checkbox would stop being a claim about the GUI")
+
+    def test_the_item_refuses_itself_without_stopping_the_suite(self, tmp_path, monkeypatch):
+        """`kind: config` missing entries block a whole run in pytest.sh; a missing network must not."""
+        (tmp_path / "config.json").write_text('{"llm": {"provider": "ollama"}}', encoding="utf-8")
+        report = network_setup(tmp_path)
+        assert not report["configured"] and "one-way door" in report["reason"], report
+        assert not any(entry.get("kind") == "config" and "network" in entry["name"]
+                       for entry in verify((), root=tmp_path)["missing"]), \
+            "no test network means one checklist line has nothing to connect to, not a box that cannot run"
+
+    def test_a_configured_network_is_reported_by_name_without_its_key(self, tmp_path):
+        (tmp_path / "config.json").write_text('{"network": {"ssid": "TestNetFront", "psk": "a-test-key-8"}}',
+                                              encoding="utf-8")
+        report = network_setup(tmp_path)
+        assert report["configured"] and report["ssid"] == "TestNetFront" and report["password_set"]
+        assert "a-test-key-8" not in str(report), "a preflight report is printed and logged"

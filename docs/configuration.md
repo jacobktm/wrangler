@@ -46,13 +46,38 @@ settings were the box's, not the hub's.
       "model": "<multimodal-gguf-name>"
     }
   },
-  "screenshot_tool": "gnome-dotool"
+  "screenshot_tool": "gnome-dotool",
+  "network": {
+    "ssid": "TestNet",
+    "psk": "at-least-8-characters",
+    "interface": "wlp192s0"
+  }
 }
 ```
 
 `screenshot_tool` is optional: omit it and the backend is chosen from
 `XDG_CURRENT_DESKTOP` - `cosmic-screenshot` for COSMIC, `gnome-dotool` for
 GNOME. The valid values are exactly those two.
+
+`network` is the network the Network & wireless checklist item is allowed to disconnect from, and the key for
+getting back onto it.  Normally you set it on the hub's Settings page - these are hub fields (`network.ssid`,
+`network.psk`, `network.interface`) delivered in the 0600 push - and a box's own copy survives a push only if the
+hub has not modelled them.  Neither value can be read off the box:
+
+* **forgetting a network deletes the profile that held its key.**  Measured on the lab's own profile while it
+  existed: `802-11-wireless-security.psk-flags: 0 (none)`, meaning the secret lived in that file and nowhere else.
+  So a rejoin needs the password from outside, and a name without a password is refused by the validator rather
+  than stored;
+* **which network may be broken is a decision about the lab**, not a fact about a machine.  Both lab boxes' only
+  uplink is Wi-Fi (`ip route show default` → `dev wlp192s0` / `dev wlp131s0f0`, both ethernet `unavailable`), so
+  the item that forgets the active network is disconnecting the hub's own path to the box;
+* the harness is not authorised to write to NetworkManager itself: `nmcli general permissions` answers
+  `settings.modify.system auth` for an ssh-driven caller, while the desktop session is never asked.  So the
+  disconnect/forget happens in the GUI under test, and the harness's way back in is the run's own root grant
+  (`sudo -n` on the harness helper's `network` verb), never a general `nmcli` grant.
+
+An unset `network` is reported by the preflight as `test network: NOT CONFIGURED` and makes that one item refuse
+itself; it does not stop the rest of the suite.
 
 The `llm.provider` key selects which server the framework talks to:
 `ollama` uses the native Ollama API, `strata` uses a Strata
@@ -73,6 +98,9 @@ mmproj loaded server-side).
 | `llm.strata.model` | Model name served by Strata | none — required for `strata` |
 | `llm.strata.api_key` | Optional `Bearer` token | none |
 | `screenshot_tool` | Screenshot backend | Auto-detected |
+| `network.ssid` | the network the Network & wireless item may disconnect from and rejoin | none — that item refuses itself |
+| `network.psk` | that network's WPA key (8-63 printable characters; never printed, never in a command line) | none |
+| `network.interface` | which radio to act on, when a box has more than one | the device NetworkManager calls `wifi` |
 
 `llm.timeout` sits outside the provider sections on purpose: one run has one
 reply budget no matter which server answers. A `timeout` key inside the

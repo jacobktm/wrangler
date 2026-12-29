@@ -18,7 +18,8 @@ Two roles:
 
 * client side, running as the test user: :func:`priv_read`, :func:`priv_write`,
   :func:`priv_remove`, :func:`priv_sysrq`, :func:`priv_reboot`,
-  :func:`priv_reboot_graceful`, :func:`priv_boot_log`, :func:`priv_cleanup`
+  :func:`priv_reboot_graceful`, :func:`priv_boot_log`, :func:`priv_cleanup`,
+  :func:`priv_network_check`, :func:`priv_network_rejoin`
 * server side, running as root when the wrapper executes the CLI:
   :func:`dispatch` and its :func:`cmd_*` handlers
 
@@ -39,6 +40,8 @@ import ctypes
 import json
 import os
 import pwd
+import re
+import shutil
 import subprocess
 import sys
 import time
@@ -71,6 +74,8 @@ __all__ = [
     "priv_boot_log",
     "priv_dm",
     "priv_kernel_guard",
+    "priv_network_check",
+    "priv_network_rejoin",
     "priv_read",
     "priv_reboot",
     "priv_reboot_graceful",
@@ -126,7 +131,27 @@ SYSRQ_TARGETS = {
 SERVER_ACTIONS = (
     "read", "write", "remove", "sysrq", "reboot", "reboot-graceful",
     "cleanup-unit", "dm", "kernel-guard", "linger", "keep-setup", "boot-log",
+    "network",
 )
+
+#: A Wi-Fi network name and key, re-checked **here** as well as on the hub.  The helper runs as root and the
+#: caller is a test user, so the helper's own rule holds: it accepts only a narrow shape, and the values reach
+#: ``nmcli`` as argv of a direct exec - never through a shell, never as part of a command line a person reads
+#: back.
+#:
+#: The name's regex is ``hub/config.py``'s verbatim, metacharacters and all, and the two are pinned against each
+#: other in ``tests/test_network_item.py``.  Two reasons it is the *same* rule rather than a looser one: a hub
+#: that accepts what the helper refuses is a settings page that promises a rejoin the box cannot perform, and the
+#: same name is used to build witness commands that **do** go through a shell on the box - so a name the helper
+#: happened to exec safely would still be a name the suite injects elsewhere.
+#:
+#: The key stays looser than the name on purpose: a WPA passphrase may legitimately hold ``;`` or ``$``, and it
+#: only ever travels as one stdin line, never as an argument or a shell word.
+SSID_RE = re.compile(r"^(?!.*[" + r";|&`$*<>\\\"'" + r"])[!-~ ]{1,32}$")
+PSK_RE = re.compile(r"^[\x21-\x7e ]{8,63}$")
+#: An interface name: ``wlp192s0``, ``wlan0``.  Nothing else, because this one arrives as an argument and is
+#: passed to ``nmcli ifname``.
+DEVICE_RE = re.compile(r"^[A-Za-z0-9]{2,16}$")
 
 #: Display-manager service units, in the order the harness tries them.
 DM_UNITS = ("gdm3", "gdm", "cosmic-greeter", "lightdm", "sddm")
@@ -884,6 +909,71 @@ def cmd_boot_log(which: str) -> tuple[int, str]:
     return (0, header + body) if result.returncode == 0 else (1, header + body)
 
 
+def cmd_network(action: str, payload_text: str = "") -> tuple[int, str]:
+    """Rejoin a Wi-Fi network as root, from one fixed ``nmcli`` command line.
+
+    Why this verb exists, and why it has to be root - all measured on 10.17.91.235 on 2026-12-29:
+
+    * NetworkManager answers *this* caller's writes at admin level: ``nmcli general permissions`` reported
+      ``settings.modify.system auth`` and ``enable-disable-wifi no`` both in a plain ssh session and in the same
+      session with the desktop's bus in its environment, and ``pkaction`` gives
+      ``settings.modify.system`` ``auth_admin_keep`` at every implicit level.  The desktop is never prompted
+      because it is the active local seat; the harness is an ssh session and is.
+    * A rejoin cannot read the key back off the box: **forgetting a network deletes the profile that held it**
+      (while the lab's own profile existed it read ``802-11-wireless-security.psk-flags: 0 (none)``, meaning the
+      secret lived in that file and nowhere else).  So the suite has to be handed the key, and handing it over
+      means not writing it into a command line anybody can read afterwards.
+
+    Two actions, and the order between them is the safety rule:
+
+    * ``check`` proves the grant works and prints what ``rejoin`` would run.  It changes nothing, so a suite can
+      ask **before** it disconnects anything: a destructive network test with no proven way back is a box left
+      unreachable, not a failed test.
+    * ``rejoin`` reads ``{"ssid": ..., "psk": ..., "device": ...}`` on stdin and runs
+      ``nmcli --ask device wifi connect <ssid> [ifname <device>]`` with the key on that process's stdin.
+
+    ``--ask`` is what keeps the key out of argv, out of ``ps`` and out of every witness this project records
+    verbatim.  The values are re-checked here rather than trusted from the caller, and the key is never echoed.
+    """
+    if action == "check":
+        nmcli = shutil.which("nmcli")
+        if not nmcli:
+            return 1, "network check: this box has no nmcli, so no rejoin is possible\n"
+        return 0, (f"network check: uid={os.getuid()} nmcli={nmcli}\n"
+                   "would run: nmcli --ask device wifi connect <ssid> [ifname <device>], key on stdin\n")
+    if action != "rejoin":
+        return 2, "network expects check|rejoin\n"
+    try:
+        payload = json.loads(payload_text or "{}")
+    except ValueError:
+        return 2, "network rejoin: stdin is not JSON, nothing was run\n"
+    if not isinstance(payload, dict):
+        return 2, "network rejoin: stdin is not an object, nothing was run\n"
+    ssid = str(payload.get("ssid") or "")
+    psk = str(payload.get("psk") or "")
+    device = str(payload.get("device") or "")
+    problems = []
+    if not SSID_RE.match(ssid):
+        problems.append("ssid must be 1-32 printable characters")
+    if not PSK_RE.match(psk):
+        problems.append("psk must be 8-63 printable characters with no newline")
+    if device and not DEVICE_RE.match(device):
+        problems.append("device must be an interface name like wlp192s0")
+    if problems:
+        return 2, "network rejoin refused: " + "; ".join(problems) + "\n"
+    command = ["nmcli", "--ask", "device", "wifi", "connect", ssid]
+    if device:
+        command += ["ifname", device]
+    try:
+        result = subprocess.run(command, input=psk + "\n", capture_output=True, text=True,
+                                timeout=90.0, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        return 1, f"network rejoin: {error}\n"
+    body = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
+    header = f"$ {' '.join(command)}   (the key went on stdin)\n"
+    return (0, header + body + "\n") if result.returncode == 0 else (1, header + body + "\n")
+
+
 def dispatch(action: str, args: Sequence[str], *, stdin_text: str | None = None) -> tuple[int, str]:
     """Perform one privileged primitive.  Returns ``(returncode, stdout)``."""
     if action == "read":
@@ -910,6 +1000,10 @@ def dispatch(action: str, args: Sequence[str], *, stdin_text: str | None = None)
         return cmd_keep_setup(args[0] if args else "status")
     if action == "boot-log":
         return cmd_boot_log(args[0] if args else "previous")
+    if action == "network":
+        # `or ""` and not the inherited stdin: `check` reads nothing, and a sudo subprocess whose stdin is the
+        # caller's terminal would sit there waiting for a keypress on the branch that touches nothing.
+        return cmd_network(args[0] if args else "check", stdin_text or "")
     if action == "reboot":
         return cmd_reboot()
     if action == "reboot-graceful":
@@ -949,6 +1043,43 @@ def _invoke(args: Sequence[str], *, stdin_text: str | None = None, timeout: floa
     if completed.returncode == 0:
         return completed.stdout
     return None
+
+
+def _invoke_status(args: Sequence[str], *, stdin_text: str | None = None,
+                   timeout: float = 30.0) -> tuple[int, str]:
+    """Run the wrapper and **keep the answer**, including the answer that explains a refusal.
+
+    The ``priv_*`` helpers above return ``None`` on failure, because their callers only need to know whether the
+    write happened.  A network caller needs the reason: "sudo has no grant here" (the run is not armed), "this
+    box's helper does not know the verb" (an old snapshot, i.e. code that has not been deployed) and "nmcli
+    refused" are three different sentences on a checklist, and reporting the third for the first two would blame
+    NetworkManager for the harness's own state - the mistake this project keeps having to correct.
+    """
+    if os.geteuid() == 0:
+        return dispatch(args[0], args[1:], stdin_text=stdin_text)
+    command = ["sudo", "-n", str(HELPER_PATH)] + list(args)
+    try:
+        completed = subprocess.run(command, input=stdin_text, capture_output=True, text=True,
+                                   timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        return 125, f"{type(error).__name__}: {error}"
+    return completed.returncode, ((completed.stdout or "") + "\n" + (completed.stderr or "")).strip()
+
+
+def priv_network_check(*, timeout: float = 20.0) -> tuple[int, str]:
+    """Ask the helper whether a rejoin is available, and change nothing.
+
+    This is the question a network test must be able to answer **before** it disconnects the box: a destructive
+    network test with no proven way back is a box nobody can reach, not a failed test.
+    """
+    return _invoke_status(["network", "check"], stdin_text="", timeout=timeout)
+
+
+def priv_network_rejoin(ssid: str, psk: str, *, device: str = "",
+                        timeout: float = 95.0) -> tuple[int, str]:
+    """Rejoin a network through the helper, with the key on stdin and never in an argument."""
+    payload = json.dumps({"ssid": ssid, "psk": psk, "device": device})
+    return _invoke_status(["network", "rejoin"], stdin_text=payload, timeout=timeout)
 
 
 def priv_read(path: Path | str, *, timeout: float = 20.0) -> str | None:

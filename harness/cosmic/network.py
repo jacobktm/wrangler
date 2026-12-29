@@ -1,0 +1,404 @@
+"""Wi-Fi as the harness meets it: read NetworkManager, and never leave a box unreachable.
+
+This is the state half of the checklist's first line - ``Able to disconnect from and connect to a network.``  The
+aiming and clicking live in the workflow; what lives here is the box's own account of its networking, the refusal
+that has to happen before anything is disconnected, and the way back in.
+
+Measured on 10.17.91.235 (26.04, ``oryp14``) and 10.17.90.120 (24.04, ``bonw16``) on 2026-12-29, and every rule
+below comes from one of those measurements:
+
+* **Both boxes' only uplink is Wi-Fi.**  ``ip route show default`` says ``dev wlp192s0`` / ``dev wlp131s0f0``, and
+  both ethernet devices read ``unavailable`` in ``nmcli device``.  The hub reaches them the same way.  So
+  disconnecting the active network is not a local experiment: it takes the hub's watcher, its collect and its next
+  ssh away.  What does *not* die is the run itself - ``scripts/lab-run.sh`` launches the driver under
+  ``nohup setsid`` and every witness here runs on the box - which is why this item is automatable at all.
+* **The list moves.**  The same box's scan returned 11 BSSIDs on one call and 8 on the next, with the lab's own
+  SSID appearing **twice** (signal 100 not-in-use, signal 75 marked ``*``), sorted by signal.  A row named
+  ``System76`` is therefore not one address, and a point read from one frame is stale by the time OCR has finished
+  with it.  Nothing in this module clicks; the workflow re-reads before every aim.
+* **The harness is not allowed to write, and the desktop is.**  ``nmcli general permissions`` answers
+  ``settings.modify.system auth`` and ``enable-disable-wifi no`` - identically in a plain ssh session and in one
+  with the desktop's session bus in the environment - while ``settings.modify.own`` is ``yes`` when inactive.
+  ``pkaction`` gives ``settings.modify.system`` ``auth_admin_keep`` at every level.  The GUI is never prompted
+  because it is the active local seat; an ssh-driven process is not.  That is why forgetting happens in the GUI
+  (the claim being tested) and the repair happens through the run's own root grant.
+* **Forgetting deletes the secret with the profile.**  While it existed, the lab's profile read
+  ``802-11-wireless-security.psk-flags: 0 (none)``: the key lived in that file and nowhere else.  So a rejoin
+  cannot be done from what the box still has, and the password has to come from the hub's settings.
+
+One rule holds all of this together: **the harness may use root only to put networking back.**  There is no
+privileged "delete this profile" verb, because deleting is the checkbox's action and belongs to the GUI under
+test.  Root is the rescue, never the claim.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import time
+from typing import Any
+
+from harness.config.config import network_config
+from harness.cosmic.state import run_witness
+from harness.reboot.helper import priv_network_check, priv_network_rejoin
+
+__all__ = ["configured_network", "visible", "device_states", "uplink", "saved_profiles", "permissions",
+           "rejoin_paths", "detached", "guard", "rejoin", "wait_until_connected", "state_witnesses"]
+
+#: The scan, machine-readable.  `-t` separates fields with `:` and an SSID may contain one, so a line with the
+#: wrong number of fields is reported as unnameable rather than guessed at: a network this harness cannot name is
+#: a gap it states, never a network it silently drops.
+SCAN_FIELDS = ("SSID", "SIGNAL", "IN-USE", "SECURITY")
+#: How long a rejoin is given before the harness says the box is not back.  Longer than an association and a DHCP
+#: lease (measured: a lab Wi-Fi join settles in a few seconds), shorter than the hub's ssh patience.
+REJOIN_BUDGET_S = 90.0
+POLL_S = 2.0
+
+#: The witnesses a networking item records before and after an action.  Each is read-only, and the point of
+#: keeping them as a tuple is that a run's bundle then shows the same three questions every time, so "it did not
+#: come back" and "it came back on a different interface" are distinguishable after the fact.
+STATE_WITNESSES = ("nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev",
+                   "nmcli -t -f NAME,TYPE,DEVICE connection show --active",
+                   "ip route show default")
+
+
+def configured_network() -> dict[str, str]:
+    """What the hub named for this box: ``ssid``, ``psk`` and optionally ``interface``; ``{}`` if unnamed."""
+    return network_config()
+
+
+def visible(*, device: str = "", timeout: float = 30.0) -> dict[str, Any]:
+    """The networks this box can see right now, in the order NetworkManager lists them.
+
+    The order is part of the answer: NM sorts by signal, and the signal changes, so the same call twice can
+    return the same names at different positions.  Callers that aim at a row must use a fresh call - and a fresh
+    screen - rather than a position remembered from this one.
+    """
+    target = f" ifname {device}" if device else ""
+    answer = run_witness(f"nmcli -t -f {','.join(SCAN_FIELDS)} dev wifi list{target}", timeout=timeout)
+    rows, unnameable = [], []
+    for line in (answer.get("stdout") or "").splitlines():
+        fields = line.split(":")
+        if len(fields) != len(SCAN_FIELDS):
+            if line.strip():
+                unnameable.append(line)
+            continue
+        ssid, signal, in_use, security = (value.strip() for value in fields)
+        if not ssid:
+            unnameable.append(f"{line}  (empty SSID: a hidden network)")
+            continue
+        rows.append({"ssid": ssid, "signal": signal, "in_use": in_use == "*", "security": security})
+    report: dict[str, Any] = {"networks": rows, "unnameable": unnameable,
+                              "in_use": [row["ssid"] for row in rows if row["in_use"]]}
+    if answer.get("returncode"):
+        report["note"] = f"nmcli rc={answer['returncode']}: {answer.get('answer')}"
+    return report
+
+
+def device_states(*, timeout: float = 20.0) -> list[dict[str, str]]:
+    """Every device NetworkManager knows, with its state and the connection holding it."""
+    answer = run_witness("nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev", timeout=timeout)
+    rows = []
+    for line in (answer.get("stdout") or "").splitlines():
+        fields = [value.strip() for value in line.split(":")]
+        if len(fields) == 4:
+            rows.append({"device": fields[0], "type": fields[1], "state": fields[2], "connection": fields[3]})
+    return rows
+
+
+def wifi_devices() -> list[str]:
+    """The radios on this box.  More than one and no name in settings is a refusal, not a coin toss."""
+    return [row["device"] for row in device_states() if row["type"] == "wifi"]
+
+
+def uplink(*, timeout: float = 15.0) -> dict[str, str]:
+    """Where this box's default route goes: the interface, and the gateway.
+
+    This is the "do not cut your own wire" measurement.  A second default route (a cable, a second radio) is what
+    makes a Wi-Fi flap safe to drive from the hub, and its presence or absence is read here rather than assumed
+    from what the lab looked like yesterday.
+    """
+    answer = run_witness("ip route show default", timeout=timeout)
+    routes = []
+    for line in (answer.get("stdout") or "").splitlines():
+        parts = line.split()
+        if parts and parts[0] == "default":
+            routes.append({"via": parts[2] if len(parts) > 2 and parts[1] == "via" else "",
+                           "interface": parts[parts.index("dev") + 1] if "dev" in parts else ""})
+    return {"routes": routes, "interfaces": [route["interface"] for route in routes if route["interface"]]}
+
+
+def saved_profiles(*, timeout: float = 20.0) -> list[str]:
+    """The connection profiles this box would reconnect to on its own.  A forget test's "before" picture."""
+    answer = run_witness("nmcli -t -f NAME,TYPE connection show", timeout=timeout)
+    return [line.split(":")[0].strip() for line in (answer.get("stdout") or "").splitlines()
+            if line.split(":")[0].strip()]
+
+
+def profile_exists(name: str, *, timeout: float = 20.0) -> bool:
+    """Whether a named profile is still saved - the witness that a forget happened, and that a rejoin restored it."""
+    return name in saved_profiles(timeout=timeout)
+
+
+def permissions(*, timeout: float = 20.0) -> dict[str, str]:
+    """NetworkManager's own answer about what this caller may do, action by action.
+
+    Worth more than reasoning about polkit: it is the daemon's view of the caller that is about to act, measured
+    in the same environment the action will run in.
+    """
+    answer = run_witness("nmcli general permissions", timeout=timeout)
+    found = {}
+    for line in (answer.get("stdout") or "").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].startswith("org.freedesktop."):
+            found[parts[0]] = parts[1]
+    return found
+
+
+def unprivileged_write() -> tuple[bool, str]:
+    """May this caller change networking itself?  True only when NetworkManager says `yes`."""
+    answer = permissions()
+    for action in ("org.freedesktop.NetworkManager.settings.modify.system",
+                   "org.freedesktop.NetworkManager.network-control"):
+        if answer.get(action) == "yes":
+            return True, f"{action}=yes"
+    return False, ("; ".join(f"{action}={answer.get(action, 'not reported')}"
+                             for action in ("org.freedesktop.NetworkManager.settings.modify.system",
+                                           "org.freedesktop.NetworkManager.network-control"))
+                   or "nmcli reported no permissions")
+
+
+def detached() -> dict[str, Any]:
+    """Is this process cut loose from the ssh session, so losing Wi-Fi costs it nothing?
+
+    Measured rather than assumed: ``scripts/lab-run.sh`` starts the driver with ``nohup setsid``, so a real run has
+    no controlling terminal.  A probe typed into an ssh shell does have one, and for that process forgetting the
+    active network means losing the shell it is being typed in.  The answer decides whether the destructive half
+    of the item is allowed at all.
+    """
+    try:
+        os.open("/dev/tty", os.O_RDONLY | os.O_NONBLOCK)
+        controlling = True
+    except OSError:
+        controlling = False
+    try:
+        leader = os.getsid(0) == os.getpid()
+    except OSError:
+        leader = False
+    return {"detached": not controlling, "controlling_terminal": controlling, "session_leader": leader,
+            "how": "opening /dev/tty" if not controlling else "a controlling terminal answers, so this "
+                                                             "process dies with its ssh session"}
+
+
+def rejoin_paths() -> dict[str, Any]:
+    """Every way back in that this box offers right now, each with the evidence for it.
+
+    Asked **before** anything is disconnected.  The two paths are tried in this order by :func:`rejoin`:
+
+    1. ``nmcli`` as the test user - available only if NetworkManager itself says so (:func:`unprivileged_write`);
+    2. the run's own root grant, through the harness helper's ``network`` verb, whose ``check`` action proves the
+       sudoers rule works and prints the command it would run, touching nothing.
+
+    Anything else - a reboot, waiting for the person who owns the box - is not a path, and saying so is the point
+    of returning ``ok: False``: the item is then refused, and the box stays reachable.
+    """
+    allowed, why = unprivileged_write()
+    check_rc, check_out = priv_network_check()
+    helper_ok = check_rc == 0
+    paths = [{"how": "nmcli as the test user", "ok": allowed, "evidence": why},
+             {"how": "the harness helper, through the run's sudoers grant", "ok": helper_ok,
+              "evidence": check_out or f"helper check rc={check_rc}"}]
+    return {"ok": any(path["ok"] for path in paths), "paths": paths,
+            "note": "" if any(path["ok"] for path in paths) else
+            "no way back in on this box: the run is not armed (no sudoers grant), and NetworkManager refuses this "
+            "caller's writes, so the network item must be refused before anything is disconnected"}
+
+
+def guard(ssid: str = "", psk: str = "", device: str = "", *, destructive: bool = True) -> dict[str, Any]:
+    """Refuse first: everything that must be true before this box may be disconnected from anything.
+
+    Each reason is a measurement or an absent setting, never a guess about the lab:
+
+    * no network named, or named without a password: the hub has not said which network this item may break, and
+      a name without a key is a one-way door (forgetting deletes the profile that held the key);
+    * more than one radio and no interface named: refusing to act on a device it cannot name;
+    * the name is not in this box's scan right now: there is nothing to connect to, which is stated as the box's
+      current state, not as a fault;
+    * the target is the active uplink **and** this process can be killed by losing it: the run would end halfway
+      through, with the box unreachable;
+    * no rejoin path: the hardest one, and the reason this function is called before the first click.
+    """
+    settings = configured_network()
+    ssid = ssid or settings.get("ssid", "")
+    psk = psk or settings.get("psk", "")
+    device = device or settings.get("interface", "")
+    reasons: list[str] = []
+    if not ssid:
+        reasons.append("this hub has not named a network for the item (`network.ssid` is empty), so nothing here "
+                       "can be evidence about connecting to one")
+    if ssid and not psk:
+        reasons.append("the network is named but its password is not (`network.psk` is empty): forgetting a "
+                       "network deletes the profile that held the key, so there is no way back in")
+    radios = wifi_devices()
+    if not device and len(radios) != 1:
+        reasons.append(f"this box has {len(radios)} Wi-Fi device(s) ({', '.join(radios) or 'none'}) and no "
+                       f"interface is named in settings, so a click could land on the wrong radio")
+    if device and device not in radios:
+        reasons.append(f"{device!r} is not a Wi-Fi device on this box (NetworkManager lists "
+                       f"{', '.join(radios) or 'none'})")
+    seen = visible(device=device)
+    if ssid and ssid not in [row["ssid"] for row in seen["networks"]]:
+        reasons.append(f"{ssid!r} is not in this box's scan at this moment, so there is nothing to connect to; "
+                       f"the scan sees {', '.join(row['ssid'] for row in seen['networks']) or 'nothing'}")
+    paths = rejoin_paths()
+    if destructive and not paths["ok"]:
+        reasons.append(paths["note"])
+    active = [row["connection"] for row in device_states() if row["state"] == "connected" and row["type"] == "wifi"]
+    on_uplink = bool(active) and (ssid in active or active[0] in (ssid, ""))
+    if destructive and on_uplink and not detached()["detached"]:
+        reasons.append(f"{ssid!r} is the network this box is connected to ({', '.join(active)}), and this process "
+                       f"has a controlling terminal, so disconnecting it would end the run in the middle and "
+                       f"leave the box unreachable to the hub")
+    return {"ok": not reasons, "reasons": reasons, "ssid": ssid, "device": device or (radios[0] if len(radios) == 1
+                                                                                     else ""),
+            "radios": radios, "scan": {row["ssid"]: row["signal"] for row in seen["networks"]},
+            "active": active, "rejoin_paths": paths, "detached": detached()}
+
+
+def _connect_attempt(ssid: str, psk: str, device: str) -> dict[str, Any]:
+    """One unprivileged ``nmcli --ask`` connect.  The key goes on stdin, so it is in no recorded command."""
+    command = ["nmcli", "--ask", "device", "wifi", "connect", ssid]
+    if device:
+        command += ["ifname", device]
+    try:
+        done = subprocess.run(command, input=psk + "\n", capture_output=True, text=True, timeout=90.0,
+                              check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"how": "nmcli", "command": " ".join(command), "ok": False, "answer": f"{type(error).__name__}: {error}"}
+    answer = " ".join(((done.stdout or "") + " " + (done.stderr or "")).split())[:300]
+    return {"how": "nmcli", "command": " ".join(command), "ok": done.returncode == 0, "rc": done.returncode,
+            "answer": answer or "nmcli said nothing"}
+
+
+def rejoin(ssid: str = "", psk: str = "", device: str = "", *, budget_s: float = REJOIN_BUDGET_S) -> dict[str, Any]:
+    """Get this box back onto a network, trying each available path, and end with the box's own answer.
+
+    The order is the ladder: the test user first (it is the least privileged thing that could work), then the
+    run's root grant, then - if neither worked - a stated failure with the witness attached.  It never reports a
+    rejoin it did not witness: the verdict is ``nmcli``'s device state and the default route afterwards, which is
+    the same rule every other item here uses.
+
+    This function is what makes the destructive half of the item affordable at all: after giving up on the GUI, the
+    harness still puts the box back.
+    """
+    settings = configured_network()
+    ssid = ssid or settings.get("ssid", "")
+    psk = psk or settings.get("psk", "")
+    device = device or settings.get("interface", "")
+    if not ssid or not psk:
+        return {"connected": False, "attempts": [],
+                "witness": {}, "note": "no network name and password to rejoin with: nothing was tried, and the "
+                                       "box may still be offline"}
+    attempts: list[dict[str, Any]] = []
+    allowed, why = unprivileged_write()
+    if allowed:
+        attempts.append(_connect_attempt(ssid, psk, device))
+    else:
+        attempts.append({"how": "nmcli", "ok": False, "answer": f"not attempted: {why}"})
+    if not any(attempt["ok"] for attempt in attempts):
+        rc, output = priv_network_rejoin(ssid, psk, device=device)
+        attempts.append({"how": "harness helper", "rc": rc, "ok": rc == 0, "answer": output[:300]})
+    waited = wait_until_connected(device=device, timeout=budget_s)
+    return {"connected": waited["connected"], "attempts": attempts, "witness": waited,
+            "note": "" if waited["connected"] else
+            f"not connected after {budget_s:.0f}s on this box: {waited.get('final') or 'no state answer'}"}
+
+
+def wait_until_connected(*, device: str = "", timeout: float = REJOIN_BUDGET_S) -> dict[str, Any]:
+    """Poll the device state until the box is connected, and report what it actually said.
+
+    ``connected`` here means NetworkManager says ``connected`` for a Wi-Fi device (or for the named one), *and* a
+    default route exists.  Both, because a device can associate without getting a route, and a route without an
+    interface is a different box than the one being tested.
+    """
+    states, deadline, started = [], time.monotonic() + timeout, time.monotonic()
+    final: dict[str, Any] = {}
+    while True:
+        rows = device_states()
+        seen = {row["device"]: row["state"] for row in rows}
+        states.append(seen)
+        ready = [row for row in rows if row["type"] == "wifi" and row["state"] == "connected"
+                 and (not device or row["device"] == device)]
+        interfaces = uplink()["interfaces"]
+        final = {"devices": seen, "wifi_connected": bool(ready), "default_route_interfaces": interfaces,
+                 "elapsed_s": round(time.monotonic() - started, 1)}
+        if ready and any((not device or row["device"] in interfaces) for row in ready):
+            final["connected"] = True
+            break
+        if time.monotonic() >= deadline:
+            final["connected"] = False
+            break
+        time.sleep(POLL_S)
+    final["states_seen"] = states
+    return final
+
+
+def state_witnesses() -> dict[str, dict[str, Any]]:
+    """The three read-only answers a networking item records around each of its actions."""
+    return {command: run_witness(command) for command in STATE_WITNESSES}
+
+
+def as_json(payload: Any) -> str:
+    """Compact JSON for a detection record, so a bundle carries the state and not only a screenshot."""
+    return json.dumps(payload, default=str, sort_keys=True)
+
+
+def parse_default_route(text: str) -> list[str]:
+    """Which interfaces a ``ip route show default`` answer names.  Exposed for the pins."""
+    interfaces = []
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if parts and parts[0] == "default" and "dev" in parts:
+            interfaces.append(parts[parts.index("dev") + 1])
+    return interfaces
+
+
+def split_scan_line(line: str) -> dict[str, Any] | None:
+    """One ``nmcli -t`` scan line, or None when it cannot be named.  Exposed for the pins."""
+    fields = (line or "").split(":")
+    if len(fields) != len(SCAN_FIELDS):
+        return None
+    ssid, signal, in_use, security = (value.strip() for value in fields)
+    if not ssid:
+        return None
+    return {"ssid": ssid, "signal": signal, "in_use": in_use == "*", "security": security}
+
+
+def same_name(left: str, right: str) -> bool:
+    """Whether two spellings name the same network.  Flattened equality, and nothing looser.
+
+    Flattening absorbs what OCR does to a name - `TestNetFront-2.4G` arrives as `TestNetFront-2` `.` `4G`, and
+    separators vanish - but a **prefix is not the same network**.  Measured in the lab's own scan on 2026-12-29:
+    `System76` and `TestNetFront` sit in the same list, so treating one as containing the other is how a click
+    aimed at the lab network lands on the QA one.
+    """
+    return bool(_flat(left)) and _flat(left) == _flat(right)
+
+
+def row_reads_as(row_text: str, ssid: str) -> bool:
+    """Whether a screen row reads as this network name - deliberately weaker than :func:`same_name`.
+
+    A row carries more than the name: signal bars OCR reads as `I|l|.`, the word `Connected`, sometimes the
+    security.  So the flattened name has to appear somewhere in the flattened row.  The weakness is the point of
+    stating it: a row for `TestNetFront` also reads as `System76`, so a caller that gets more than one row back
+    must treat the aim as ambiguous and re-read the page, which is what `probes/network_rows.py` reports as
+    `AMBIGUOUS` rather than picking one.
+    """
+    name = _flat(ssid)
+    return bool(name) and name in _flat(row_text)
+
+
+def _flat(value: str) -> str:
+    """Letters and digits only, lower-cased: the form OCR and `nmcli` can be compared in."""
+    return re.sub(r"[^a-z0-9]", "", str(value).lower())

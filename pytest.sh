@@ -278,6 +278,16 @@ if [[ -f "$SCRIPT_DIR/scripts/check_setup.py" ]]; then
         echo "WARNING: the desktop session is not fully described by the environment; geometry," >&2
         echo "         capture and input may resolve the wrong panel. See $REQ_LOG" >&2
     fi
+
+    # Also not fatal, and deliberately kept out of `.missing`: a box with no test network named is a box where
+    # one checklist line cannot be checked, not a box that cannot run its suite.  The Network & wireless item
+    # refuses itself with this reason; the other 35 lines still get their verdicts.
+    NETWORK_SET=$(jq -r '.network.configured // true' "$REQ_LOG" 2>/dev/null || echo true)
+    if [[ "$NETWORK_SET" != "true" ]]; then
+        echo "WARNING: no test network is configured (network.ssid + network.psk), so the Network & wireless" >&2
+        echo "         item refuses itself: forgetting a network deletes the profile that held its key, so a" >&2
+        echo "         connect/forget test needs both from the hub. Set them on the hub's Settings page." >&2
+    fi
 fi
 
 # --- Names a file reads but never binds ---------------------------------------------------------

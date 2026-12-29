@@ -215,7 +215,12 @@ class TestTheBoxKeepsWhatTheHubDoesNotOwn:
         hub_document = {spec["path"].split(".")[0]: {} for spec in hubconfig.FIELDS}
         box_document = {"llm": {}, "resources": {}, "bluetooth": {"peer": "pi-5"}, "screenshot_tool": "x"}
         assert hubconfig.box_only_sections(hub_document, box_document) == ["bluetooth"]
-        assert hubconfig.HUB_OWNED_SECTIONS == {"llm", "resources", "artifacts", "screenshot_tool"}
+        # `network` joined this set on 2026-12-30 with the Network & wireless item, and that is the pin working as
+        # intended: adding a field cannot add a section a reviewer has not agreed the hub owns.  It belongs here
+        # because neither half of it is answerable on the box - forgetting a network deletes the profile that held
+        # its key, so the password only exists on the hub - and `bluetooth` stays out because a peer and its MAC
+        # are facts about the machine the cable is plugged into.
+        assert hubconfig.HUB_OWNED_SECTIONS == {"llm", "resources", "artifacts", "screenshot_tool", "network"}
 
     def test_an_unparseable_box_config_is_replaced_not_preserved(self, tmp_path):
         # `cat` of a truncated file yields junk; the merge treats it as absent so the hub's good document lands.

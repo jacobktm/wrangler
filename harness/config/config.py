@@ -34,6 +34,23 @@ def section(name: str) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def network_config() -> dict:
+    """The Wi-Fi network this suite is allowed to disconnect from: `ssid`, `psk`, and maybe `interface`.
+
+    These three arrive from the hub (`hub/config.py`'s `network.*` fields, delivered in the usual 0600 settings
+    push) and are never invented here, because none of them is answerable on the box.  Measured 2026-12-29:
+    forgetting a network **deletes the profile that held its key** (`802-11-wireless-security.psk-flags: 0 (none)`
+    while the lab's profile existed), so getting back in needs a password that no command on the box can read;
+    and which network the lab allows to be broken is a decision about the lab, not a fact about a machine.
+
+    Returns `{}` when nothing is configured.  A caller must then refuse the item and say so in the skip reason:
+    a checklist line about networking stays unchecked with a reason, rather than becoming a skip that reads like
+    a pass or a pass that never happened.
+    """
+    return {key: str(value) for key, value in sorted(section("network").items())
+            if key in ("ssid", "psk", "interface") and str(value or "")}
+
+
 def debug_artifacts() -> bool:
     """Keep every intermediate frame in the run bundle, not only the ones a verdict rests on.
 

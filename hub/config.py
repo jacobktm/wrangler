@@ -35,7 +35,9 @@ from pathlib import Path
 from typing import Any
 
 #: Field kinds: `text` (blank removes the key), `int` (validated range), `choice` (validated set),
-#: `secret` (never rendered, blank means "leave the stored one alone"), `ip` (validated as an address).
+#: `secret` (never rendered, blank means "leave the stored one alone"), `ip` (validated as an address),
+#: `ssid` (a Wi-Fi network name: a space is legal in one, a shell metacharacter is not, because every
+#: witness the network item runs goes through `shell=True`).
 #: `scope: "hub"` marks a field as the hub's own: not delivered to a box, and not overridable per host, because
 #: it describes the hub's side of the connection rather than anything a suite on that box reads.
 FIELDS: tuple[dict[str, Any], ...] = (
@@ -70,6 +72,34 @@ FIELDS: tuple[dict[str, Any], ...] = (
      "help": "true keeps working frames as well as witness frames; it costs bundle size and buries the "
              "evidence, so it is off unless a perception loop is being tuned.  Stored as a JSON true/false, "
              "because the box asks `bool(value)` and the string \"false\" is truthy in Python"},
+
+    # Written 2026-12-29 for the checklist's first line, "Able to disconnect from and connect to a network",
+    # which had been parked as "no runner that survives its own network being switched off".  Measured that
+    # day, the parking reason is only half right - `scripts/lab-run.sh` starts the driver under `nohup setsid`
+    # and every witness runs on the box, so a Wi-Fi flap costs the hub its watcher and its collect, not the run
+    # - and what is actually missing is a network the harness is told about.  It cannot be read off the box:
+    #
+    #   * forgetting a network **deletes the profile that held its secret** (the lab's own profile reads
+    #     `802-11-wireless-security.psk-flags: 0 (none)`), so any rejoin needs the password from outside;
+    #   * NetworkManager answers an ssh-driven write at `auth_admin_keep` (`nmcli general permissions` says
+    #     `settings.modify.system auth`, `enable-disable-wifi no`), while the desktop session is never asked -
+    #     so the GUI is the privileged actor and the harness's own rejoin needs the armed helper;
+    #   * the box cannot say which network is *allowed* to be broken, which is a decision about the lab.
+    #
+    # So a name, a password and (optionally) which radio to use are hub settings.  They are delivered to the
+    # box in the usual 0600 push, and the item refuses - rather than skipping quietly - when they are absent.
+    {"path": "network.ssid", "label": "Test Wi-Fi network name", "kind": "ssid", "default": "",
+     "help": "the network the Network & wireless item connects to, and forgets, by name in the visible list.  "
+             "With no name set the item states that this hub has not named a network, instead of pretending a "
+             "checklist line was checked"},
+    {"path": "network.psk", "label": "Test Wi-Fi network password", "kind": "secret", "pattern": "psk",
+     "default": "",
+     "help": "the test network's key, never a person's account password.  Stored on the hub, sent to the box in "
+             "the 0600 settings push, and kept out of every command line and run record: the rejoin hands it to "
+             "`nmcli --ask` on stdin, because `run_witness` records command text verbatim"},
+    {"path": "network.interface", "label": "Wi-Fi interface", "kind": "text", "default": "",
+     "help": "blank means the device NetworkManager itself calls `wifi`.  Set it when a box has more than one "
+             "radio, because the item refuses to act on a device it cannot name"},
 
     # Written 2026-12-28, when the hub gained a second physical network.  It has a lab link, a QA link and a
     # Wi-Fi link, all of which can reach a lab box, so "which wire carried this run's evidence" is no longer
@@ -192,6 +222,31 @@ _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 #: other than one file name at the remote end, is refused here rather than in an ssh error on a lab box.
 _DEB_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]*\.deb$")
 _BAD_VALUE = (" ", "\n", "\t", ";", "|", "&", "`", "$", "*", "<", ">", "\\", '"', "'")
+
+#: A Wi-Fi network name, as this project is willing to drive it.  802.11 allows 32 bytes of anything, and a
+#: lab's real scan contains names outside printable ASCII (`TestNet Rma 2.4` has a space; a phone hotspot
+#: name may hold emoji).  A name with a shell metacharacter would break or inject into a witness built with
+#: `shell=True`, and a name outside printable ASCII is read by tesseract unpredictably, so a network whose
+#: name needs either is not a test network: the page refuses it and says so rather than storing something the
+#: harness cannot aim at.  A space is legal and expected.
+#:
+#: The metacharacters are refused **inside the character class**, not only by the `_SSID_BAD` clause below, so
+#: this one regex is the whole rule: `harness/reboot/helper.py` validates the same field on the box with its own
+#: copy, and a pin that compares the two regexes is only meaningful if each one carries every part of the rule.
+#: `_SSID_BAD` stays because the message it produces names the reason a name was refused.
+_SSID_META = r";|&`$*<>\\\"'"
+_SSID_RE = re.compile(r"^(?!.*[" + _SSID_META + r"])[!-~ ]{1,32}$")
+_SSID_BAD = tuple(character for character in _BAD_VALUE if character != " ")
+#: A WPA2/WPA3 passphrase: 8-63 printable characters, no newline or tab, because the rejoin feeds it to
+#: `nmcli --ask` as **one stdin line** and a newline there is two answers, not one secret.
+#:
+#: Deliberately looser than a name: a real WPA key may contain `;` or `$`, and it never reaches a shell or an
+#: argument - the rejoin writes it to a subprocess's stdin.  Refusing characters a valid key can hold would
+#: lock the lab out of its own network for a reason that has nothing to do with safety.
+_PSK_RE = re.compile(r"^[\x21-\x7e ]{8,63}$")
+#: `pattern` names on field specs, so a secret can be validated without becoming a second kind - and
+#: `SECRET_PATHS` keeps being derived from `kind == "secret"`, which is what redaction is driven by.
+_PATTERNS = {"psk": (_PSK_RE, "a WPA passphrase is 8-63 printable characters, with no newline")}
 
 #: A dotted path into the document, one segment or more: `screenshot_tool` and `llm.ollama.model` are both
 #: real keys (the harness reads `config["screenshot_tool"]` at the top level), so a submission that looks like
@@ -406,17 +461,42 @@ def apply_fields(existing: dict[str, Any], submitted: dict[str, str], *,
         path, kind = spec["path"], spec["kind"]
         name = f"clear:{path}"
         if kind == "secret":
-            value = (submitted.get(path) or "").strip()
+            raw_secret = submitted.get(path) or ""
+            value = raw_secret.strip()
             if submitted.get(name):
                 put(document, path, None)
             elif value:
-                put(document, path, value)
+                # A secret is checked but never echoed: an error line is shown on a page and written to logs,
+                # and a password that appears in a validation message has leaked twice over.
+                pattern = _PATTERNS.get(spec.get("pattern") or "")
+                if raw_secret != value:
+                    errors.append(f"{spec['label']}: leading or trailing spaces are refused rather than "
+                                  f"trimmed, because the box would then use a password nobody typed")
+                elif pattern and not pattern[0].match(value):
+                    errors.append(f"{spec['label']}: refused - {pattern[1]}.  "
+                                  f"The value itself is not shown")
+                else:
+                    put(document, path, value)
             continue
         if path not in submitted:
             continue
         raw = (submitted[path] or "").strip()
         if raw == "":
             put(document, path, None)
+            continue
+        if kind == "ssid":
+            submitted_raw = submitted[path] or ""
+            if submitted_raw != submitted_raw.strip():
+                errors.append(f"{spec['label']}: a network name with leading or trailing spaces is refused, "
+                              f"not trimmed - the list on the screen has to be matched against this string "
+                              f"exactly")
+                continue
+            if not _SSID_RE.match(raw) or any(bad in raw for bad in _SSID_BAD):
+                errors.append(f"{spec['label']}: {raw!r} is not a name this harness can drive: 1-32 printable "
+                              f"characters, no shell metacharacters (every witness for this item runs through "
+                              f"a shell), and at most 32 characters because that is what 802.11 names")
+                continue
+            put(document, path, raw)
             continue
         if kind == "int":
             try:
@@ -523,6 +603,19 @@ def cross_field_errors(document: dict[str, Any]) -> list[str]:
     if provider and not address:
         errors.append(f"provider {provider!r} is selected but its address is empty: a run would fail in the "
                       f"locator, and the harness would blame the model for a settings mistake")
+    # A network the harness is allowed to disconnect from is named by a name **and** a way back in.  Measured
+    # 2026-12-29: forgetting a network deletes the profile that held its key (the lab's own profile reads
+    # `802-11-wireless-security.psk-flags: 0 (none)`), so a name with no password is a one-way door, and on the
+    # lab boxes - whose only uplink is Wi-Fi - a one-way door is a box nobody can reach, not a failed test.
+    ssid = str(dig(document, "network.ssid") or "")
+    psk = str(dig(document, "network.psk") or "")
+    if ssid and not psk:
+        errors.append(f"network name {ssid!r} is set but its password is not: forgetting a network deletes the "
+                      f"profile that held its key, so there is no way back in without it and the harness must "
+                      f"refuse the item")
+    if psk and not ssid:
+        errors.append("a network password is stored but no network name is: a secret with nothing to use it "
+                      "on is only a secret, and the item still has nothing to connect to")
     return errors
 
 

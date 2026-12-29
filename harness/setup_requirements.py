@@ -306,6 +306,48 @@ def config_endpoint(root: Path) -> dict:
             "complete": bool(host and port and model)}
 
 
+def network_setup(root: Path) -> dict:
+    """What config.json says about the network the Network & wireless item is allowed to use.
+
+    Reported, never blocking - and the difference matters.  A box with no test network configured is a box where
+    one checklist line cannot be checked, not a box that cannot run its suite, so this lands in its own report key
+    rather than in `missing`: `pytest.sh` treats a missing entry of kind `config` as a reason to refuse the whole
+    run, and that would turn a lab decision ("no second network was set up today") into zero results for the other
+    35 lines.  The item itself refuses, with these words in its skip reason.
+
+    The pair is read from the file rather than from `harness.config.config.network_config` because a preflight runs
+    before the package is on `sys.path` in some callers, and because the preflight's job is to describe the file as
+    it is: an absent section and an empty one are different readings and are reported differently.  The password is
+    named as present or absent and never printed.
+    """
+    path = root / "config.json"
+    if not path.is_file():
+        return {"present": False, "configured": False,
+                "reason": "no config.json, so no test network is named"}
+    import json
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        return {"present": True, "parses": False, "configured": False, "reason": str(error)}
+    network = data.get("network") or {}
+    ssid = str(network.get("ssid") or "")
+    psk = str(network.get("psk") or "")
+    if not ssid and not psk:
+        reason = ("no `network` section: the Network & wireless item has no network to connect to and no key to "
+                  "rejoin with - forgetting a network deletes the profile that held its key, so a name without a "
+                  "password is a one-way door")
+    elif not ssid:
+        reason = "`network.psk` is set with no `network.ssid`: a key with no network named is nothing to connect to"
+    elif not psk:
+        reason = ("`network.ssid` is set with no `network.psk`: the item could disconnect and would have no way "
+                  "back in")
+    else:
+        reason = ""
+    return {"present": True, "parses": True, "ssid": ssid, "password_set": bool(psk),
+            "interface": str(network.get("interface") or ""), "configured": bool(ssid and psk), "reason": reason}
+
+
 def session_environment() -> dict:
     """The variables that locate a desktop session, and what is missing."""
     wayland = os.environ.get("WAYLAND_DISPLAY", "")
@@ -329,9 +371,10 @@ def verify(suites: tuple[str, ...] = (), root: Path | None = None) -> dict:
         requirements.extend(SUITES.get(suite, ()))
     endpoint = config_endpoint(root)
     session = session_environment()
+    network = network_setup(root)
 
     report = {"suites": list(suites), "ok": True, "missing": [], "missing_optional": [],
-              "cannot_run": [], "endpoint": endpoint, "session": session, "checked": []}
+              "cannot_run": [], "endpoint": endpoint, "session": session, "network": network, "checked": []}
     for requirement in requirements:
         problems, notes = [], []
         for command in requirement.commands:
@@ -425,6 +468,12 @@ def main(argv: list[str] | None = None) -> int:
         print("session: wayland=%r x11=%r missing=%s"
               % (report["session"]["wayland"], report["session"]["x11"],
                  report["session"]["missing"] or "none"))
+        # Stated, not treated as a failure: a box with no test network is a box where one checklist line has
+        # nothing to connect to, and every other line still deserves its result.
+        network = report["network"]
+        print("test network: %s"
+              % ("%s (password stored)" % network["ssid"] if network.get("configured")
+                 else "NOT CONFIGURED - %s" % network.get("reason")))
         for entry in report["missing"]:
             print("MISSING  %-24s %s" % (entry["name"], "; ".join(entry["problems"])))
             print("         -> %s" % entry["why"])
