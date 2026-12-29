@@ -1243,7 +1243,9 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
         "run_id": None, "host": host, "suite": suite, "selection": tests or None,
         "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "finished": None,
         "submitted_by_job": job["id"], "steps": [], "versions": {}, "versions_raw": "",
-        "versions_command": version_evidence_text(), "run_status": "unknown", "dut_config": {},
+        "versions_command": (version_evidence_text(builds.packages_for(suite)) if suite in builds.SUITE_SUBJECT
+                             else version_evidence_text()),
+        "run_status": "unknown", "dut_config": {},
         "link": {"wanted": link["wanted"], "used": link["used"], "device": link.get("device"),
                  "note": link["note"]},
         "checklist": _checklist_record(repo),
@@ -1305,8 +1307,14 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
         meta["run_status"] = (manifest or {}).get("status", "unknown")
         meta["summary"] = (manifest or {}).get("summary") or {}
 
-    raw, parsed = version_evidence(host, user, options=options)
+    packages = builds.collect_packages(suite)
+    raw, parsed = version_evidence(host, user, packages=packages, options=options)
     meta["versions_raw"], meta["versions"] = raw, parsed
+    # The command is recorded as the one that was actually run.  Before 2026-12-30 every collect asked one global
+    # list - eight COSMIC packages plus system76-power - and a cosmic-settings run page then carried verdicts about
+    # packages that suite never touched.  Asking the suite's own packages also means a missing `system76-power`
+    # block is no longer printed on a COSMIC page as a collection gap.
+    meta["versions_command"] = version_evidence_text(packages) if packages else version_evidence_text()
     # Which machine this run came off, from the machine.  Asked in the same breath as the versions because both are
     # facts about the box the run just ran on, and both outlive this run: the version is what the verdicts describe
     # and the model is who described them.  Both lab boxes call themselves `pop-os` (measured), so an address is
@@ -1383,12 +1391,17 @@ def recover_run(store: Store, job: dict[str, Any]) -> dict[str, Any]:
     log_pull = run_command(["rsync", "-a", "-c", "-e", rsync_transport(options),
                             f"{target}:logs/{log_name}.log", str(dest) + "/run.log"], timeout=300)
     manifest = store.read_manifest(job["host"], run_id)
-    raw, parsed = version_evidence(job["host"], job.get("user") or "system76", options=options)
+    # Same rule as the normal collect: a run record asks about its own suite's packages, so a recovered
+    # cosmic-settings run does not arrive carrying a system76-power block it never claimed.
+    from hub import builds
+    packages = builds.collect_packages(str(job.get("suite") or ""))
+    raw, parsed = version_evidence(job["host"], job.get("user") or "system76", packages=packages, options=options)
     meta = {"run_id": run_id, "host": job["host"], "suite": job.get("suite"), "started": None,
             "finished": None, "submitted_by_job": job["id"], "recovered": True,
             "steps": [{"step": "recover", "rc": pull["rc"], "tail": pull["output"][-500:]},
                       {"step": "log", "rc": log_pull["rc"], "tail": log_pull["output"][-200:]}],
-            "versions": parsed, "versions_raw": raw, "versions_command": version_evidence_text(),
+            "versions": parsed, "versions_raw": raw,
+            "versions_command": version_evidence_text(packages) if packages else version_evidence_text(),
             "run_status": (manifest or {}).get("status", "unknown"),
             "summary": (manifest or {}).get("summary") or {}}
     store.save_run(job["host"], run_id, meta)

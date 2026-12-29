@@ -662,3 +662,42 @@ class TestTheSelectionFieldMeansWhatTheWorkerDoes:
                                                "the attribute is single-quoted in the source, so demanding "
                                                "&quot; here pinned my own assumption about escaping, not what "
                                                "the code emits (measured at the deploy gate, 2026-12-29)")
+
+
+class TestTheAskListIsTheSuitesOwn:
+    """Which packages a run record asks `apt-cache policy` about, and the one package list a suite may claim.
+
+    Asked on 2026-12-30, from a deployed cosmic-settings run page that listed `cosmic-panel` and `system76-power`
+    among the run's packages: "this is the cosmic-settings tests so it should not be mentioning cosmic-panel or
+    system76-power".  The hub had asked every run the same global list, so the page was reporting a collection
+    choice as if it were the run's subject.  Fixing only the page would have left new records wrong, so the fix is
+    in what gets asked - which is why this pin reads the collect sources, not just the table.
+    """
+
+    def test_a_cosmic_settings_run_asks_its_subject_and_its_daemon(self):
+        assert builds.subject_for("cosmic-settings") == "cosmic-settings"
+        assert builds.context_for("cosmic-settings") == CONTEXT, \
+            "the daemon is the one package with a measured reason to be beside the settings app"
+        assert builds.packages_for("cosmic-settings") == ("cosmic-settings", "cosmic-settings-daemon")
+
+    def test_a_power_run_asks_only_about_power(self):
+        assert builds.packages_for("system76-power") == ("system76-power",)
+
+    def test_an_unknown_suite_asks_the_general_list_rather_than_a_guess(self):
+        """`packages_for` guesses for an unknown suite; a collect must not write that guess into a record."""
+        assert builds.collect_packages("cosmic-settings") == builds.packages_for("cosmic-settings")
+        assert builds.collect_packages("bluetooth") is None, \
+            "None means the store's general list: a record naming guessed packages would present a guess as an ask"
+
+    def test_the_collects_ask_the_suites_packages_and_record_that_command(self):
+        """Both places a run record's version block comes from, and the hand-run collect."""
+        from pathlib import Path
+        repo = Path(__file__).resolve().parents[1]
+        for name in ("hub/worker.py", "hub/cli.py"):
+            source = (repo / name).read_text()
+            assert "collect_packages" in source, f"{name} builds a run record without scoping the ask to its suite"
+            assert "version_evidence(host, user, options=options)" not in source \
+                and "version_evidence(host, user)" not in source, \
+                f"{name} still has a collect that asks the global list for a suite run"
+            assert "version_evidence_text(packages) if packages" in source, \
+                "the command recorded is the command run, not the hub's default one"

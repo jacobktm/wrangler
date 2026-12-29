@@ -48,9 +48,17 @@ SUITE_SUBJECT: dict[str, str] = {"cosmic-settings": "cosmic-settings", "system76
 #: `cosmic-settings 1.12.0~1798041764~24.04~93fdf5e` sits beside
 #: `cosmic-settings-daemon 1.12.0~1797612346~24.04~966416c`, and those stamps differ by design - each package is
 #: stamped from its own build.  Judging the daemon against the app's declaration would refuse runs on a box that
-#: is exactly right, and a check that cries wolf is worse than no check.  They are recorded because "the app is
-#: this build, and beside it sits this daemon" is the claim a reviewer actually reads.
-SUITE_CONTEXT: dict[str, tuple[str, ...]] = {"cosmic-settings": ("cosmic-settings-daemon", "cosmic-panel"),
+#: is exactly right, and a check that cries wolf is worse than no check.  It is recorded because "the app is this
+#: build, and beside it sits this daemon" is the claim a reviewer actually reads: the settings app talks to that
+#: daemon, so its build is part of what a verdict was produced by.
+#:
+#: Nothing else is here.  `cosmic-panel`, `cosmic-comp`, `cosmic-launcher`, `cosmic-applets` and `system76-power`
+#: were in the list the hub asked every run, which put them on a cosmic-settings run page as though the run were a
+#: claim about them - and asked on 2026-12-30, that was the complaint: "this is the cosmic-settings tests so it
+#: should not be mentioning cosmic-panel or system76-power".  A package with no measured role in the suite's claim
+#: is not context, and the cheapest honest fix is to stop asking about it: `packages_for` is what the preflight,
+#: the collect and the branch probe all ask, so a suite now asks about its subject and its daemon and nothing else.
+SUITE_CONTEXT: dict[str, tuple[str, ...]] = {"cosmic-settings": ("cosmic-settings-daemon",),
                                              "system76-power": ()}
 
 
@@ -120,6 +128,18 @@ def context_for(suite: str) -> tuple[str, ...]:
 def packages_for(suite: str) -> tuple[str, ...]:
     """Everything to ask `apt-cache policy` about: the subject first, then its context."""
     return (subject_for(suite),) + context_for(suite)
+
+
+def collect_packages(suite: str) -> tuple[str, ...] | None:
+    """What a **run record** should ask about, or None to ask the store's general list.
+
+    The difference from :func:`packages_for` is the unknown suite.  `packages_for` is used by the preflight and the
+    install steps, where a suite has already been chosen and a guess is harmless; a collect that guesses would
+    write a `versions_command` naming packages this run's suite never claimed, and a page quoting that command would
+    present the guess as the question that was asked.  None means "the suite is not one this hub has a table for":
+    the collect then asks the broad list and the page says which packages are not part of the claim.
+    """
+    return packages_for(suite) if suite in SUITE_SUBJECT else None
 
 
 def version_tail(version: str) -> str:

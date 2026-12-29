@@ -34,7 +34,13 @@ def collect(store: Store, target: str, run_id: str, *, log_name: str | None = No
         subprocess.run(["rsync", "-a", "-c", f"{target}:logs/{log_name}.log", str(dest) / "run.log"],
                        capture_output=True, text=True)
     manifest = store.read_manifest(host, run_id) or {}
-    raw, parsed = version_evidence(host, user)
+    # The suite is read from the bundle before the versions are asked, because the question should match the run:
+    # a hand-run `cosmic-settings` bundle gets `apt-cache policy cosmic-settings cosmic-settings-daemon`, not the
+    # hub's whole COSMIC-plus-power list.  An unknown suite asks the general list rather than a guessed one.
+    from hub import builds
+    suite = str((manifest.get("metadata") or {}).get("suite") or "")
+    packages = builds.collect_packages(suite)
+    raw, parsed = version_evidence(host, user, packages=packages)
     (store.run_dir(host, run_id) / "versions.txt").write_text(raw, encoding="utf-8")
     identity_raw, identity = machine_facts(host, user)
     store.save_machine(host, {"host": host, **identity, "command": MACHINE_FACTS_COMMAND,
@@ -43,7 +49,8 @@ def collect(store: Store, target: str, run_id: str, *, log_name: str | None = No
             "collected": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "run_status": manifest.get("status"),
             "summary": manifest.get("summary") or {}, "selection": (manifest.get("metadata") or {}).get("args"),
             "suite": (manifest.get("metadata") or {}).get("suite"),
-            "versions": parsed, "versions_raw": raw, "versions_command": version_evidence_text(),
+            "versions": parsed, "versions_raw": raw,
+            "versions_command": version_evidence_text(packages) if packages else version_evidence_text(),
             "machine": identity, "machine_raw": identity_raw, "machine_command": MACHINE_FACTS_COMMAND,
             "rsync_rc": pulled.returncode, "rsync_tail": pulled.stdout[-400:]}
     store.save_run(host, run_id, meta)

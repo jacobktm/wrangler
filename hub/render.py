@@ -1068,6 +1068,192 @@ def _left_on_line(meta: dict[str, Any]) -> str:
             'from the box&#39;s own answer.</p>')
 
 
+def _subject_of_run(store: Store, host: str, meta: dict[str, Any]) -> tuple[str, str]:
+    """The package this run's verdicts are a claim about, and in plain words how that name was arrived at.
+
+    Three sources, ordered by how directly they speak about **this** run, and the page says which one it used:
+
+    * the run's own build check (`build.subject`) - the strongest, because it is in the record;
+    * this hub's settings for the run's suite and side, which is a plan the box was never compared against when
+      the run carries no build check;
+    * the harness's table for the suite, which is a convention and is labelled as one.
+
+    `builds.subject_for()` deliberately answers for an unknown suite with a guess, so it is not used here by
+    that route: an unknown suite gets the empty string and a sentence saying nothing names this run.  A label
+    guessed onto a run is how a run starts to claim it tested a package it never touched.
+
+    The second value is **plain text**, not markup: it is passed to `banner()`, which escapes its argument, and
+    to `facts()`, which does not - so it is built without markup or entities and each call site escapes what it
+    needs.  A string that is half-markup is how a page ends up printing `&lt;code&gt;`.
+    """
+    from hub import builds
+
+    build = meta.get("build") if isinstance(meta.get("build"), dict) else {}
+    subject = str(build.get("subject") or "")
+    if subject:
+        return subject, "named by this run's own build check"
+    suite = str(meta.get("suite") or "not recorded")
+    side = str(build.get("side") or builds.side_of(meta))
+    package = str(builds.declared(store.load_config(), suite, side, host=host).get("package") or "")
+    if package:
+        return package, (f"named by this hub's settings for suite {suite} on {builds.SIDE_LABEL[side]}; this run "
+                         "carries no build check, so that declaration was never compared with the box's answer")
+    if suite in builds.SUITE_SUBJECT:
+        return builds.SUITE_SUBJECT[suite], (f"named only by the harness's table for suite {suite} - neither this "
+                                             "run's record nor this hub's settings do")
+    return "", "nothing names a package for this run"
+
+
+def _archive_text(origin: dict[str, Any]) -> str:
+    """One origin line of an `apt-cache policy` version table, in the words a reviewer checks it in."""
+    uri = str(origin.get("uri") or origin.get("origin") or "")
+    if not uri:
+        return "an archive line the hub could not read"
+    bits = [f'<code>{esc(uri)}</code>']
+    if origin.get("suite"):
+        bits.append(esc(str(origin["suite"])))
+    if origin.get("arch"):
+        bits.append(esc(str(origin["arch"])))
+    bits.append(f'priority {esc(origin.get("priority"))}')
+    return " ".join(bits)
+
+
+def _package_state(store: Store, host: str, meta: dict[str, Any]) -> str:
+    """What the box's version block says about the package under test, in a form a person can read.
+
+    The block used to be reachable only as the verbatim `apt-cache policy` dump at the bottom of the page, where
+    the package a run is about sits in an alphabetical list of eight - asked on 2026-12-30 about exactly that
+    screenshot: "this really needs to show data for the package actually being tested".  The dump stays, verbatim,
+    because it is the evidence; what is added above it is the reading of it: the subject first, then the version
+    table the box's own lists returned - installed versus candidate, the priority numbers, and which archive
+    offers what.
+
+    Nothing here is inferred.  Every line comes from `parse_apt_policy` applied to the bytes the box sent, and the
+    four things it cannot say are said instead: no version block collected, the block mentions no such package,
+    the version table is unreadable, and no source names this run's package.
+    """
+    from hub import builds
+
+    versions = meta.get("versions") if isinstance(meta.get("versions"), dict) else {}
+    raw = str(meta.get("versions_raw") or "")
+    command = str(meta.get("versions_command") or "")
+    asked = f' by <code>{esc(command)}</code>' if command else ""
+    if not versions:
+        if raw.strip():
+            lines = len(raw.splitlines())
+            return (f'<p class=note>The box answered{asked} and the hub could not read a package out of '
+                    f'{lines} line{"" if lines == 1 else "s"} of it.  The answer is kept verbatim under '
+                    '<b>Raw records</b>, and nothing is inferred from it here.</p>')
+        return (f'<p class=note>No version block in this run&#39;s record: the box was never asked what it was '
+                'running, or the answer did not survive the collect.  Which build produced these verdicts is '
+                'therefore not in this record - a gap in what the hub collected, not a fact about the box.</p>')
+
+    subject, provenance = _subject_of_run(store, host, meta)
+    count = f'{len(versions)} package{"" if len(versions) == 1 else "s"}'
+    out: list[str] = [f'<p class=note>The box was asked{asked}, and answered about {count}.  Read here with the '
+                      'package this run is a claim about first; the verbatim answer, in the order the box gave '
+                      'it, is under <b>Raw records</b>.  Whether the box matched what this hub declared is the '
+                      'build block above; this section is the box&#39;s own state, and what its lists would '
+                      'offer it.</p>']
+
+    if not subject:
+        out.append('<p class=note><b>No package is named for this run</b>, so nothing below can be marked as the '
+                   'one its verdicts describe.  This run has no build record, this hub declares no target package '
+                   'for its suite, and its suite is not one the harness has a table for.</p>')
+    elif subject not in versions:
+        out.append(banner("The version block does not mention the package this run is about",
+                          f"{subject} ({provenance}) is not among the {count} in the box's answer.  That is what "
+                          "the box reported back; it is not proof the package is absent from the box, and it is "
+                          "why the verbatim answer below is the thing to check."))
+    else:
+        block = versions[subject] or {}
+        installed = str(block.get("installed") or "")
+        candidate = str(block.get("candidate") or "")
+        commit = str(block.get("commit") or "")
+        out.append(f"<h3><code>{esc(subject)}</code> - the package this run&#39;s verdicts describe</h3>")
+        out.append(facts([
+            ("installed on that box", f'<code>{esc(installed)}</code>' if installed
+             else '<span class=note>the block does not state an installed version</span>'),
+            ("candidate - what a plain install would pick", f'<code>{esc(candidate)}</code>' if candidate
+             else '<span class=note>the block does not state a candidate</span>'),
+            ("commit the version names", f'<code>{esc(commit)}</code>' if commit
+             else '<span class=note>no commit tail in this version, so the commit was never checked</span>'),
+            ("how the package for this run was named", esc(provenance)),
+        ]))
+        entries = block.get("versions") or []
+        if not entries:
+            out.append('<p class=note>The hub cannot read this package&#39;s version table from the answer - the '
+                       'rows are not the shape <code>parse_apt_policy</code> was written against.  <b>&#34;Cannot '
+                       'read it&#34; is not &#34;nothing offers it&#34;</b>: the verbatim block under <b>Raw '
+                       'records</b> is the record, and a job that needed one of these versions would refuse rather '
+                       'than install a guess.</p>')
+        else:
+            rows = [[f'<code>{esc(entry.get("version"))}</code>',
+                     "<b>installed</b>" if entry.get("installed") else '<span class=note>on the lists, not '
+                                                                       'installed</span>',
+                     f'<span class=n>{esc(entry.get("priority"))}</span>',
+                     "; ".join(_archive_text(origin) for origin in (entry.get("origins") or []))
+                     or '<span class=note>no archive line the hub could read for this version</span>',
+                     # The commit tail of *that* version, so the two sides of a pair can be told apart in this one
+                     # table without reading a full version string off the screen.
+                     (f'<code>{esc(parse_version_commit(str(entry.get("version") or "")))}</code>'
+                      if parse_version_commit(str(entry.get("version") or ""))
+                      else '<span class=note>no commit tail</span>')]
+                    for entry in entries]
+            out.append(table(["version this box's lists offer", "", "priority", "offered by", "its commit"],
+                             rows, compact=True))
+            other_versions = [entry for entry in entries if not entry.get("installed")]
+            if other_versions:
+                out.append(f'<p class=note>The box&#39;s own lists offer '
+                           f'{len(other_versions)} other version{"s" if len(other_versions) != 1 else ""} of this '
+                           'package.  Which one <code>apt</code> installs is decided by the priority '
+                           'numbers above, not by which string is newest - and moving a box to one of them is '
+                           f'what the install steps on <a href=/start>Start a run</a> do, never this page.</p>')
+            else:
+                out.append('<p class=note>Nothing else in the box&#39;s answer offers another version of this '
+                           'package, so the box is on the only version its own lists know about.</p>')
+
+    suite = str(meta.get("suite") or "")
+    context = list(builds.context_for(suite)) if suite in builds.SUITE_SUBJECT else []
+    beside = [(name, info) for name, info in sorted(versions.items())
+              if name != subject and name in context]
+    # Everything else in the answer belongs to no claim this run makes.  New records cannot contain any - the
+    # collect now asks the suite's own packages (`builds.collect_packages`) - but records collected before
+    # 2026-12-30 were all asked the same eight-package list, so an old run still carries `cosmic-panel`,
+    # `cosmic-comp` and `system76-power`.  They are named, folded, and not tabled: deleting them from the page
+    # would misdescribe what was collected, and showing them as rows is what made a cosmic-settings run look like
+    # a claim about the power daemon.
+    unrelated = [name for name in sorted(versions) if name != subject and name not in context]
+    if beside:
+        rows = []
+        for name, info in beside:
+            state = info or {}
+            rows.append([f'<code>{esc(name)}</code>',
+                         "beside the subject, never judged",
+                         f'<code>{esc(state.get("installed"))}</code>' if state.get("installed")
+                         else '<span class=note>not installed</span>',
+                         f'<code>{esc(state.get("candidate"))}</code>' if state.get("candidate")
+                         else '<span class=note>not stated</span>',
+                         f'<code>{esc(state.get("commit"))}</code>' if state.get("commit")
+                         else '<span class=note>no commit tail</span>'])
+        out.append("<h3>The packages beside the subject</h3>")
+        out.append(table(["package", "what it is here", "installed", "candidate", "its commit"], rows, compact=True))
+        out.append('<p class=note>Each of these is stamped from its own build: the app&#39;s version and the '
+                   'daemon&#39;s differ by design, which is why only the package named above is judged against a '
+                   'declaration.  A context package is recorded because &#34;the app is this build and beside it '
+                   'sits this daemon&#34; is the claim a reviewer reads.</p>')
+    if unrelated:
+        out.append(f'<details><summary>{len(unrelated)} package'
+                   f'{"s" if len(unrelated) != 1 else ""} in this answer that are not part of this suite&#39;s claim'
+                   f'</summary><p class=note>This run was collected by a hub that asked every run the same list of '
+                   'packages.  They are named here because that is what the record contains, and kept out of the '
+                   'tables above because this run&#39;s verdicts are a claim about '
+                   f'<code>{esc(subject)}</code>{", and the packages beside it" if context else ""}, not about these.  '
+                   'A collect now asks only the suite&#39;s own packages, so newer records do not carry them.</p>'
+                   f'<p class=mono>{esc(", ".join(unrelated))}</p></details>')
+    return "".join(out)
+
+
 def _provisioning_cell(meta: dict[str, Any]) -> str:
     """Which machine this bundle came from: the overlay the box said it was running."""
     record = meta.get("provisioning") if isinstance(meta.get("provisioning"), dict) else {}
@@ -2159,6 +2345,13 @@ def run(store: Store, host: str, run_id: str) -> str:
                     + ", ".join(f'<code>{esc(path)}</code>' for path in profile["host_overrides"])
                     + '. Everything else came from the universal defaults.</p>')
 
+    # ---- the package the verdicts describe, read out of the box's own version answer.  Asked on 2026-12-30 about
+    # the raw `apt-cache policy` dump at the bottom of this page: "this really needs to show data for the package
+    # actually being tested".  The dump stays verbatim - it is the evidence - and what the page now shows here is
+    # the reading of it, with the subject first and the absences spelled out.
+    body.append("<h2>The package these verdicts describe, on that box</h2>")
+    body.append(_package_state(store, host, meta))
+
     # ---- items, each with its evidence one click away
     body.append("<h2>Items in this run</h2>")
     if tests:
@@ -2233,7 +2426,8 @@ def run(store: Store, host: str, run_id: str) -> str:
     body.append("<h2>Raw records</h2>")
     body.append(_raw("Versions and package state on the box",
                      meta.get("versions_command"), meta.get("versions_raw"),
-                     "collected from the box after the run"))
+                     "collected from the box after the run, verbatim and in the order the box gave them; the "
+                     "reading of it, with the package under test first, is in the section above"))
     body.append(_raw("Driver output", f'tail -f logs/{meta.get("run_name")}.log while it ran',
                      meta.get("driver_tail"),
                      "the launching driver's own output; a silent stretch is normal while a probe stream is "
