@@ -4,13 +4,13 @@ Everything asserted here starts from what was measured on 10.17.90.120 (24.04, c
 checklist's wording:
 
 * the Applications page lists rows only; the Terminal control is one level down on **Default Applications**
-  (stored `active_page` `default-apps`).  Its picker and its geometry were walked with the key as witness
-  (`probes/applications_page.py --picker`, 2026-12-29): the page's Terminal row shows a value word near
-  y 705; opening the picker adds three more `Terminal` words - y ~747 (`COSMIC Terminal`, clicking it
-  writes `{Terminal: "cosmic-term"}`), y ~783 (the GNOME item, illegible to OCR as `{$_] Terminal`) and
-  y ~819 (`Terminal Preferences`).  The word `Terminal Preferences` is the only reading both runs agreed
-  on, so it - not the value phrase - witnesses whether the popup is open; the value word itself reads
-  `COSMIC Terminal` in one run and `Terminal §@` in the next because the icon fuses into it;
+  (stored `active_page` `default-apps`).  Its geometry was walked with the key as witness
+  (`probes/applications_page.py --picker`, 2026-12-29): the page's Terminal row carries a value word near
+  y 705, and opening the picker adds `Terminal` words that exist only while it is open - the one at y ~747
+  wrote `{Terminal: "cosmic-term"}`, so it is COSMIC's item.  The word `Terminal Preferences` was the only
+  reading two runs agreed on, so it - not the value phrase - witnesses that the popup is open; the value
+  word itself reads `COSMIC Terminal` in one run and `Terminal §@` in the next because the icon fuses
+  into it, and the GNOME item's own label is illegible to OCR (`{$_] Terminal`);
 * choosing the GNOME item writes one key - `com.system76.CosmicSettings.Shortcuts/v1/system_actions`
   containing `{"Terminal": "gnome-terminal"}` - and **nothing else**: no xdg change, because `xdg-settings`
   answers usage text, rc=1, on this desktop.  The old checklist witness (xdg) is the wrong instrument;
@@ -108,52 +108,60 @@ def _choose_terminal_item(settings, choose: str, contents: dict) -> dict:
     This replaces a phrase anchor that failed twice from two directions.  The picker walk
     (`probes/applications_page.py --picker`, 2026-12-29, key witness in its own words) measured:
 
-    * the row's value word sits at page y ~705; opening the popup adds three more `Terminal` words at
-      y ~747, ~783, ~819 - **new words that exist only while the popup is open**;
-    * the first popup item (y747) is `COSMIC Terminal` - clicking it writes
+    * the row's value word sits at page y ~705; opening the popup adds more `Terminal` words (that run:
+      y ~747, ~783, ~819) that exist **only while the popup is open**;
+    * the item at y ~747 is `COSMIC Terminal`: clicking its center wrote
       `system_actions = {Terminal: "cosmic-term"}`;
-    * the third (y819) is `Terminal Preferences`; the middle one (y783) is the GNOME item, whose label
-      OCR cannot read (`{$_] Terminal`);
-    * the word-aim `act("Terminal", below=...)` CAN hit y783 (one probe act wrote gnome-terminal from
-      it) and CAN also dismiss the popup without selecting (run 20261229T093223Z-f07966: the popup's
-      own repaint in the effect box, `config keys 0`).
+    * clicking the page's own row word (y ~705) wrote nothing, and in the failed job the phrase anchor
+      clicked a point that dismissed the popup - its effect box showed the popup's own repaint while
+      `config keys 0` (run 20261229T093223Z-f07966);
+    * which of the remaining lines is the GNOME item was **not** settled by that walk - it stopped at the
+      first hit - though an earlier probe act (`below="Text Editor"`) did write `gnome-terminal`.  The key
+      decides during this test's own attempts, and the trail records what each click wrote.
 
-    So: diff the positioned words against the pre-open reading, treat the NEW `Terminal` boxes as the
-    popup's items in y order, click each one's center with `click_at`, and read the key after every
-    click.  `choose="gnome"` accepts a key naming something other than cosmic-term; `choose="cosmic"`
-    accepts cosmic-term.  Each attempt restores the snapshot first, so one click's write never
+    So: read the page's word boxes **before** opening; after opening, the popup's items are the `Terminal`
+    words at positions that were not there before (word text alone cannot tell them apart - the row's own
+    label says `Terminal` too), and a band carrying the readable word `Preferences` is the settings
+    launcher, not a choice, so it is skipped.  Each candidate gets its own re-open and re-measure, because
+    the popup closes after every click.  The click's own report is ignored; the key is read afterwards and
+    decides: `choose="cosmic"` accepts a key naming cosmic-term, anything else counts as a hit for
+    `choose="gnome"`.  The config snapshot is restored before each attempt so one click's write never
     contaminates the next candidate's witness.
     """
-    before_words = {w["word"].lower() for w in settings.positioned_words(
-        item_id=f"{CHORD_ITEM}.before").get("words", [])}
+    pre_open = settings.positioned_words(item_id=f"{CHORD_ITEM}.before").get("words", [])
+    pre_bands = {(w["box"][1] // 12, w["box"][0] // 12) for w in pre_open}
     trail = []
-    for attempt in range(3):
+    probed = set()
+    for attempt in range(4):
         opened, attempts = _open_picker(settings)
         if not opened:
             trail.append({"attempt": attempt, "opened": False, "attempts": attempts})
             continue
-        reading = settings.positioned_words(item_id=f"{CHORD_ITEM}.items")
-        new_terminal_words = [w for w in reading.get("words", [])
-                              if w["word"].lower().startswith("terminal")
-                              and w["word"].lower() not in before_words]
-        targets = sorted({(w["box"][1] // 12, tuple(w["box"])) for w in new_terminal_words})
+        reading = settings.positioned_words(item_id=f"{CHORD_ITEM}.items").get("words", [])
+        line_words: dict[int, list[str]] = {}
+        for word in reading:
+            line_words.setdefault(word["box"][1] // 12, []).append(word["word"].lower())
+        fresh = sorted({(w["box"][1] // 12, tuple(w["box"])) for w in reading
+                        if w["word"].lower().startswith("terminal")
+                        and (w["box"][1] // 12, w["box"][0] // 12) not in pre_bands
+                        and PICKER_MARK not in line_words.get(w["box"][1] // 12, [])})
         trail.append({"attempt": attempt, "opened": True,
-                      "new_terminal_boxes": [list(b) for _, b in targets]})
-        if not targets:
-            continue
-        for band, box in targets:
-            restore_config_contents(CONFIG_ROOT, contents[CONFIG_ROOT])
-            point = (box[0] + box[2] // 2, box[1] + box[3] // 2)
-            settings.click_at(point, item_id=f"{CHORD_ITEM}.choose", note=f"item-band{band}")
-            stored = read_config_value(CONFIG_ROOT, SHORTCUTS_KEY) or ""
-            wrote = bool(stored)
-            hit = (("cosmic-term" in stored) if choose == "cosmic"
-                   else (wrote and "cosmic-term" not in stored))
-            trail.append({"clicked": list(point), "stored": stored[:120], "hit": hit})
-            if hit:
-                return {"ok": True, "stored": stored, "trail": trail}
-            if not wrote:
-                break  # the click dismissed the popup; re-open and take the next candidate
+                      "popup_terminal_boxes": [list(b) for _, b in fresh]})
+        pending = [item for item in fresh if item[0] not in probed]
+        if not pending:
+            break
+        band, box = pending[0]
+        probed.add(band)
+        restore_config_contents(CONFIG_ROOT, contents[CONFIG_ROOT])
+        point = (box[0] + box[2] // 2, box[1] + box[3] // 2)
+        settings.click_at(point, item_id=f"{CHORD_ITEM}.choose", note=f"item-band{band}")
+        stored = read_config_value(CONFIG_ROOT, SHORTCUTS_KEY) or ""
+        wrote = bool(stored)
+        hit = (("cosmic-term" in stored) if choose == "cosmic"
+               else (wrote and "cosmic-term" not in stored))
+        trail.append({"clicked": list(point), "band": band, "stored": stored[:120], "hit": hit})
+        if hit:
+            return {"ok": True, "stored": stored, "trail": trail}
     return {"ok": False, "stored": None, "trail": trail}
 
 

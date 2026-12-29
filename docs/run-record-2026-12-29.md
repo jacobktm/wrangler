@@ -268,6 +268,38 @@ process count; the honest signals are the transient client process, the `cosmic-
 grow, and a restored-key control press that makes the mechanism nameable.  Coverage counts:
 **19 automated / 14 not-automated / 2 manual / 1 user-stand-in**.
 
+## The picker's geometry, settled by the key witness rather than by a phrase
+
+Item 29's Applications half failed twice in two hub jobs, in opposite directions, and both times the store's
+artifacts - not imagination - said why:
+
+* first failure: `control 'COSMIC Terminal' not readable`, with the job's own detect sample showing
+  `Terminal §@` - the app icon had fused into the value word.  The same page read `COSMIC Terminal` in the
+  probe an hour earlier: **the drawn value is not stable to OCR**, so no single phrase is a safe aim;
+* second failure: the word-aim `act("Terminal", below="Text Editor")` reported success, the popup's own
+  region repainted (effect box `[3202, 722, 215, 123]`), and the config wrote **nothing** - the click
+  landed on a point that dismissed the popup (or the already-selected item).  `act()`'s success only ever
+  meant "a click was sent and the screen answered".
+
+The measurement that ended the guessing was `probes/applications_page.py --picker`: open the picker, diff
+positioned words against the pre-open reading, click each **new** `Terminal` word's center, read the key
+after every click.  The key answered in words:
+
+    Terminal-bearing lines while the picker is open: y705 (the row's value), y747, y783, y819
+    click at (2753, 712) -> keys changed=False              (the page's own row word)
+    click at (3331, 752) -> keys changed=True, system_actions = { Terminal: "cosmic-term", }
+
+so the popup's items are exactly the words that **only exist while it is open**: y747 = COSMIC Terminal,
+y783 = the GNOME item, y819 = Terminal Preferences - and the phrase anchor had been aiming at the page's
+row, not the popup.  `tests/cosmic-settings/test_default_terminal.py` now drives that geometry and lets the
+key decide each attempt, restoring the config snapshot between candidates so one click's write can't
+contaminate the next witness; a picker it cannot drive is a skip carrying the whole attempt trail.
+
+Two public primitives came out of the same gap, because the harness genuinely lacked them: `positioned_words()`
+(`content_words` throws coordinates away, so a test could not say "the popup's second item") and
+`click_at(point)` (click a **measured** point with before/after frames archived, under the same rule as
+`act()`: the verdict is the system witness read afterwards, never the click's own report).
+
 ## Hub state at end of day
 
 
