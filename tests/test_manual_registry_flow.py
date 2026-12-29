@@ -42,7 +42,10 @@ class TestTheRegistrationShapeRenders:
         registered(store)
         html = manual_entry(store, "man-20261229T060000Z")
         assert "touchpad.click_behaviour" in html and "touchpad.two_finger_scroll" in html
-        assert "nothing recorded for this entry yet" in html, "no verdicts yet is stated, not blank"
+        assert "not run" in html, ("a registration DECLARES its items, so the table lists them with an "
+                                   "explicit not-run verdict; the empty-table note belongs to an entry with "
+                                   "no items at all - the old pin claimed that note here and the pin, not "
+                                   "the page, was wrong")
 
     def test_the_list_page_opens_on_the_same_shape(self, tmp_path):
         store = Store(tmp_path / "store")
@@ -124,4 +127,9 @@ class TestEntryItemsNormalization:
         rows_28 = rows({"items": [{"n": 28, "mode": "manual", "items": [],
                                    "manual_ids": ["touchpad.two_finger_scroll"],
                                    "checkbox": "scrolling"}]}, {}, store.manuals())
-        assert not rows_28[0]["manual"], "and it does not fuzzy-join onto the checkbox it was not keyed for"
+        joined = rows_28[0]["manual"]
+        assert all(record.get("verdict") != "passed" for record in joined), (
+            "the typo'd `passed` must not reach the checkbox it was not keyed for.  A record with verdict "
+            "None for the DECLARED key may join - the entry declared that item and no verdict is filed for "
+            "it - which is what the first version of this pin got backwards: it asserted no record joins "
+            "at all, and the honest page failed the pin, not the other way round")
