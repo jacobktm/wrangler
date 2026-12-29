@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse  # noqa: E402
 import json  # noqa: E402
 import sys  # noqa: E402
+import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -145,9 +146,60 @@ def try_open(workflow, name: str, band: list[int], before: dict, item_id: str) -
     return results
 
 
+def mute_survey(workflow, names: list[str], bands: dict, collapsed: dict, item_id: str) -> list[dict]:
+    """Does a stream row carry a mute control, and which aim is it?  The server's `Mute:` line decides.
+
+    The row draws no `Mute` word (measured 2026-12-29: `© probe-stream-a @) 35`), so every candidate here is
+    an aim at a picture - the kind of aim this harness has been taught not to trust.  Which is why the verdict
+    is never the picture or the click's own report: it is `probe_streams()[name]["muted"]`, PipeWire's line
+    for that input, read before and after each click.  A mute that flips is put back with the server's own
+    verb (`pactl set-sink-input-mute <index> 0`), so the probe leaves the box as it found it.
+    """
+    from harness.cosmic.state import run_witness  # local: the probe does not otherwise touch the shell
+
+    results = []
+    for name in names:
+        band = (bands.get(name) or {}).get("band") or []
+        if not band:
+            results.append({"stream": name, "note": "no row band, nothing to aim at"})
+            continue
+        left, top, width, height = band
+        centre_y = top + height // 2
+        row_words = next((row.get("boxes") or [] for row in collapsed.get("rows") or []
+                          if name in row.get("text", "")), [])
+        candidates = [("icon left of the name", [left - 22, centre_y])]
+        if row_words:
+            first = min(row_words, key=lambda entry: entry[1])
+            candidates.append((f"leftmost word on the row ({first[0]!r})",
+                               [first[1] + (first[3] - first[1]) // 2, first[2] + (first[4] - first[2]) // 2]))
+        candidates.append(("right edge of the row", [left + width - 14, centre_y]))
+        for note, aim in candidates:
+            before = probe_streams().get(name) or {}
+            click = workflow.click_at(aim, item_id=f"{item_id}.mute.{name}", note=note)
+            time.sleep(1.0)
+            after = probe_streams().get(name) or {}
+            flipped = (after.get("muted") is True) != (before.get("muted") is True)
+            print(f"  {name!r} {note} @ {aim}: {click.summary}; muted "
+                  f"{before.get('muted')} -> {after.get('muted')}{'  <-- THE CONTROL' if flipped else ''}",
+                  flush=True)
+            entry = {"stream": name, "aim": aim, "aim_kind": note, "before": before.get("muted"),
+                     "after": after.get("muted"), "flipped": flipped, "click": click.summary}
+            if after.get("muted") is True and after.get("index"):
+                run_witness(f"pactl set-sink-input-mute {after['index']} 0 2>&1")
+                back = (probe_streams().get(name) or {}).get("muted")
+                entry["restored"] = back
+                print(f"    restored with the server's own verb: muted is now {back}", flush=True)
+            results.append(entry)
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--open", action="store_true", help="try opening each stream row and re-read")
+    parser.add_argument("--mute", action="store_true",
+                        help="try the icon aims on each row and let PipeWire's `Mute:` line say whether one "
+                             "of them is the mute control (each flip is put back with `pactl "
+                             "set-sink-input-mute`)")
     parser.add_argument("--balance", action="store_true",
                         help="with --open, measure any Balance row that appeared (no clicking)")
     parser.add_argument("--set", type=int, default=None, metavar="PCT",
@@ -213,6 +265,10 @@ def main() -> int:
                                               "ratio": balance.get("ratio"), "track": balance.get("track"),
                                               "note": balance.get("note")}
                     print(f"  Balance row pixels for {name!r}: {report['tracks'][name]}", flush=True)
+
+        if args.mute:
+            print("\n=== the mute question: which aim, if any, is the control ===", flush=True)
+            report["mute"] = mute_survey(workflow, names, bands, collapsed, f"{ITEM}.mute")
 
         artifacts.record_item(ITEM, metadata=report,
                               summary=f"collapsed words={collapsed.get('word_count')}, rows carrying an "

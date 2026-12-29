@@ -403,7 +403,7 @@ def stream_bands(seconds: float = 1.5) -> dict:
 
 
 def probe_streams() -> dict:
-    """Per-STREAM state from the server: `{app_name: {index, volume_pct, balance}}`.
+    """Per-STREAM state from the server: `{app_name: {index, volume_pct, balance, muted}}`.
 
     This is what makes "vary each stream independently and verify the CORRECT stream was altered"
     a witnessed claim (stated 2026-12-28): the Applications sub-page rows are keyed here by the
@@ -411,6 +411,11 @@ def probe_streams() -> dict:
     volume.  A UI press on row A must move A's entry and leave B's untouched - read on the
     server's own terms, not inferred from a picture of a slider.  `pactl list sink-inputs` is the
     source; a box whose streams all died answers `{}`.
+
+    `muted` is the same idea for the sub-page's **mute** half of the checklist row: the applications
+    page's rows carry no `Mute` word (measured 2026-12-29: the row reads `© probe-stream-a @) 35`), so any
+    aim at that control is an aim at an icon, and the only acceptable verdict is the server's own
+    `Mute: yes/no` line for that input - never the picture.
     """
     import re
 
@@ -419,8 +424,9 @@ def probe_streams() -> dict:
     name_re = re.compile(r'application\.name\s*=\s*"([^"]+)"')
     media_re = re.compile(r'media\.name\s*=\s*"([^"]+)"')
     index_re = re.compile(r"Sink Input #(\d+)")
+    mute_re = re.compile(r"^\s*Mute:\s*(yes|no)", re.IGNORECASE | re.MULTILINE)
     vol_re = re.compile(r"(front-left|front-right|mono):\s*\d+\s*/\s*(\d+)%")
-    balance_re = re.compile(r"balance\s+(-?[0-9.]+)")
+    balance_re = re.compile(r"balance\s+(-?[0-9.]+)", re.IGNORECASE)
     blocks = out.split("Sink Input #")[1:]
     for block in blocks:
         block = "Sink Input #" + block
@@ -431,11 +437,15 @@ def probe_streams() -> dict:
         channels = {ch: int(pct) for ch, pct in vol_re.findall(block)}
         balance = balance_re.search(block)
         media = media_re.search(block)
+        mute = mute_re.search(block)
         streams[found_name.group(1)] = {
             "index": int(found_index.group(1)),
             "volume_pct": channels,
             "balance": float(balance.group(1)) if balance else None,
             "media_name": media.group(1) if media else None,
+            # Absent means unknown, not `False`: a server that stops printing the line must not be read as
+            # "not muted", the same reason `balance: None` is not zero.
+            "muted": (mute.group(1).lower() == "yes") if mute else None,
         }
     if len(streams) < len(blocks):
         # Two blocks answering the SAME name would silently overwrite each other in the dict.  The

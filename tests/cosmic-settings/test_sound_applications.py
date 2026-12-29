@@ -25,11 +25,17 @@ one direction passing while the other fails would hide a shared-control bug, so 
 run.  Stream volumes start at 50% by server-side setup - the scale is never probed at 100, and
 the aim lands at 30, both numbers inside the range the user of the box agreed to hear.
 
-What is NOT claimed: the **mute** half of the second row (the sub-page's mute control has not
-been measured - the main Sound page has no `Mute` word, so it is probably icon-only and belongs
-to the set-of-mark path); and if this box's `pw-play` does not honor `PW_APP_NAME`, both inputs
-answer the same name, the rows are indistinguishable, and every item here skips saying so -
-probe plumbing, never the page's verdict.
+What is NOT claimed: the **mute** half of the second row.  Measured 2026-12-29 (`probes/sound_apps_rows.py`,
+two named streams playing): the sub-page's rows are `© probe-stream-a @) 35` - an icon, the name, a printed
+percent - with **no opening marker**, and clicking the row's right edge, centre and name each changed nothing
+(`words 11 -> 11; appeared []; balance rows []`).  So the mute control is icon-only in the row, and no aim at
+it has been confirmed yet: `probes/sound_apps_rows.py --mute` now tries the icon aims and lets PipeWire's own
+`Mute:` line for that sink input say which one is the control (each flip put back with `pactl
+set-sink-input-mute`).  Until that prints a hit, no test here claims mute works.  The same run looked for a
+per-stream **balance** row and found none: no row carried an opening marker, and the three aims on each row
+changed nothing, so no balance row was reached - which keeps item 20's balance where its own test puts it, at
+the device, and is a bound on what this harness has found rather than a statement that the control doesn't
+exist.
 
 First-run note: this is the harness's first measurement OF the sub-page (its row layout is
 predicted from the checklist, not yet probed), so every item states what it could not read
