@@ -687,6 +687,89 @@ Reading that row is what found two more page defects, both the same shape as the
 * the reason the store wrote — in `error`, not `note` — was never rendered, so every abandoned job sat in the
   table unexplained and I had to read `hub/store.py` to learn what had happened to my own job.
 
+## The armed measurement window: item 22's control, and the keys the applet toggles write
+
+One arm, one boot, three probes (`/tmp/opencode/box-measurement-window.sh`), ordered by what decays.  The box
+came up at 08:20:15 with the card present — `wpctl status` naming `HDA Intel PCH Analog Stereo` and
+`HDA NVidia Digital Stereo (HDMI)`, `pactl list cards` archiving verbatim:
+
+    Active Profile lines: ['alsa_card.pci-0000_01_00.1: output:hdmi-stereo',
+                           'alsa_card.pci-0000_80_1f.3: output:analog-stereo+input:analog-stereo']
+
+**Item 22 - `Device profiles` is a row that opens a sub-page of per-card choosers.**  The Sound page's 15 rows
+came back with the row at y 822; the open was decided by what appeared, not by the click:
+
+    profile row: {'y': 822, 'text': 'Device profiles', 'opens': False, 'aim_row': [2773, 827]}
+    open 'Device profiles': True 'Device profiles': 27776 px, 6 new words
+    === the profile sub-page (4 rows) ===
+      y=  241 'Device profiles'
+      y=  311 opens=False aim=[2792, 316] 'HDA Intel PCH Duplex'
+      y=  312 opens=True  aim=[3214, 319] 'Analog Stereo v'
+      y=  361 opens=True  aim=[3165, 366] 'HDA NVidia Digital Stereo (HDMI) Output v'
+
+So each card gets a row naming its **current profile** with an opening marker beside it: the control is a chooser
+per card, and the witness is the server's own `Active Profile` line above it.  That is exactly the shape item 22
+needs: pick a profile in the chooser, then assert `pactl list cards` reports the new `Active Profile` — the page
+never gets the last word.  Two more facts from the same page while I was there: `Output device` and
+`Input device` rows open (`opens=True`), and there is an `Amplification` row with the explanation
+"Allows raising the volume to 150%" — and the box stores `com.system76.CosmicAudio/v1/amplification_sink`, which
+is a witness for that row that no test has used yet.
+
+**The applet's toggles, and the keys they write - one per item, watched changing.**  The page draws its two
+switches as the shape OCR spells `Ol`, aimed at `[3320, 375]` and `[3320, 424]`:
+
+    act 'Seconds': 'Seconds' read at [3062, 419, 53, 10], switch shape [3302, 413, 36, 22] 0 px away, aim [3320, 424]
+      KEY com.system76.CosmicAppletTime/v1/show_seconds: 'false' -> 'true'      second click: back where the box was
+
+    act 'Date':    'Date' read at [3062, 321, 29, 10], switch shape [3302, 364, 36, 22] 49 px away, aim [3320, 375]
+      KEY com.system76.CosmicAppletTime/v1/show_weekday: None -> 'true'         second click: STILL DIFFERENT
+
+Three things are in those two paragraphs.  The **49 px** pairing is the row-pitch cap earning its keep on a real
+page: the `Date` label sits a whole row above its own toggle, and a strict same-band rule would have called that
+row switch-less while a wider one would have aimed at the `Seconds` row's toggle.  `show_seconds` — item 33's key,
+the one `test_time_format.py` already touches — is now a witness I have watched move by a *page* click, not only
+by a config write.  `show_weekday` is item 35's key, and it was **absent**: the default is the absence of the
+file, so clicking twice leaves `'false'` where the box had nothing, and an absent default can only be restored by
+removing the file.  The probe now snapshots the config tree before acting and restores it with
+`restore_config_contents`, and the residue it had left (`show_weekday='false'`) was removed on the next window,
+with the tree listed afterwards rather than assumed clean.  Item 34 (`first day of week`) got its own fact: the
+row has **no switch shape near it** (nearest shape 196 px away), so its control has to be found as a chooser the
+way item 22's profile rows were, not aimed at as a toggle.
+
+**What item 31's time zone act is, said by the page.**  `Time zone` is not a word on the applet's page at all —
+the probe asked for its aim and got `no word matching 'Time zone' on this page - the aim is unknown, and an
+unknown aim is not clicked`.  The zone row lives on the Date & time page; the applet page's words are `Time`,
+`format`, `24-hour time`, `First day of week`, `Date & time applet`, `settings`.  The witness stands:
+`timedatectl show -p Timezone` → `America/Denver`.
+
+**And a doc claim that survived being checked.**  The checklist has long named
+`CosmicAppletTime/v1/first_day_of_week` as the first-day-of-week witness.  It is genuinely present on this box, so
+the claim stands — but what the `Date` toggle writes is `show_weekday`, a different key, and the
+`First day of week` row has no switch shape near it (nearest shape 196 px away).  The doc now says both, and
+records that item 35's control has to be found as a chooser, not aimed at as a switch.
+
+## Two probe deaths the box found, both invisible to every gate I had
+
+**A status word I made up.**  `probes/sound_device_profiles.py` printed all of item 22's geography, then died in
+`finalize(status="ok")` with `ArtifactError: invalid run status: 'ok'` — the store's vocabulary is
+`passed`/`failed`/`unknown`, and the card-absent path reached for `"skipped"`, a pytest word, which would have
+crashed the probe on the path where it is trying hardest to report cleanly.  `check_names`/`check_attrs`/
+`check_calls` are all silent on that (method exists, keyword exists, value is a string), so
+`scripts/check_finalize_statuses.py` now reads the accepted set **out of `manifest.py`** and polices every call
+site; its pins plant `ok` and `skipped`, leave a derived status alone, and fail loudly if the store's vocabulary
+moves out from under it.
+
+**A live object in the manifest.**  `probes/sound_apps_rows.py --mute` died with
+`TypeError: cannot pickle '_thread.lock' object`, seven frames of standard library below `asdict(self)` in
+`Manifest.to_dict`.  No field, no line of mine — and because the manifest is rewritten after every record, the
+bundle was already poisoned before the exception.  The store has named unserialisable *evidence* fields by JSON
+path since 2026-12-22; `RunArtifacts._save` now does the same for the manifest, walking it the way `asdict`
+walks it: `the value at $.tests[0].metadata.handle is a lock, and the manifest is JSON`.
+
+Both defects cost a box window to find, which is the argument for the first one being a gate now.  And the window
+itself taught me a driver lesson: I piped each probe through `| tail -45`, which threw away the head of the
+traceback — the frames in my own code that name where the bad value was built.  The next window writes whole logs.
+
 ## Hub state as the afternoon closes
 
 **Deployed and live:** the hub was redeployed at 10:21 after the offline gate passed on the lab box (the run

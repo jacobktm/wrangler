@@ -54,7 +54,7 @@ Two rules follow, and both matter for the framework's `harness/dotool`:
 | displays | `cosmic-randr list` (position, scale, mode, enabled) and `cosmic-randr mirror/position/mode/enable/disable/kdl` |
 | sound | `pactl get-default-sink`, `pactl list sinks`/`sources` (per-channel `Volume:`, `Balance:`, `Mute:`, `Base Volume:`), `~/.config/cosmic/com.system76.CosmicAudio/v1/amplification_*`, `CosmicSettingsDaemon/v1/default_sink_name`.  `wpctl` is answered by the probe for comparison and is the weaker of the two: `wpctl inspect` gives `audio.channels = "2"` and no per-channel numbers |
 | power | `com.system76.PowerDaemon` (active, `system76-power profile` = `Balanced`), `net.hadess.PowerProfiles ActiveProfile` = `balanced`, `CosmicIdle/v1/{screen_off_time,suspend_*}` |
-| date & time | `timedatectl`, `CosmicAppletTime/v1/{military_time,first_day_of_week}` (both present) |
+| date & time | `timedatectl show -p Timezone --value` (currently `America/Denver`), `CosmicAppletTime/v1/{military_time,first_day_of_week,show_seconds}` (all present), and `show_weekday` which is **absent** until the applet's `Date` switch stores an override - measured 2026-12-29, which is why a restore for that key means removing the file |
 | hostname | `hostnamectl --static` (currently `pop-os`) |
 | network | `nmcli`, `networkctl`, `rfkill` |
 | bluetooth | `org.bluez` on the system bus, `bluetoothctl` |
@@ -188,9 +188,9 @@ Two locator facts this page settled, because both would have produced a confiden
 | --- | --- | --- | --- |
 | changing time zone works | date & time page -> time zone | `timedatectl show -p Timezone --value` (currently `America/Denver`) | **automatable** |
 | 24-hour time takes effect in the Settings preview, the top panel and the lock screen | the 24-hour switch | `CosmicAppletTime/v1/military_time` (present, 5 bytes) + OCR of the panel clock + a capture while locked | **automatable for two of three**, then blocked on one question: does `cosmic-screenshot` return the lock screen rather than refusing? Not yet measured. |
-| seconds take effect in the preview and on the panel | the seconds switch | panel clock OCR showing `HH:MM:SS` twice, one second apart | **automatable** |
-| first day of week takes effect in the Calendar applet | the control | `CosmicAppletTime/v1/first_day_of_week` (present, 1 byte) + OCR of the opened calendar popover | **automatable** |
-| turning date on/off for the applet works | the control | the config key + the panel clock OCR showing or hiding the date | **automatable** |
+| seconds take effect in the preview and on the panel | the seconds switch | `CosmicAppletTime/v1/show_seconds` (watched `'false' -> 'true'` on 2026-12-29: the applet page's switch at `[3320, 424]`, level with the `Seconds` word at `[3062, 419]`) + panel clock OCR showing `HH:MM:SS` twice, one second apart | **automatable** |
+| first day of week takes effect in the Calendar applet | the control | `CosmicAppletTime/v1/first_day_of_week` (present, 1 byte) + OCR of the opened calendar popover.  Note the control is **not** a switch: the applet page's `First day of week` row has no toggle shape near it (nearest shape 196 px away, measured), so the aim has to come from whatever that row really is - a dropdown, like `Device profiles` on the sound page | **automatable** |
+| turning date on/off for the applet works | the control | `CosmicAppletTime/v1/show_weekday` (measured 2026-12-29: the key is **absent** by default, one click on the switch at `[3320, 375]` stores `'true'`, a second click stores `'false'`, and only removing the file restores the absence the box was found in) + the panel clock OCR showing or hiding the date | **automatable** |
 
 ### System & Accounts - About (1)
 
