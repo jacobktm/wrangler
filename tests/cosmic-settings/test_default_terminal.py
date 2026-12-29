@@ -77,21 +77,32 @@ def _gnome_client_seen(seconds: float) -> float | None:
 
 
 def _open_picker_and_choose(settings, choose: str) -> dict:
-    """Open the Terminal picker and click one item, returning act()'s own reports.
+    """Open the Terminal picker and click one item, witnessing the picker by its own words.
 
-    Measured on this box: the aim that opens the picker is the row's drawn value (`COSMIC Terminal`); the
-    GNOME item's own label is unreadable to OCR, so it is aimed as "the Terminal row under Text Editor".
+    Measured across two runs of the SAME page: the probe read the row value as `COSMIC Terminal` and the
+    hub job read it as `Terminal §@` - the app icon fused into the word - so no single phrase is a safe
+    opener, and `act()`'s own success only means "I clicked something".  The picker's distinctive item,
+    `Terminal Preferences`, was stable in both readings, so the open is believed only when that word is on
+    the page: attempts vary the aim (drawn value, then the row word under the `Calendar`/`Thunderbird`
+    anchors), and the witness decides.
     """
-    opener = settings.act(ROW_VALUE, item_id=f"{CHORD_ITEM}.picker", config_roots=())
-    if not opener.success:
-        return {"ok": False, "opener": opener.summary, "choice": None}
+    attempts = []
+    for label, below in ((ROW_VALUE, None), (GNOME_AIM, "Calendar"), (GNOME_AIM, "Thunderbird")):
+        result = settings.act(label, item_id=f"{CHORD_ITEM}.picker", below=below, config_roots=())
+        here = settings.content_words(item_id=f"{CHORD_ITEM}.picker").get("text", "").lower()
+        opened = "preferences" in here
+        attempts.append({"aim": label, "below": below, "act": result.summary, "picker_seen": opened})
+        if opened:
+            break
+    if not attempts or not attempts[-1]["picker_seen"]:
+        return {"ok": False, "opener": attempts, "choice": None}
     if choose == "gnome":
         chosen = settings.act(GNOME_AIM, item_id=f"{CHORD_ITEM}.choose", below=GNOME_BELOW,
                               config_roots=(CONFIG_ROOT, STATE_ROOT))
     else:
         chosen = settings.act(ROW_VALUE, item_id=f"{CHORD_ITEM}.choose", below=ROW_VALUE,
                               config_roots=(CONFIG_ROOT, STATE_ROOT))
-    return {"ok": chosen.success, "opener": opener.summary, "choice": chosen.summary,
+    return {"ok": chosen.success, "opener": attempts, "choice": chosen.summary,
             "data": chosen.data or {}}
 
 
