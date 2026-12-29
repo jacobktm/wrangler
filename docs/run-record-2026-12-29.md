@@ -634,7 +634,8 @@ store that quietly forgets its own bad readings is not evidence.
   gated but not yet run: `probes/sound_device_profiles.py` (needs the card present, so arm-and-reboot first),
   `probes/time_applet_settings.py --act Seconds --act Date` (needs the key diff, because a key enters a test
   only after something watched it change), and `probes/sound_apps_rows.py --mute` (works even on a box whose
-  card has faded, since sink inputs live on whatever sink exists).
+  card has faded, since sink inputs live on whatever sink exists).  All three in one armed window, ordered by
+  what decays: `/tmp/opencode/box-measurement-window.sh`.
 * **The baseline side still cannot exist**: it needs an older `cosmic-settings`/`system76-power` `.deb` from
   the owner, and until then every run is a `candidate` column with an honest blank beside it.
 * **Box audio is a lab problem, not a product finding**: `/tmp/opencode/box-audio-fade-sampler.sh` will produce
