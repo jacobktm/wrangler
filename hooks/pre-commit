@@ -26,6 +26,8 @@
 #             gate was not even scanning).  Both report zero findings over the shipped tree today, so a false
 #             positive is a rare and named finding - and one NameError on a lab box costs more than a commit
 #             delayed.  `pytest.sh` still prints them as advice.
+#   fatal     `scripts/check_name_shadowing.py` - a name defined twice in one scope, which is the one bug class
+#             the other three cannot see because every name and attribute still resolves.
 #
 # Coverage comes from `harness/artifacts/code_digest.py` - the one definition of "the code that produced
 # this verdict" - so the set this hook validates is the set a bundle's digest covers, and a file that can
@@ -173,6 +175,18 @@ if [[ -f scripts/check_attrs.py ]]; then
     if grep -q "defines no" "$ATTRS_LOG"; then
         note_fatal "attributes read off classes that do not define them (an AttributeError waiting):"
         grep "defines no" "$ATTRS_LOG" | sed 's/^/  /' >&2
+    fi
+fi
+
+if [[ -f scripts/check_name_shadowing.py ]]; then
+    # A name defined twice in one scope: the second def binds over the first at import time, `py_compile` is
+    # silent, `check_names`/`check_attrs`/`check_calls` are silent (every name resolves), and the page that read
+    # the first definition quietly starts reading the second.  That happened on 2026-12-29 in `hub/render.py`:
+    # a per-item build cell was added under the run page's helper name, and the run page lost its "this run
+    # predates the hub naming a build" sentence and its verdict badges.  Zero findings over 83 modules today.
+    if ! shadow_output=$(python3 scripts/check_name_shadowing.py hub harness workflows tests probes scripts 2>&1); then
+        echo "$shadow_output"
+        note_fatal "a name defined twice in one scope - one of those definitions is dead code:"
     fi
 fi
 

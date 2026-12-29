@@ -38,11 +38,15 @@ and **candidate build (B)** - package version and source commit, editable per bo
   about and compares against the declaration: **matched**, **mismatched** (refused, before anything is launched),
   **not declared**, **not recorded**, **unverifiable**. See `docs/hub-design.md`;
 * closing a gap means putting the box on the other build. Unticked, the hub names the command
-  (`sudo apt install --allow-downgrades cosmic-settings=<version>`) and leaves the machine alone. Ticked on the
-  submit form, the hub runs that install itself through `scripts/switch_build.sh`, proves the version from the
-  box's own answer, reboots, waits for the session, and records each step - including the case where the archive
-  no longer carries that version, which stops the pair with that sentence rather than running on a build nobody
+  (`sudo apt install --allow-downgrades cosmic-settings=<version>`, or `sudo dpkg -i <held package>` when that side
+  is declared as a `.deb` on the Resources page) and leaves the machine alone. Ticked on the submit form, the hub
+  runs that install itself through `scripts/switch_build.sh`, proves the version from the box's own answer,
+  reboots, waits for the session, and records each step - including the case where neither the archive nor a held
+  file can provide that version, which stops the pair with that sentence rather than running on a build nobody
   declared. See `docs/hub-design.md`.
+* a verdict counts on a side only if the run that produced it was **verified** to be on that build. Verdicts from
+  runs that never proved their build are tallied as `not attributed to a build`, because "this passed" and "this
+  passed on the build under test" are different claims.
 
 Worth stating plainly: for most items, A is whatever was installed before the update under test, and the lab has
 not been recording both sides until now. Where only B has ever run, `/coverage` will say so - that is the point of

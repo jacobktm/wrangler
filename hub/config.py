@@ -95,6 +95,13 @@ FIELDS: tuple[dict[str, Any], ...] = (
     {"path": "targets.cosmic-settings.candidate.commit", "kind": "commit", "scope": "target",
      "label": "B · candidate cosmic-settings commit", "default": "",
      "help": "the source commit inside that version string; the identity when both sides have one"},
+    {"path": "targets.cosmic-settings.baseline.deb", "kind": "file", "scope": "target",
+     "label": "A · baseline cosmic-settings held package", "default": "",
+     "help": "a .deb published on the hub's Resources page, for a build the archives no longer carry: the hub "
+             "copies it to the box and installs that file, and the box's own version answer is still the proof"},
+    {"path": "targets.cosmic-settings.candidate.deb", "kind": "file", "scope": "target",
+     "label": "B · candidate cosmic-settings held package", "default": "",
+     "help": "a .deb published on the hub's Resources page, for a build the archives no longer carry"},
     {"path": "targets.system76-power.baseline.version", "kind": "version", "scope": "target",
      "label": "A · baseline system76-power version", "default": "",
      "help": "the package version this box should be running for a system76-power run on the baseline build"},
@@ -107,6 +114,12 @@ FIELDS: tuple[dict[str, Any], ...] = (
     {"path": "targets.system76-power.candidate.commit", "kind": "commit", "scope": "target",
      "label": "B · candidate system76-power commit", "default": "",
      "help": "the source commit inside that version string; the identity when both sides have one"},
+    {"path": "targets.system76-power.baseline.deb", "kind": "file", "scope": "target",
+     "label": "A · baseline system76-power held package", "default": "",
+     "help": "a .deb published on the hub's Resources page, for a build the archives no longer carry"},
+    {"path": "targets.system76-power.candidate.deb", "kind": "file", "scope": "target",
+     "label": "B · candidate system76-power held package", "default": "",
+     "help": "a .deb published on the hub's Resources page, for a build the archives no longer carry"},
 
     {"path": "hub.bind_address", "label": "Address the hub calls a box from", "kind": "ip", "default": "",
      "scope": "hub",
@@ -142,6 +155,10 @@ _ADDRESS_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
 #: compared exactly, so both are validated as text before they are ever allowed to disagree with a box.
 _VERSION_RE = re.compile(r"^[A-Za-z0-9._+~:-]+$")
 _COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
+#: A held `.deb` published on the hub's Resources page.  A file **name**, never a path or a URL: the hub takes it
+#: out of its own resources directory, so anything that could climb out of that directory, or be read as something
+#: other than one file name at the remote end, is refused here rather than in an ssh error on a lab box.
+_DEB_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]*\.deb$")
 _BAD_VALUE = (" ", "\n", "\t", ";", "|", "&", "`", "$", "*", "<", ">", "\\", '"', "'")
 
 #: A dotted path into the document, one segment or more: `screenshot_tool` and `llm.ollama.model` are both
@@ -386,6 +403,15 @@ def apply_fields(existing: dict[str, Any], submitted: dict[str, str], *,
                 what = "a package version (digits, dots, ~, +, :, -)" if kind == "version" \
                     else "a git commit of 7-40 hex characters"
                 errors.append(f"{spec['label']}: {raw!r} is not {what}")
+                continue
+            put(document, path, raw)
+            continue
+        if kind == "file":
+            # A held `.deb`, named and nothing else: the hub takes it out of its own resources directory, so a
+            # path or URL here would be a settings mistake that only surfaces on a lab box.
+            if not _DEB_RE.match(raw):
+                errors.append(f"{spec['label']}: {raw!r} is not one .deb file name published on the Resources "
+                              "page (no path, no URL)")
                 continue
             put(document, path, raw)
             continue

@@ -6,11 +6,24 @@
 # for itself, one rung at a time, and each exit code means one specific thing:
 #
 #   2   the arguments are wrong, or this box knows nothing about that package
-#   12  the archive does not carry that version - the honest "there is no A side to install here", which is a
-#       fact about the lab, not a test failure and not a reason to run on a build nobody declared
-#   13  apt refused the install
-#   14  apt reported success and the box still reports a different installed version (a held package, a pin, or
-#       an apt failure that exited 0 - all of them are why this rung exists separately)
+#   12  that build cannot be obtained here - not from the archive, and not as the held file that was named.  The
+#       honest "there is no A side to install here", which is a fact about the lab, not a test failure and not a
+#       reason to run on a build nobody declared
+#   13  the install was refused
+#   14  the install reported success and the box still reports a different installed version (a held package, a pin,
+#       or an installer that exited 0 without doing the job - all of them are why this rung exists separately)
+#
+# Two ways to obtain the declared build, and the proof is the same for both:
+#
+#   switch_build.sh cosmic-settings=1.12.0~1795559883~24.04~33991c1
+#   switch_build.sh --deb ~/held/cosmic-settings_1.12.0~1795559883~24.04~33991c1_amd64.deb \
+#                   cosmic-settings=1.12.0~1795559883~24.04~33991c1
+#
+# The `--deb` form exists because, measured on 2026-12-28, `apt-cache madison` on the lab box lists **one** version
+# of each package: Pop's archive keeps only its current build, so an A side can only come from a file the lab kept.
+# A named file is not trusted on its name - the script reads the Version field itself and refuses if it is not the
+# declared version, because installing something adjacent and calling it the baseline is the overclaim this whole
+# feature exists to prevent.
 #
 # It does **not** reboot, and it does not wait for the session: `scripts/reboot_box.sh` owns the reboot ladder and
 # `scripts/wait_for_session.sh` owns the compositor wait, both because their measured behaviour is subtle and the
@@ -31,8 +44,18 @@ if [[ "${ALLOW_DEV:-0}" != "1" ]] && ip -4 addr show 2>/dev/null | grep -qE '\b1
   exit 2
 fi
 
+DEB=""
+if [[ "${1:-}" == "--deb" ]]; then
+  DEB="${2:-}"
+  if [[ -z "$DEB" ]]; then
+    echo "usage: switch_build.sh [--deb <file.deb>] <package>=<version> [...]" >&2
+    exit 2
+  fi
+  shift 2
+fi
+
 if [[ $# -lt 1 ]]; then
-  echo "usage: switch_build.sh <package>=<version> [<package>=<version> ...]" >&2
+  echo "usage: switch_build.sh [--deb <file.deb>] <package>=<version> [<package>=<version> ...]" >&2
   exit 2
 fi
 
@@ -54,28 +77,63 @@ archive_versions() {   # what the archives on this box can actually provide
   apt-cache madison "$1" 2>/dev/null | awk '{print $3}' | sort -u
 }
 
-# ---- rung 1: is that version obtainable here at all?  Asked before anything changes, so a box is never left
-# between two states because the second half of the pair does not exist any more.
-for spec in "${SPECS[@]}"; do
-  pkg="${spec%%=*}"; want="${spec#*=}"
-  have="$(installed_version "$pkg")"
-  echo "SWITCH pkg=$pkg want=$want installed=${have:-none}"
-  if [[ "$have" == "$want" ]]; then
-    echo "ALREADY pkg=$pkg is $want"
-    continue
-  fi
-  if ! apt-cache policy "$pkg" >/dev/null 2>&1; then
-    echo "UNKNOWN pkg=$pkg: this box's apt knows nothing about it" >&2
-    exit 2
-  fi
-  avail="$(archive_versions "$pkg")"
-  if ! printf '%s\n' "$avail" | grep -qxF "$want"; then
-    echo "NOT-AVAILABLE pkg=$pkg wants $want. This box's archives carry:" >&2
-    printf '%s\n' "$avail" | head -10 >&2
-    echo "Nothing was installed. An older build that has left the archive cannot be put back by this script." >&2
+# ---- rung 1: can the declared build be obtained here at all?  Asked before anything changes, so a box is never
+# left between two states because the other half of the pair turns out not to exist.
+if [[ -n "$DEB" ]]; then
+  # A held file is not trusted on its name: the box reads the file's own fields, and a version that is merely close
+  # is refused.  Installing an adjacent build and labelling it the baseline is the overclaim this whole feature
+  # exists to prevent.
+  if [[ ! -f "$DEB" ]]; then
+    echo "NOT-AVAILABLE file $DEB is not on this box. Nothing was installed." >&2
     exit 12
   fi
-done
+  file_pkg="$(dpkg-deb -f "$DEB" Package 2>/dev/null)"
+  file_ver="$(dpkg-deb -f "$DEB" Version 2>/dev/null)"
+  if [[ -z "$file_pkg" ]]; then
+    echo "NOT-AVAILABLE $DEB cannot be read as a .deb by dpkg-deb. Nothing was installed." >&2
+    exit 12
+  fi
+  for spec in "${SPECS[@]}"; do
+    pkg="${spec%%=*}"; want="${spec#*=}"
+    have="$(installed_version "$pkg")"
+    echo "SWITCH pkg=$pkg want=$want installed=${have:-none} deb=$DEB"
+    if [[ "$have" == "$want" ]]; then
+      echo "ALREADY pkg=$pkg is $want"
+      continue
+    fi
+    if [[ "$file_pkg" != "$pkg" ]]; then
+      echo "NOT-AVAILABLE $DEB is a package named $file_pkg, not $pkg. Nothing was installed." >&2
+      exit 12
+    fi
+    if [[ "$file_ver" != "$want" ]]; then
+      echo "NOT-AVAILABLE $DEB carries version $file_ver while the declaration says $want." >&2
+      echo "Nothing was installed: a build that is merely close is not the declared build." >&2
+      exit 12
+    fi
+    echo "FILE-OK $DEB is $file_pkg $file_ver"
+  done
+else
+  for spec in "${SPECS[@]}"; do
+    pkg="${spec%%=*}"; want="${spec#*=}"
+    have="$(installed_version "$pkg")"
+    echo "SWITCH pkg=$pkg want=$want installed=${have:-none}"
+    if [[ "$have" == "$want" ]]; then
+      echo "ALREADY pkg=$pkg is $want"
+      continue
+    fi
+    if ! apt-cache policy "$pkg" >/dev/null 2>&1; then
+      echo "UNKNOWN pkg=$pkg: this box's apt knows nothing about it" >&2
+      exit 2
+    fi
+    avail="$(archive_versions "$pkg")"
+    if ! printf '%s\n' "$avail" | grep -qxF "$want"; then
+      echo "NOT-AVAILABLE pkg=$pkg wants $want. This box's archives carry:" >&2
+      printf '%s\n' "$avail" | head -10 >&2
+      echo "Nothing was installed. An older build that has left the archive needs --deb <file>." >&2
+      exit 12
+    fi
+  done
+fi
 
 # ---- rung 2: install.  Password on stdin (never the command line: it would sit in the process list for the
 # whole install), and `sudo -n` tried first because the arm step may have armed a whitelisted rule.
@@ -86,20 +144,37 @@ if [[ ${#SUDO[@]} -eq 2 && -z "$PW" ]] && [[ "${GUI_TESTING_SSH_PASSWORD:-}" != 
   PW="$GUI_TESTING_SSH_PASSWORD"
 fi
 install_out=""
-for spec in "${SPECS[@]}"; do
+if [[ -n "$DEB" ]]; then
+  # One file, one install: a held `.deb` carries its own dependencies, and apt is deliberately not asked to
+  # "resolve" a version it does not have.  Missing dependencies make dpkg exit non-zero, which is exit 13 here -
+  # the hub records that as "the install was refused" rather than rebooting into a half-installed package.
   if [[ "${#SUDO[@]}" -eq 3 && -z "$PW" ]]; then
     echo "NO-PASSWORD: sudo needs a password and none arrived on stdin; nothing was installed" >&2
     exit 13
   fi
-  printf '%s\n' "$PW" | "${SUDO[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades \
-      --allow-change-held-packages "$spec" 2>&1 | tail -25
+  printf '%s\n' "$PW" | "${SUDO[@]}" env DEBIAN_FRONTEND=noninteractive dpkg -i "$DEB" 2>&1 | tail -25
   rc=${PIPESTATUS[1]}
-  install_out="$install_out $spec(rc=$rc)"
+  install_out="$install_out $DEB(rc=$rc)"
   if [[ "$rc" -ne 0 ]]; then
-    echo "APT-REFUSED pkg=${spec%%=*} rc=$rc" >&2
+    echo "INSTALL-REFUSED $DEB rc=$rc" >&2
     exit 13
   fi
-done
+else
+  for spec in "${SPECS[@]}"; do
+    if [[ "${#SUDO[@]}" -eq 3 && -z "$PW" ]]; then
+      echo "NO-PASSWORD: sudo needs a password and none arrived on stdin; nothing was installed" >&2
+      exit 13
+    fi
+    printf '%s\n' "$PW" | "${SUDO[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades \
+        --allow-change-held-packages "$spec" 2>&1 | tail -25
+    rc=${PIPESTATUS[1]}
+    install_out="$install_out $spec(rc=$rc)"
+    if [[ "$rc" -ne 0 ]]; then
+      echo "INSTALL-REFUSED pkg=${spec%%=*} rc=$rc" >&2
+      exit 13
+    fi
+  done
+fi
 
 # ---- rung 3: proof, from the box.  apt's exit code is not the evidence; the version it now reports is.
 ok=1

@@ -258,6 +258,7 @@ def coverage(store: Store, *, checklists: Path | None = None) -> str:
             "latest verdict failed": tally["failed"],
             "paired on both builds": tally["paired on both builds"],
             "one build only": tally["baseline (A) only"] + tally["candidate (B) only"],
+            "not attributed to a build": tally["not attributed to a build"],
         }))
         body.append(f'<p class=note>Source: <code>{esc(manifest.get("source"))}</code>, parsed from '
                     f'<code>{esc(manifest.get("parsed_from"))}</code>. The item text is the document&#39;s own; '
@@ -282,8 +283,10 @@ def coverage(store: Store, *, checklists: Path | None = None) -> str:
                 f'<span class=mono>{esc(row.get("n"))}</span>',
                 badge(row.get("verdict")) if row.get("verdict") else
                 '<span class=note>no verdict recorded</span>',
-                _side_cell((row.get("sides") or {}).get("baseline")),
-                _side_cell((row.get("sides") or {}).get("candidate")),
+                _side_cell((row.get("sides") or {}).get("baseline"),
+                           unverified=bool((row.get("sides") or {}).get("unattributed"))),
+                _side_cell((row.get("sides") or {}).get("candidate"),
+                           unverified=bool((row.get("sides") or {}).get("unattributed"))),
                 f'<span class=chip>{esc(row["mode"])}</span>',
                 f'<b>{esc(row["checkbox"])}</b>'
                 + (f'<div class=note>{esc(row["section"])}</div>' if row.get("section") else "")
@@ -301,7 +304,9 @@ def coverage(store: Store, *, checklists: Path | None = None) -> str:
         body.append(f'<p class=note>{tally["checklist items"]} items listed, which is the whole checklist for '
                     f'this suite: no row is hidden and no row is invented. A "no verdict recorded" cell means this '
                     'store holds no collected bundle that recorded that id - it does not mean the item passed or '
-                    'failed.</p>')
+                    'failed.  In the two build columns, "none" means no verdict here was verified against that '
+                    'declared build, and "no verified build" means a verdict exists but the run that made it never '
+                    'proved which build it was taken on.</p>')
     return page("Coverage", "\n".join(body), current="/coverage",
                 subtitle="The upstream checklists, this project's coverage of each item, and the verdicts on record.")
 
@@ -365,8 +370,7 @@ def _build_cell(build: Any) -> str:
     if not isinstance(build, dict) or not build:
         return '<span class=note>not recorded: this run predates the hub naming a build</span>'
     side = str(build.get("side") or "candidate")
-    return (f'<b>{esc(builds.SIDE_LABEL.get(side, side))}</b> ' + badge(build.get("verdict"))
-            + (' <span class=note>(run anyway, by request)</span>' if build.get("overridden") else ""))
+    return f'<b>{esc(builds.SIDE_LABEL.get(side, side))}</b> ' + badge(build.get("verdict"))
 
 
 def _build_block(store: Store, build: dict[str, Any], meta: dict[str, Any]) -> str:
@@ -456,24 +460,69 @@ def _pair_gap_note(store: Store, meta: dict[str, Any]) -> str:
     pairs = builds.pair_state(store.item_index(), suite=suite or None)
     only_here = sum(1 for entry in pairs.values() if entry.get(side) and not entry.get(other))
     both = sum(1 for entry in pairs.values() if entry.get(side) and entry.get(other))
+    unattributed = sum(1 for entry in pairs.values()
+                       if entry.get("unattributed") and not (entry.get("baseline") or entry.get("candidate")))
     expected = builds.declared(store.load_config(), suite, other, host=str(meta.get("host") or ""))
     words = [f"{both} item(s) in this suite have a verdict on both builds; {only_here} have one on "
              f"{builds.SIDE_LABEL[side]} only, and those are single observations rather than comparisons."]
+    if unattributed:
+        words.append(f"{unattributed} item(s) have a verdict whose run never proved which build it was taken on, "
+                     "so they are not counted on either side of the pair.")
     if expected.get("version"):
         package = builds.subject_for(suite)
-        words.append(f"To close a gap, put this box on {builds.SIDE_LABEL[other]} ({expected['version']}) "
-                     f"and submit a run for that side: {builds.install_hint(package, expected['version'])}. "
-                     "The hub does not install anything on a lab box.")
+        held = str(expected.get("deb") or "")
+        how = builds.install_hint(package, str(expected["version"]), held=held)
+        if held:
+            words.append(f"To close a gap, this box has to be on {builds.SIDE_LABEL[other]} "
+                         f"({expected['version']}), which the archives here do not carry: the hub publishes "
+                         f"{held} on its Resources page, copies it to the box and installs that file ({how}).  "
+                         "Tick the box-switch on the submit form and the hub does that, proving the version from "
+                         "the box's own answer; without the tick the command is yours to run.")
+        else:
+            words.append(f"To close a gap, this box has to be on {builds.SIDE_LABEL[other]} "
+                         f"({expected['version']}).  Submit a run for that side and tick the box-switch, and the "
+                         f"hub installs it, proves the version from the box's own answer, reboots and waits - "
+                         f"recording every step.  Without the tick the hub changes nothing on the machine and the "
+                         f"command is yours to run: {how}.")
     else:
         words.append(f"Nothing is declared for {builds.SIDE_LABEL[other]} of this suite, so there is no other "
                      "side to run yet.")
-    return f'<p class=note>{esc(words[0])} {esc(words[1])}</p>'
+    return f'<p class=note>{" ".join(esc(word) for word in words)}</p>'
 
 
-def _side_cell(entry: Any) -> str:
-    """An item's newest verdict on one side of the pair, or the words saying there is none."""
+def _build_claim(entry: Any) -> str:
+    """Which side of the pair one recorded verdict belongs to, or why that cannot be said.
+
+    This reads an **index entry** (`build`, `build_verdict`), which is a different shape from the run record
+    `_build_cell` renders: an index entry says what one verdict claimed, a run record says what the whole run was
+    checked against.  Keeping them apart is deliberate - merging the two is how a per-item cell starts reporting a
+    run-level verdict it never saw.
+
+    Three states are kept apart on the item pages: no build recorded at all (an older run), a side named but never
+    verified, and a side the box confirmed.
+    """
+    from hub import builds
+
+    side = str((entry or {}).get("build") or "")
+    verdict = str((entry or {}).get("build_verdict") or "")
+    if not side:
+        return '<span class=note>build not recorded</span>'
+    label = builds.SIDE_LABEL.get(side, side)
+    if verdict == "matched":
+        return f'<span class="chip">{esc(label)}</span>'
+    return f'<span class="chip">{esc(label)}</span> <span class=note>{esc(verdict or "unverified")}</span>'
+
+
+def _side_cell(entry: Any, *, unverified: bool = False) -> str:
+    """An item's newest verdict on one side of the pair, or the words saying there is none.
+
+    Two different "none", because they are two different facts and the page is read by someone deciding what to run
+    next: `none` means no verdict here was verified against that declared build, while `no verified build` means a
+    verdict **does** exist and its run never proved which build it was taken on.  Collapsing the second into the
+    first would hide the runs whose build claim the hub could not check.
+    """
     if not entry:
-        return '<span class=note>none</span>'
+        return '<span class=note>no verified build</span>' if unverified else '<span class=note>none</span>'
     return (badge(entry.get("verdict")) + f' <span class=note>{esc(entry.get("host"))} '
             f'{esc(_when(entry.get("started")))}</span>')
 
@@ -771,6 +820,7 @@ def items(store: Store, *, query: str = "", host: str = "") -> str:
                      badge(latest.get("verdict")),
                      f'<code>{esc(latest.get("host"))}</code>',
                      _when(latest.get("started")),
+                     _build_claim(latest),
                      f'<span class=n>{esc(failures)} failed</span>',
                      "yes" if any(entry.get("has_evidence") for entry in entries)
                      else '<span class=note>none recorded</span>'])
@@ -785,8 +835,8 @@ def items(store: Store, *, query: str = "", host: str = "") -> str:
 <div><label for=host>box</label><input id=host name=host value="{esc(host)}" size=14></div>
 <input type=submit value=Filter><a class=quiet href=/items>clear</a></form>""",
         search_box(placeholder="narrow these rows as you type"),
-        table(["", "item", "#verdicts", "latest verdict", "latest box", "latest run", "#failed",
-               "evidence files"], rows, empty="no item name matches", compact=True),
+        table(["", "item", "#verdicts", "latest verdict", "latest box", "latest run", "which build",
+               "#failed", "evidence files"], rows, empty="no item name matches", compact=True),
         f'<p class=note>{len(names)} of {len(index)} item names shown. A verdict count is the number of '
         'collected runs that recorded this item; a run that was never collected contributes nothing, and that is '
         'the run\'s record, not the item\'s.</p>']
@@ -843,11 +893,12 @@ def item(store: Store, name: str, *, host: str = "") -> str:
                      f'<a href="/run/{esc(host_name)}/{esc(run_id)}">{esc(run_id)}</a>',
                      f'<code>{esc(host_name)}</code>',
                      _when(entry.get("started")),
+                     _build_claim(entry),
                      f'<span class=evid>' + ("".join(
                          f'<a href="{root}/{esc(str(path))}">{esc(str(path).rsplit("/", 1)[-1])}</a>'
                          for path in evidence[:8]) if evidence else
                          '<span class=note>no evidence files in this bundle</span>') + '</span>'])
-    body.append(table(["", "run", "box", "started", "evidence recorded"], rows, compact=True))
+    body.append(table(["", "run", "box", "started", "which build", "evidence recorded"], rows, compact=True))
 
     body.append("<h2>Same item, other boxes</h2>")
     per_host: dict[str, list[dict[str, Any]]] = {}

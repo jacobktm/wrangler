@@ -215,13 +215,14 @@ def paired(rows: list[dict[str, Any]], index: dict[str, list[dict[str, Any]]], *
     from hub import builds
 
     pairs = builds.pair_state(index, suite=suite)
+    keys = (*builds.SIDES, "unattributed")
     for row in rows:
-        sides: dict[str, Any] = {side: None for side in builds.SIDES}
+        sides: dict[str, Any] = {key: None for key in keys}
         for name in row.get("item_ids") or []:
             entry = pairs.get(name) or {}
-            for side in builds.SIDES:
-                if entry.get(side) and not sides[side]:
-                    sides[side] = entry[side]
+            for key in keys:
+                if entry.get(key) and not sides[key]:
+                    sides[key] = entry[key]
         row["sides"] = sides
     return rows
 
@@ -281,4 +282,8 @@ def counts(rows: list[dict[str, Any]]) -> dict[str, int]:
     out["paired on both builds"] = sum(1 for side in sides if side.get("baseline") and side.get("candidate"))
     out["baseline (A) only"] = sum(1 for side in sides if side.get("baseline") and not side.get("candidate"))
     out["candidate (B) only"] = sum(1 for side in sides if side.get("candidate") and not side.get("baseline"))
+    # Verdicts this store holds but cannot attach to a build: recorded before the hub asked the box what it was
+    # running, or on a side nobody declared, or on a box that would not answer.  They are real observations and they
+    # are not sides of a comparison, so they are counted in their own column rather than left out.
+    out["not attributed to a build"] = sum(1 for side in sides if side.get("unattributed"))
     return out

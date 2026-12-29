@@ -13,7 +13,7 @@ import pytest
 
 from hub import builds
 from hub.checklist import counts, paired, rows
-from hub.render import config_page, coverage, index, jobs, run
+from hub.render import config_page, coverage, index, item, items, jobs, run
 from hub.store import Store
 
 DECLARED = {"defaults": {"targets": {"cosmic-settings": {
@@ -99,6 +99,42 @@ class TestTheComparison:
         assert result["verdict"] == "matched"
         assert "cosmic-settings-daemon: not reported by the box" in "; ".join(result["detail"])
 
+    def test_the_refusal_on_a_mismatched_build_cannot_be_switched_off_invisibly(self):
+        """No hidden door: the only sanctioned override is the box-switch tick, which moves the machine.
+
+        A `force_build` flag used to sit in this module with nothing in any form, page or document offering it.  A
+        reviewer reading `if verdict == "mismatched"` was promised a refusal that one unadvertised key in a job file
+        could undo, so the flag is gone and this pin keeps it gone.
+
+        Comments are stripped before the search: the word appears in the code's own explanation of why it is gone,
+        and a pin that fails because of a sentence teaches people to delete the sentence instead of the door.
+        """
+        import pathlib
+
+        source = (pathlib.Path(__file__).resolve().parent.parent / "hub" / "worker.py").read_text(encoding="utf-8")
+        code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
+        assert "force_build" not in code, "an override nobody offers is back in the worker"
+        assert 'if preflight["verdict"] == "mismatched":' in code, \
+            "the refusal branch has to be unconditional; the only branch allowed to continue past a mismatch is " \
+            "the box-switch branch above it, which moves the machine and records that it did"
+        assert '"mismatched"' in code and "switch_build" in code, \
+            "the refusal and the sanctioned alternative both have to be there for the first sentence to mean anything"
+
+    def test_the_two_build_renderers_read_the_two_shapes_they_are_given(self):
+        """A run record and an index entry are different facts, and this module shadowed one over the other.
+
+        Adding a per-item build cell under a name the run page already used silently replaced it: the run page lost
+        its "this run predates the hub naming a build" sentence and its verdict badges, and nothing else complained.
+        """
+        from hub.render import _build_cell, _build_claim
+
+        assert "predates the hub naming a build" in _build_cell({}), "the run page's sentence"
+        assert "candidate" in _build_cell({"side": "candidate", "verdict": "matched"})
+        assert _build_claim({"build": "candidate", "build_verdict": "matched"}).count("candidate") == 1
+        assert "build not recorded" in _build_claim({}), "an index entry with no build says so"
+        assert "not declared" in _build_claim({"build": "baseline", "build_verdict": "not declared"}), \
+            "a named side that was never verified is shown as named and unverified"
+
     @pytest.mark.parametrize("verdict", builds.VERDICTS)
     def test_every_verdict_the_comparator_can_return_is_rendered_in_words(self, verdict):
         """A closed set, and every member of it has a sentence - so no result reaches a page unnamed."""
@@ -153,12 +189,35 @@ class TestThePair:
     def index(self) -> dict:
         return {"sound.volume": [
             {"run_id": "r2", "host": "h", "started": "2026-12-28T21:00:00Z", "verdict": "passed",
-             "build": "candidate", "suite": "cosmic-settings", "paths": []},
+             "build": "candidate", "build_verdict": "matched", "suite": "cosmic-settings", "paths": []},
             {"run_id": "r1", "host": "h", "started": "2026-12-27T21:00:00Z", "verdict": "failed",
-             "build": "baseline", "suite": "cosmic-settings", "paths": []}],
+             "build": "baseline", "build_verdict": "matched", "suite": "cosmic-settings", "paths": []}],
             "time.seconds": [
                 {"run_id": "r2", "host": "h", "started": "2026-12-28T21:00:00Z", "verdict": "passed",
-                 "build": "candidate", "suite": "cosmic-settings", "paths": []}]}
+                 "build": "candidate", "build_verdict": "matched", "suite": "cosmic-settings", "paths": []}]}
+
+    def test_a_verdict_is_filed_on_a_side_only_when_its_build_was_verified(self):
+        """The overclaim this rule exists to stop.
+
+        An index entry from a run that never proved its build - collected before the hub asked, on a side nobody
+        declared, or on a box that would not answer `apt-cache policy` - used to default to the candidate side.  The
+        dashboard would then have shown today's observation as a claim about the build under test.
+        """
+        unproven = {"sound.volume": [
+            {"run_id": "r9", "host": "h", "started": "2026-12-28T22:00:00Z", "verdict": "passed",
+             "build": "candidate", "build_verdict": "not declared", "suite": "cosmic-settings", "paths": []},
+            {"run_id": "r8", "host": "h", "started": "2026-12-28T20:00:00Z", "verdict": "passed",
+             "suite": "cosmic-settings", "paths": []}]}
+        pairs = builds.pair_state(unproven, suite="cosmic-settings")
+        assert pairs["sound.volume"]["candidate"] is None and pairs["sound.volume"]["baseline"] is None
+        assert pairs["sound.volume"]["unattributed"]["run_id"] == "r9", \
+            "the newest unverified verdict is kept, so the page can say a verdict exists and where it stands"
+        manifest = {"items": [{"n": 1, "checkbox": "volume", "mode": "automated", "items": ["sound.volume"],
+                               "test": "tests/t.py"}]}
+        tally = counts(paired(rows(manifest, unproven), unproven, suite="cosmic-settings"))
+        assert tally["candidate (B) only"] == 0 and tally["paired on both builds"] == 0
+        assert tally["not attributed to a build"] == 1, \
+            "counted as its own fact, not folded into a side and not left out"
 
     def test_an_item_with_one_side_only_is_reported_as_one_side_only(self):
         pairs = builds.pair_state(self.index(), suite="cosmic-settings")
@@ -215,6 +274,54 @@ class TestThePages:
     def test_an_older_run_says_the_build_was_never_recorded(self, store):
         self.save(store, {})
         assert "predates the hub naming a build" in run(store, "10.17.90.120", "r1")
+
+    def test_an_item_page_names_the_build_behind_each_verdict(self, store):
+        """The item axis reads verdicts one at a time, so it has to say what each was a claim about.
+
+        Two runs for one item: the newer one verified as the baseline build, the older one from before the hub
+        recorded builds.  Neither label is inferred.
+        """
+        store.save_config(DECLARED)
+        for run_id, build, created in (("r2", {"side": "baseline", "verdict": "matched"}, "2026-12-29T00:00:00Z"),
+                                       ("r1", {}, "2026-12-20T00:00:00Z")):
+            store.save_run("h", run_id, {"host": "h", "run_id": run_id, "suite": "cosmic-settings",
+                                         "run_status": "passed", "versions": {}, "build": build})
+            directory = store.run_dir("h", run_id) / "bundle"
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "manifest.json").write_text(json.dumps(
+                {"run_id": run_id, "created": created, "status": "passed", "summary": {},
+                 "tests": [{"id": "sound.volume", "status": "passed", "evidence": []}]}), encoding="utf-8")
+        detail = item(store, "sound.volume")
+        assert "A · baseline" in detail and "build not recorded" in detail
+        assert "which build" in detail and "which build" in items(store)
+
+    def test_the_coverage_page_never_files_an_unverified_run_on_a_build(self, store):
+        """The same rule, checked on the page a person actually reads.
+
+        One run, its build check answered `not declared`, two items with verdicts.  Before the fix the store filed
+        that run's verdicts under the candidate side by default, and `/coverage` counted them as claims about the
+        build under test.
+        """
+        manifest = {"items": [{"n": 1, "checkbox": "volume", "mode": "automated", "items": ["sound.volume"],
+                               "test": "tests/t.py"},
+                              {"n": 2, "checkbox": "brightness", "mode": "automated", "items": ["display.brightness"],
+                               "test": "tests/t2.py"}]}
+        checklists = store.root / "checklists"
+        checklists.mkdir(parents=True, exist_ok=True)
+        (checklists / "cosmic-settings.json").write_text(json.dumps(manifest), encoding="utf-8")
+        store.save_run("h", "r1", {"host": "h", "run_id": "r1", "suite": "cosmic-settings", "run_status": "passed",
+                                   "versions": {}, "build": {"side": "candidate", "verdict": "not declared"}})
+        directory = store.run_dir("h", "r1") / "bundle"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "manifest.json").write_text(json.dumps(
+            {"run_id": "r1", "created": "2026-12-29T00:00:00Z", "status": "passed", "summary": {},
+             "tests": [{"id": "sound.volume", "status": "passed", "evidence": []},
+                       {"id": "display.brightness", "status": "failed", "evidence": []}]}), encoding="utf-8")
+        html = coverage(store, checklists=checklists)
+        assert "not attributed to a build" in html
+        cells = html.count("<span class=note>no verified build</span>")
+        assert cells == 4, \
+            "both side cells of both items say the verdict has no build behind it, rather than reading as unrun"
 
     def test_the_settings_page_declares_both_sides_of_the_pair(self, store):
         store.save_config(DECLARED)
@@ -341,6 +448,73 @@ class TestThePairJobs:
         assert record["ok"] is False and record["rc"] != 0
         assert "reboot" not in record, "a box that was not moved must not be rebooted"
         assert record["wanted"] == "1.12.0~1700000000~24.04~abcdef1"
+
+    def with_held_package(self, store, name: str = "", *, publish: bool = True) -> str:
+        """Declare a held `.deb` for the baseline side, and publish it on the Resources page only when asked."""
+        document = json.loads(json.dumps(DECLARED))
+        leaf = document["defaults"]["targets"]["cosmic-settings"]["baseline"]
+        if name and publish:
+            (store.resource_dir() / name).write_bytes("not really a package".encode())
+        leaf["deb"] = name
+        store.save_config(document)
+        return name
+
+    def test_a_held_package_that_was_never_published_stops_the_pair_with_that_sentence(self, store):
+        """The measured lab limit, made into a sentence instead of an apt error.
+
+        `apt-cache madison` on the 24.04 box lists one version of each package, so the only way an A side exists is
+        a file somebody kept.  If the Settings page names one the hub has not published, the answer is "publish it
+        first" - not an install of something adjacent, and not an ssh to the box to find out.
+        """
+        from hub.worker import install_build
+
+        self.with_held_package(store, "cosmic-settings_1.12.0~1700000000~24.04~abcdef1_amd64.deb",
+                               publish=False)
+        record = install_build(store, self.job(), host="10.17.90.120", user="system76",
+                               suite="cosmic-settings", to_side="baseline")
+        assert record["ok"] is False and record["rc"] == 12
+        assert "does not hold" in record["note"] and "Resources page" in record["note"]
+
+    def test_a_published_held_package_is_carried_to_the_box_before_anything_is_installed(self, store):
+        from hub.worker import install_build
+
+        name = self.with_held_package(store, "cosmic-settings_1.12.0~1700000000~24.04~abcdef1_amd64.deb")
+        record = install_build(store, self.job(), host="127.0.0.1", user="nobody-not-this-box",
+                               suite="cosmic-settings", to_side="baseline")
+        assert record["held"] == name and record["ok"] is False
+        assert "could not copy" in record["note"], \
+            "the file goes over first, so a box is never told to install a path that is not there"
+        assert "reboot" not in record
+
+    def test_a_held_package_name_is_a_file_and_never_a_path(self):
+        from hub import config as hubconfig
+
+        saved, errors = hubconfig.save_defaults({}, {"targets.cosmic-settings.baseline.deb":
+                                                     "cosmic-settings_1.12.0~1795559883~24.04~33991c1_amd64.deb"})
+        assert not errors, saved
+        for bad in ("../../etc/passwd", "/home/system76/x.deb", "cosmic-settings.deb; rm -rf /", "not-a-package"):
+            saved, errors = hubconfig.save_defaults({}, {"targets.cosmic-settings.baseline.deb": bad})
+            assert errors, f"{bad!r} must not be storable as a package name"
+
+    def test_the_page_names_the_held_file_rather_than_an_apt_command_that_cannot_work(self, store):
+        from hub import builds
+
+        name = "cosmic-settings_1.12.0~1795559883~24.04~33991c1_amd64.deb"
+        assert builds.install_hint("cosmic-settings", "1.12.0~1795559883~24.04~33991c1", held=name) \
+            == f"sudo dpkg -i {name}"
+        assert "apt install" in builds.install_hint("cosmic-settings", "1.12.0~1795559883~24.04~33991c1"), \
+            "with no held package declared, the archive command is still what a person would run"
+
+    def test_rsync_without_stated_options_still_uses_the_hub_s_own_link(self):
+        """A crash in a helper is a lab job lost halfway, so the default is pinned.
+
+        `install_build` calls the transport with the job's options; a caller that passes nothing must get the hub's
+        defaults (including its stated source address), not a TypeError inside an ssh job.
+        """
+        from hub.worker import rsync_transport, ssh_options
+
+        assert rsync_transport(None) == "ssh " + " ".join(ssh_options())
+        assert rsync_transport(["-b", "10.17.90.225"]) == "ssh -b 10.17.90.225"
 
 
 class TestThePagesSayTheSide:

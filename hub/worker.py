@@ -34,9 +34,13 @@ def ssh_options(*, bind: str | None = None) -> list[str]:
     return [*SSH_OPTIONS, "-b", bind] if bind else list(SSH_OPTIONS)
 
 
-def rsync_transport(options: list[str]) -> str:
-    """rsync's `-e` value.  Safe to join because no option below contains a space."""
-    return "ssh " + " ".join(options)
+def rsync_transport(options: list[str] | None) -> str:
+    """rsync's `-e` value.  Safe to join because no option below contains a space.
+
+    None means "the hub's own default options", not "no options": every rsync in a job should cross the same link
+    as its ssh, and a caller that forgot to pass `options` would otherwise crash inside a lab job.
+    """
+    return "ssh " + " ".join(options if options is not None else ssh_options())
 
 
 def route_device(target: str, *, bind: str | None = None) -> str:
@@ -439,22 +443,51 @@ def install_build(store: Store, job: dict[str, Any], *, host: str, user: str, su
                 "note": f"no version is declared for {subject} on the {builds.SIDE_LABEL[to_side]} side, so there "
                         "is nothing for the hub to install"}
     wanted = str(expected["version"])
-    command = f"bash ~/gui-testing/scripts/switch_build.sh {subject}={wanted}"
+    held = str(expected.get("deb") or "")
+    remote_held = ""
+    if held:
+        # A build the archives no longer carry, named on the Settings page as a file this hub publishes.  The file
+        # is copied to the box first, and the box's own version answer is still the proof afterwards: a held `.deb`
+        # is a claim about the past, and only the machine can say what it now has installed.
+        local = store.resource_dir() / held
+        if not local.is_file():
+            return {"ok": False, "rc": 12, "subject": subject, "to_side": to_side, "command": "", "tail": "",
+                    "wanted": wanted, "held": held,
+                    "note": f"the hub's Resources page does not hold {held}: publish it there before asking for "
+                            "a run on that side"}
+        remote_held = f"~/gui-testing/held/{held}"
+        prepare = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}",
+                               "mkdir -p ~/gui-testing/held"], env=env, timeout=60)
+        push = run_command(["rsync", "-a", "-e", rsync_transport(options), str(local),
+                            f"{user}@{host}:{remote_held}"], env=env, timeout=900)
+        if push["rc"] != 0:
+            return {"ok": False, "rc": 12, "subject": subject, "to_side": to_side, "command": "",
+                    "tail": push["output"][-800:], "wanted": wanted, "held": held,
+                    "prepare": prepare["output"][-200:],
+                    "note": f"the hub could not copy its own {held} to the box: that side cannot be installed "
+                            "on this box right now"}
+    command = (f"bash ~/gui-testing/scripts/switch_build.sh --deb {remote_held} {subject}={wanted}"
+               if remote_held else f"bash ~/gui-testing/scripts/switch_build.sh {subject}={wanted}")
     password = str((env or {}).get("GUI_TESTING_SSH_PASSWORD") or "")
     done = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}", command],
                        env=env, timeout=1800, stdin=(password + "\n") if password else "")
     reasons = {
         0: "installed, and the box re-read its own version as the declared one",
         2: f"the box has no {subject} stanza to switch",
-        12: f"the archive does not carry {subject}={wanted}: that side cannot be installed on this box",
-        13: "apt refused the install",
-        14: "apt reported success, but the box still reports a different installed version",
+        12: (f"the held file {held} is not usable on this box, or the archive does not carry {subject}={wanted}: "
+             "that side cannot be installed here" if held else
+             f"the archive does not carry {subject}={wanted}: that side cannot be installed on this box"),
+        13: "the install was refused",
+        14: "the install reported success, but the box still reports a different installed version",
         127: "the box has no scripts/switch_build.sh - it is running a copy of this project older than the "
              "box-switch, so redeploy it before asking for a pair run",
     }
     record: dict[str, Any] = {"ok": done["rc"] == 0, "rc": done["rc"], "subject": subject, "to_side": to_side,
                               "command": command, "wanted": wanted, "tail": done["output"][-2500:],
                               "note": reasons.get(done["rc"], f"the switch script exited {done['rc']}")}
+    if held:
+        record["held"] = held
+        record["pushed"] = bool(remote_held)
     if not record["ok"]:
         return record
     # A component swap is not in effect until the session is running the new binaries, and the reboot is only
@@ -558,18 +591,23 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
             return {"error": "build switch failed", "build": preflight, "switch": move,
                     "host": host, "suite": suite}
 
-    if preflight["verdict"] == "mismatched" and not job.get("force_build"):
+    if preflight["verdict"] == "mismatched":
         # Refuse before arming: deploy, the settings push and the driver would all touch a machine that is about
         # to give evidence about a build it is not running.  The job's own record carries the two versions.
+        #
+        # Unconditional on purpose.  An earlier version of this branch had a `force_build` escape hatch that no
+        # form, page or document offered - a door reachable only by editing a job file, which is the kind of path a
+        # reviewer reads as a guarantee and a lab uses to break one.  The sanctioned way to run a mismatched box is
+        # the box-switch tick above, which moves the machine and records it; if an override is ever genuinely
+        # needed, it becomes a labelled control with the mismatch still on the page.
         hint = builds.install_hint(preflight.get("subject") or builds.subject_for(suite),
-                                   str((preflight.get("expected") or {}).get("version") or ""))
+                                   str((preflight.get("expected") or {}).get("version") or ""),
+                                   held=str((preflight.get("expected") or {}).get("deb") or ""))
         store.update_job(job["id"], state="failed", build_check=preflight,
                          note=f"this box is not on the {builds.SIDE_LABEL[side]} build this suite is a claim "
                               f"about: {'; '.join(preflight['detail'])[:300]}. Move it yourself ({hint}) or "
                               "submit with the box-switch ticked, and the hub will do it and record it.")
         return {"error": "wrong build", "build": preflight, "host": host, "suite": suite}
-    if preflight["verdict"] == "mismatched":
-        preflight["overridden"] = True
 
     pointer_before = remote_value("cat ~/.local/share/gui-testing/last-run 2>/dev/null", target,
                                   env=env, options=options)["value"]

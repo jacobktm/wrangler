@@ -91,10 +91,14 @@ def declared(document: dict[str, Any] | None, suite: str, side: str, *,
 
 
 def field_paths(suite: str) -> list[tuple[str, str]]:
-    """The settings fields a suite's A/B declaration is made of: (path, kind) pairs."""
+    """The settings fields a suite's A/B declaration is made of: (path, kind) pairs.
+
+    `deb` is a file name published on the hub's Resources page, for the case measured in this lab: Pop's archive
+    carries only its current build, so the other side of a pair exists only as a package somebody kept.
+    """
     return [(f"targets.{suite}.{side}.{leaf}", kind)
             for side in SIDES
-            for leaf, kind in (("version", "version"), ("commit", "commit"))]
+            for leaf, kind in (("version", "version"), ("commit", "commit"), ("deb", "file"))]
 
 
 def subject_for(suite: str) -> str:
@@ -205,32 +209,48 @@ def which_side(document: dict[str, Any] | None, suite: str, collected: dict[str,
     return answers[0] if len(answers) == 1 else ""
 
 
-def install_hint(package: str, version: str) -> str:
+def install_hint(package: str, version: str, *, held: str = "") -> str:
     """The command that would put a box on the other side of the pair.
 
     Shown on the page so a person can see exactly what a switched run changes.  The hub runs the equivalent itself
     **only** for a job whose submitter ticked the box-switch, and then records the command, its exit code and the
     box's version answer afterwards: changing what a machine has installed changes the meaning of the evidence
     about to be collected, so it is either an explicit choice or it does not happen.
+
+    With a held package declared, the hint is that file rather than the archive: measured on 2026-12-28, the
+    archives on the lab box carry one version each, so an apt hint for the other side would be a command that
+    cannot work.
     """
+    if held:
+        return f"sudo dpkg -i {held}"
     return f"sudo apt install --allow-downgrades {package}={version}" if version else f"sudo apt install {package}"
 
 
 def pair_state(index: dict[str, list[dict[str, Any]]], *, suite: str | None = None,
                host: str | None = None) -> dict[str, dict[str, Any]]:
-    """Per item: the newest verdict recorded on each side.
+    """Per item: the newest verdict recorded on each side, plus the newest one no build claim supports.
 
     This is the shape a regression result actually needs.  One side empty is not a failure and not a pass - it
     means the comparison has not been run, and a page that folds it into either hides the work that is left.
+
+    A verdict joins a side **only when the run that produced it was verified to be on that side**
+    (`build_verdict == "matched"`).  Everything else - a run recorded before the hub knew about builds, a run on a
+    side nobody declared, a box that would not answer the version question - goes to `unattributed` and is counted
+    separately.  Defaulting an unknown run to the candidate side is the overclaim this function exists to prevent:
+    it would read as "measured on the build under test", which is a claim about a build nothing confirmed.
     """
     out: dict[str, dict[str, Any]] = {}
     for name, entries in index.items():
+        relevant = [entry for entry in entries
+                    if (not suite or not entry.get("suite") or entry.get("suite") == suite)
+                    and (not host or entry.get("host") == host)]
         per_side: dict[str, Any] = {side: None for side in SIDES}
         for side in SIDES:
-            chosen = [entry for entry in entries
-                      if str(entry.get("build") or "candidate") == side
-                      and (not suite or not entry.get("suite") or entry.get("suite") == suite)
-                      and (not host or entry.get("host") == host)]
+            chosen = [entry for entry in relevant
+                      if entry.get("build") == side and entry.get("build_verdict") == "matched"]
             per_side[side] = chosen[0] if chosen else None
+        unverified = [entry for entry in relevant
+                      if not (entry.get("build") in SIDES and entry.get("build_verdict") == "matched")]
+        per_side["unattributed"] = unverified[0] if unverified else None
         out[name] = per_side
     return out

@@ -90,12 +90,24 @@ A regression checklist is a comparison. "Passes" is meaningless until the same i
   the run page says which in a full sentence: **matched**, **mismatched**, **not declared**, **not recorded**,
   **unverifiable**;
 * on **mismatched** the job fails *before the box is armed* - no deploy, no settings push, no driver - and the
-  record names both versions;
+  record names both versions.  That refusal is unconditional: an earlier `force_build` escape hatch existed in the
+  code with no form, page or document offering it, which is a door a reviewer reads as a guarantee and a lab uses
+  to break one.  The sanctioned way to run a box that is on the wrong build is the box-switch tick, which moves the
+  machine and records every step;
+* a run on a side nobody **declared** still runs, and its verdicts are recorded as observations rather than sides.
+  Refusing would throw away real measurements to tidy one column; what the hub will not do is file a measurement
+  under a build it never confirmed;
 * nothing is ever called matched on an absence: no declaration is `not declared`, a box that did not report the
   subject package is `not recorded`, a box that would not answer is `unverifiable`, and a declared commit inside a
   version string that carries no commit is `unverifiable`, not a pass;
 * `/coverage` shows each item's newest verdict **on each side**, and counts `paired on both builds` separately
-  from `candidate (B) only` / `baseline (A) only`. A one-sided item is a single observation, and the page says so.
+  from `candidate (B) only` / `baseline (A) only`. A one-sided item is a single observation, and the page says so;
+* **a verdict joins a side only when the run that made it was verified to be on that side** (`build_verdict ==
+  matched`).  A verdict from a run that never proved its build - recorded before the hub asked, on a side nobody
+  declared, or on a box that would not answer `apt-cache policy` - is counted as `not attributed to a build` and its
+  two side cells read `no verified build` rather than `none`.  Defaulting an unknown run to the candidate side would
+  turn one unverified observation into a claim about the build under test, which is the one thing this page must not
+  do.
 
 ### Closing a gap: the hub may move the box, when the submitter says so
 
@@ -129,30 +141,42 @@ the page offered it and no code path honoured it, which is the kind of control t
 page. Fresh immutable overlays are still done on the box (`sudo immutable delete/create`, reboot, redeploy) before
 submitting.
 
-### What the lab can put on each side today (measured 2026-12-28)
+### One setting, one form
 
-`apt-cache madison cosmic-settings` and `apt-cache madison system76-power` on `10.17.90.120` each list **exactly one
-version** - the one the box already has - because Pop's archive keeps only its current build.  The build the earlier
-suites ran against (`cosmic-settings 1.12.0~1795559883~24.04~33991c1`) is no longer downloadable from it.  So the
-honest state on that box is: candidate declared, **baseline not installable**, and `/coverage` says *candidate (B)
-only* for its items.  `scripts/switch_build.sh` will exit 12 and print what the archives do carry rather than
-installing something adjacent, and the job says so.
+`apply_fields` treats a present-and-blank submission as **remove this setting** - that is how a person turns a
+setting off in a form that shows all of them.  The rule is only safe when one form owns one setting, so each
+settings page gives a setting to exactly one form, and the destination matters more than the name: a defaults
+field and the same field in a box's form share a name legitimately, because one writes `defaults` and the other
+writes `hosts.<box>`.
 
-Closing that gap is a lab task, not a code task: the older `.deb` has to be kept where a box can be told to take it
-(the Resources store already publishes inputs by sha256, so a held package there is the natural place, with
-`dpkg -i` as the install step).  Until that exists, an A/B pair in this lab can only be run across *two boxes*, or
-by rebuilding the older commit, and the dashboard saying "one build only" is the correct verdict, not a bug.
+On 2026-12-29 the deployed hub broke that rule for the eight `targets.*` inputs - they were rendered in the A/B
+block **and** in the universal-defaults form, both posting to `/settings`.  Saving the defaults form with those
+boxes blank would have deleted the declared builds, and the next run would have reported `not declared` as if
+nobody had ever declared a build: a lost lab fact, reported as a missing one.  `scripts/check_form_duplicates.py`
+now reads the live pages and fails a deploy if one document can be written twice from one page; the same rule is
+pinned offline by `tests/test_hub_render.py` and from the other direction (that the checker would have spoken) by
+`tests/test_form_duplicates.py`.
 
 ### What the lab can and cannot put on each side today (measured 2026-12-28)
 
-`apt-cache madison cosmic-settings` on `10.17.90.120` lists exactly **one** version -
-`1.12.0~1798041764~24.04~93fdf5e`, the one that box has had since it was installed - and the build earlier suites
-ran against (`1.12.0~1795559883~24.04~33991c1`) is not in Pop's archive any more. So for that box the honest state
-is: candidate declared, **baseline not declared**, and `/coverage` says "candidate (B) only" for its items.
-Closing that gap needs the old `.deb` kept somewhere the hub can hand it to a box (the Resources store already
-publishes inputs by sha256, so a held package there is the natural place); `scripts/switch_build.sh` today only
-knows how to ask apt, and it will exit 12 with the list of what the archives *do* carry rather than installing
-something adjacent.
+`apt-cache madison cosmic-settings` and `apt-cache madison system76-power` on `10.17.90.120` each list exactly
+**one** version - the one that box already has - because Pop's archive keeps only its current build.  The build
+earlier suites ran against (`cosmic-settings 1.12.0~1795559883~24.04~33991c1`) is not downloadable from it any
+more.  So for that box the honest state is: candidate declared, **baseline not installable**, and `/coverage` says
+"candidate (B) only" for its items.  `scripts/switch_build.sh` exits 12 and prints what the archives *do* carry,
+rather than installing something adjacent and calling it the baseline.
+
+Closing that gap is a lab task with a code path under it.  The hub can now take a build from a file instead of an
+archive: declare `targets.<suite>.<side>.deb` as a `.deb` **published on the hub's Resources page**, and a switched
+job copies it to `~/gui-testing/held/` on the box and runs `scripts/switch_build.sh --deb <file> <pkg>=<version>`.
+The script does not trust the file's name: it reads the file's own `Package` and `Version` with `dpkg-deb -f` and
+exits 12 if they are not the declared build, because installing something adjacent and labelling it the baseline is
+the exact overclaim this feature exists to prevent.  `dpkg -i` then runs, and the proof is unchanged - the box's own
+`apt-cache policy` answer has to say the declared version, or the box is not rebooted and nothing is run.
+
+What is still a lab task is the file itself: nobody has kept `cosmic-settings 1.12.0~1795559883~24.04~33991c1`, so
+the honest state on that box today is candidate declared, baseline not installable, and the dashboard saying "one
+build only" is the correct verdict rather than a bug to chase.
 
 ## Resources (wired 2026-12-28)
 

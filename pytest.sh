@@ -311,6 +311,20 @@ if [[ -f "$SCRIPT_DIR/scripts/check_attrs.py" ]]; then
     fi
 fi
 
+# --- A name defined twice in one scope ----------------------------------------------------------
+# The one bug class the three checkers above cannot see, because a shadow leaves every name and attribute
+# resolving: the second definition binds over the first at import time and the reader of the first gets the
+# second.  It cost the hub's run page its "this run predates the hub naming a build" sentence on 2026-12-29.
+# Printed here, fatal in `hooks/pre-commit` - a lab run must not be stopped by a static finding, but a commit
+# can be.
+if [[ -f "$SCRIPT_DIR/scripts/check_name_shadowing.py" ]]; then
+    if ! python3 "$SCRIPT_DIR/scripts/check_name_shadowing.py" \
+            "$SCRIPT_DIR/harness" "$SCRIPT_DIR/workflows" "$SCRIPT_DIR/tests" "$SCRIPT_DIR/probes" \
+            "$SCRIPT_DIR/scripts" "$SCRIPT_DIR/hub" >&2; then
+        echo "WARNING: a name is defined twice in one scope; one of those definitions is dead code." >&2
+    fi
+fi
+
 # --- Pre-grant screenshot permission on COSMIC (avoids dialog during tests) ---
 if command -v cosmic-screenshot >/dev/null 2>&1; then
     busctl --user call org.freedesktop.impl.portal.PermissionStore \

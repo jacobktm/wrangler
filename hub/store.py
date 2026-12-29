@@ -146,9 +146,12 @@ class Store:
                          if isinstance(entry, dict) and entry.get("path")]
                 index.setdefault(name, []).append({
                     "run_id": run_id, "host": host,
-                    # The A/B side this verdict belongs to.  A regression result is a pair, and an index that
-                    # cannot say which side a verdict is on cannot tell a comparison from a single observation.
-                    "build": str(((meta.get("build") or {}).get("side")) or "candidate"),
+                    # The A/B side this verdict belongs to, and whether that claim was ever verified.  No default:
+                    # a run collected before the hub recorded builds, or one whose build check said `not declared`
+                    # or `unverifiable`, is **not** a claim about the candidate build, and filing it there would
+                    # turn a single unverified observation into a side of a comparison.
+                    "build": str(((meta.get("build") or {}).get("side")) or ""),
+                    "build_verdict": str(((meta.get("build") or {}).get("verdict")) or ""),
                     "suite": str(meta.get("suite") or ""),
                     "started": manifest.get("created") or meta.get("started"),
                     "verdict": test.get("status") or "unknown",
