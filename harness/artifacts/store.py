@@ -41,11 +41,12 @@ failures and reboots. Retention is applied only when explicitly requested by
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import secrets
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
@@ -154,6 +155,42 @@ def _unserializable_path(payload: object, *, path: str = "$") -> str | None:
                 return found
         return None
     return path
+
+
+def _opaque_field(value: Any, *, path: str = "$") -> "tuple[str, str] | None":
+    """Walk a value the way `dataclasses.asdict` does, and name the first field it cannot copy.
+
+    `asdict` deepcopies anything a field holds that is not itself a dataclass, dict, list or JSON scalar.  When
+    that object is undeeplcopyable the failure is a stdlib message from inside `copy.deepcopy` - measured on a
+    lab box, 2026-12-29: `TypeError: cannot pickle '_thread.lock' object`, several frames below a probe that had
+    handed the manifest a live object.  Nothing in that message says which field, so the same bug has to be
+    hunted by reading code.  This walk answers with `(json_path, type_name)`.
+    """
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return None
+    if is_dataclass(value) and not isinstance(value, type):
+        for field_def in fields(value):
+            found = _opaque_field(getattr(value, field_def.name, None), path=f"{path}.{field_def.name}")
+            if found:
+                return found
+        return None
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            found = _opaque_field(nested, path=f"{path}.{key}")
+            if found:
+                return found
+        return None
+    if isinstance(value, (list, tuple, set, frozenset)):
+        for index, nested in enumerate(value):
+            found = _opaque_field(nested, path=f"{path}[{index}]")
+            if found:
+                return found
+        return None
+    try:
+        copy.deepcopy(value)
+    except Exception:
+        return path, type(value).__name__
+    return None
 
 
 def _json_text(payload: dict[str, Any], *, item_id: str, phase: str, kind: str) -> str:
@@ -564,7 +601,22 @@ class RunArtifacts:
         return counts
 
     def _save(self) -> None:
-        write_manifest(self.run_dir, self.manifest)
+        try:
+            write_manifest(self.run_dir, self.manifest)
+        except TypeError as error:
+            # Named rather than passed through: the stdlib message for a manifest holding a live object is
+            # `TypeError: cannot pickle '_thread.lock' object` from inside `copy.deepcopy`, with no field and no
+            # line in this project's code.  A run's whole bundle is lost that way - the manifest is rewritten
+            # after every record, so the first poisoned value kills every later one with it.
+            culprit = _opaque_field(self.manifest)
+            raise ArtifactError(
+                "this run's manifest cannot be written"
+                + (f": the value at {culprit[0]} is a {culprit[1]}, and the manifest is JSON" if culprit
+                   else f" ({type(error).__name__}: {error})")
+                + ".  A frame, a driver, a subprocess or a lock belongs in a file inside the bundle, not in the"
+                  " manifest: convert the record where it is built so the evidence is still readable once the"
+                  " box is gone."
+            ) from error
 
 
 def preserve_capture(

@@ -68,3 +68,42 @@ def test_a_serializable_record_is_not_rejected(tmp_path):
     saved = run.save_detection("payload.record", "verify", word.as_dict(), step="word")
     assert saved.path.is_file()
     assert saved.relative_path.endswith("word.json") or "word" in saved.relative_path
+
+
+class TestAManifestFieldThatCannotBeCopied:
+    """A live object in the manifest, named at the field instead of inside `copy.deepcopy`.
+
+    Measured on a lab box, 2026-12-29: `probes/sound_apps_rows.py --mute` died with
+    `TypeError: cannot pickle '_thread.lock' object`, seven frames of standard library below
+    `dataclasses.asdict(self)` in `Manifest.to_dict`.  Nothing in that message said which field, and because the
+    manifest is rewritten after every record, the poison was in the bundle **before** the crash - so the run's
+    whole record was unreadable, not just the last step.  The store's evidence path already names its offending
+    field (`_json_text`); this is the same rule at the manifest boundary.
+    """
+
+    def test_a_lock_in_item_metadata_is_reported_as_a_field(self, tmp_path):
+        import threading
+
+        run = RunArtifacts.create(tmp_path)
+        with pytest.raises(ArtifactError) as raised:
+            run.record_item("payload.live", metadata={"aim": [1, 2], "handle": threading.Lock()})
+        message = str(raised.value)
+        assert "$.tests[0].metadata.handle" in message, message
+        assert "lock" in message, "the type is what tells a person which call site to fix"
+        assert "cannot be written" in message, "and the message must say the whole record is at risk"
+        assert "cannot pickle" not in message, "the stdlib pickle message is what this replaces"
+
+    def test_the_walk_finds_the_object_and_skips_the_data(self):
+        import threading
+
+        from harness.artifacts.store import _opaque_field
+
+        assert _opaque_field({"a": 1, "b": [None, "x", {"c": True}]}) is None, "plain data is not reported"
+        found = _opaque_field({"outer": {"inner": [{"lock": threading.Lock()}]}})
+        assert found == ("$.outer.inner[0].lock", "lock") or (found and found[0].endswith(".lock")), found
+
+    def test_a_converted_record_still_saves(self, tmp_path):
+        word = Word(word="Mute", box=(3302, 364, 36, 22), conf=68.9)
+        run = RunArtifacts.create(tmp_path)
+        run.record_item("payload.converted", metadata={"word": word.as_dict()})
+        assert run.manifest.to_dict()["tests"][0]["metadata"]["word"]["word"] == "Mute"

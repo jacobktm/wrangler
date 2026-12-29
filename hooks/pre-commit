@@ -190,6 +190,20 @@ if [[ -f scripts/check_name_shadowing.py ]]; then
     fi
 fi
 
+if [[ -f scripts/check_finalize_statuses.py ]]; then
+    # A bundle status that the artifact store does not accept.  Measured the same day on a lab box:
+    # `probes/sound_device_profiles.py` reached the end of its work, printed item 22's whole geography, and then
+    # died in `finalize(status="ok")` with `ArtifactError: invalid run status: 'ok'` - a measurement paid for
+    # with a box window and lost to a made-up word.  Every other gate is silent here (the method, the keyword
+    # and the string all exist), so this one reads the accepted set out of `harness/artifacts/manifest.py` and
+    # compares the call sites against it.  Its pin proves it catches `ok` and `skipped` and leaves a derived
+    # status alone.
+    if ! status_output=$(python3 scripts/check_finalize_statuses.py 2>&1); then
+        echo "$status_output"
+        note_fatal "a finalize(status=...) call invents a status the artifact store rejects at runtime:"
+    fi
+fi
+
 if [[ "$FAILED" -ne 0 ]]; then
     echo "pre-commit: commit refused ($((SECONDS - START))s).  Fix the findings above, or use --no-verify" >&2
     echo "            knowing that nothing was validated." >&2

@@ -121,7 +121,12 @@ def main() -> int:
         print("VERDICT: no sound card in PipeWire.  Profile items cannot be measured against Dummy Output;\n"
               "         reboot the box (a hub job arms with a reboot) and re-run this probe on the fresh "
               "boot.", flush=True)
-        artifacts.finalize(status="skipped")
+        # The store's own vocabulary (`harness/artifacts/manifest.py`): a run is `passed`, `failed` or `unknown`.
+        # "skipped" is a *pytest* word and this call would have raised an ArtifactError on exactly the path where
+        # the probe is trying to report cleanly that it measured nothing - the box's audio card fades as a boot
+        # ages, so that path runs often (measured 2026-12-29: `status="ok"` in this file did raise, killing a
+        # probe after it had printed its measurement).  Unknown is the honest word for a declined measurement.
+        artifacts.finalize(status="unknown")
         return 0
 
     text = card_capture()
@@ -175,7 +180,7 @@ def main() -> int:
             print("VERDICT: profile geography measured - run with --choose NAME to act on one of these rows",
                   flush=True)
             workflow.close_settings(item_id=ITEM)
-            artifacts.finalize(status="ok")
+            artifacts.finalize(status="passed")
             return 0
 
         want = [row for row in sub_rows if args.choose.lower() in row["text"].lower()]
@@ -215,7 +220,7 @@ def main() -> int:
     print(f"server at exit: {active_profile_lines(final)}", flush=True)
     if active_profile_lines(final) != active_profile_lines(before_text):
         print("WARNING: this probe left the profile changed", flush=True)
-    artifacts.finalize(status="ok")
+    artifacts.finalize(status="passed")
     return 0
 
 
