@@ -337,11 +337,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"no such manual entry")
             return
         if action == "record":
-            item_id = (fields.get("item") or "").strip()
-            if item_id:
-                entry.setdefault("verdicts", {})[item_id] = (fields.get("verdict") or "cannot tell").strip()
-                entry.setdefault("notes", {})[item_id] = fields.get("note") or ""
-                self.hub.store.update_manual(entry_id, verdicts=entry["verdicts"], notes=entry["notes"])
+            # The whole rule is `Store.record_manual` - one function, walked end-to-end by tests without an
+            # HTTP server.  This handler only calls it and renders its receipt.
+            report = self.hub.store.record_manual(entry_id, fields)
+            self._page(render.manual_entry(self.hub.store, entry_id, notice=report["notice"]))
         else:
             self.hub.store.update_manual(entry_id, state="closed",
                                          ended=time.strftime("%Y-%m-%dT%H:%M:%S%z"))

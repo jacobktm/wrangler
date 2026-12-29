@@ -429,6 +429,37 @@ class Store:
         _write_json(self.root / "manual" / f"{_slug(entry_id)}.json", current)
         return current
 
+    def record_manual(self, entry_id: str, fields: dict[str, str]) -> dict[str, Any]:
+        """File the per-item fields that `/manual/<id>`'s form posts: `verdict:<item>`, `note:<item>`, ...
+
+        The handler used to read flat `item`/`verdict` names the page never sends - saving a verdict from
+        the real form stored nothing and redirected as if it had - and an empty verdict defaulted to
+        "cannot tell", which is an observation nobody made.  This function is the whole rule, in one place,
+        so a test can walk the form's field names through to the store without an HTTP server.  A submission
+        with no item fields records nothing and **says so in its return value**: silence is not a receipt.
+        """
+        touched = sorted({key.split(":", 1)[1] for key in fields
+                          if ":" in key and key.split(":", 1)[0] in ("verdict", "note", "evidence")})
+        if not touched:
+            return {"touched": [], "notice": "the submission carried no item rows "
+                                             "(verdict:/note:/evidence: fields), so nothing was recorded"}
+        entry = self.manual(entry_id)
+        verdicts = dict(entry.get("verdicts") or {})
+        notes = dict(entry.get("notes") or {})
+        evidence = dict(entry.get("evidence") or {})
+        for name in touched:
+            if f"verdict:{name}" in fields:
+                verdicts[name] = fields[f"verdict:{name}"].strip() or "not_run"
+            if f"note:{name}" in fields:
+                notes[name] = fields[f"note:{name}"]
+            if f"evidence:{name}" in fields:
+                evidence[name] = fields[f"evidence:{name}"]
+        self.update_manual(entry_id, verdicts=verdicts, notes=notes, evidence=evidence,
+                           recorded=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+        return {"touched": touched,
+                "notice": "recorded " + str(len(touched)) + " item row(s) from this submission: "
+                          + ", ".join(f"{name} -> {verdicts.get(name, '(note only)')}" for name in touched)}
+
     def manuals(self) -> list[dict[str, Any]]:
         return sorted((_read_json(path) for path in (self.root / "manual").glob("*.json")),
                       key=lambda entry: str(entry.get("started") or ""), reverse=True)

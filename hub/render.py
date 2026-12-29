@@ -1316,7 +1316,7 @@ def manual_list(store: Store) -> str:
     entries = store.manuals()
     rows = []
     for entry in entries:
-        items = entry.get("items") or []
+        items = entry_items(entry)
         verdicts = [str(item.get("verdict")) for item in items if item.get("verdict")]
         rows.append([f'<a href="/manual/{esc(entry.get("id"))}"><code>{esc(entry.get("id"))}</code></a>',
                      f'<code>{esc(entry.get("box"))}</code>', esc(entry.get("operator")),
@@ -1343,12 +1343,42 @@ def manual_list(store: Store) -> str:
                 subtitle="What a person checked, on which box, with what they saw.")
 
 
-def manual_entry(store: Store, entry_id: str) -> str:
+def entry_items(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """One shape for an entry's items, whichever shape the store holds.
+
+    Registration stores items as **names** with `verdicts`/`notes`/`evidence` maps beside them; older and
+    test entries carry dicts.  Rendering assumed dicts and crashed on the shape registration itself writes -
+    the entry page for a real registration would not open.  Names join to the maps exactly, never by
+    near-miss; a verdict recorded under a name the entry never declares is shown as its own row, because
+    it is a fact about the store, and dropping it silently is how a typo'd record becomes invisible.
+    """
+    verdicts = entry.get("verdicts") or {}
+    notes = entry.get("notes") or {}
+    evidence = entry.get("evidence") or {}
+    out: list[dict[str, Any]] = []
+    declared: set[str] = set()
+    for item in entry.get("items") or []:
+        if isinstance(item, dict):
+            out.append(item)
+            declared.add(str(item.get("item")))
+            continue
+        name = str(item)
+        declared.add(name)
+        out.append({"item": name, "verdict": verdicts.get(name), "note": notes.get(name),
+                    "evidence": evidence.get(name)})
+    for name in sorted(set(verdicts) | set(notes) | set(evidence)):
+        if name not in declared:
+            out.append({"item": name, "verdict": verdicts.get(name), "note": notes.get(name),
+                        "evidence": evidence.get(name)})
+    return out
+
+
+def manual_entry(store: Store, entry_id: str, *, notice: str = "") -> str:
     entry = store.manual(entry_id)
     if entry.get("_unreadable"):
         return page("entry not readable", banner("This manual entry could not be read",
                                                  str(entry.get("_unreadable"))), current="/manual")
-    items = entry.get("items") or []
+    items = entry_items(entry)
     rows = []
     for item in items:
         rows.append([f'<code>{esc(item.get("item"))}</code>', verdict_badge(item.get("verdict") or "not run"),
@@ -1360,10 +1390,36 @@ def manual_entry(store: Store, entry_id: str) -> str:
         "verdicts recorded": sum(1 for item in items if item.get("verdict")),
         "observed by": entry.get("operator"),
     }),
+            banner("Recorded", notice) if notice else "",
             facts([("box", f'<code>{esc(entry.get("box"))}</code>'),
                    ("started", _when(entry.get("started"))), ("state", badge(entry.get("state"))),
                    ("evidence root", f'<code>{esc(entry.get("evidence_root"))}</code>'
                                      if entry.get("evidence_root") else "")])]
+
+    # The machine evidence registration collected: the version block (whose apt version string embeds the
+    # source commit, so it answers "which build was this observation made against") and the witness answers.
+    # `start_manual_evidence` has collected these since it was written, and no page displayed them - a
+    # collected fact nobody can read is one click away from being forgotten.
+    versions = entry.get("versions") or {}
+    witnesses = entry.get("witnesses") or {}
+    if versions or witnesses or entry.get("versions_raw"):
+        body.append("<h2>Machine evidence, taken at registration</h2>")
+        if witnesses:
+            body.append(table(["question", "the box answered"],
+                              [[esc(name), esc(str(answer))] for name, answer in witnesses.items()],
+                              compact=True))
+        if versions:
+            body.append(table(["package", "installed", "source commit"],
+                              [[esc(name), esc(str(info.get("installed"))), esc(str(info.get("commit") or ""))]
+                               for name, info in versions.items()], compact=True))
+        if entry.get("versions_command"):
+            body.append(f'<p class=note>Collected by <code>{esc(entry["versions_command"])}</code></p>')
+        if entry.get("versions_raw"):
+            body.append(f'<details><summary>verbatim output</summary><pre>{esc(entry["versions_raw"])}</pre></details>')
+    elif str(entry.get("state")) == "open":
+        body.append('<p class=note>No machine evidence recorded yet - registration collects it over ssh, '
+                    'and a missing block is a collection gap, not a clean entry.</p>')
+
     body.append("<h2>Items</h2>")
     body.append(table(["item", "verdict", "recorded", "what was seen", "evidence"], rows, compact=True,
                       empty="nothing recorded for this entry yet"))
