@@ -65,6 +65,13 @@ def hub_root(default: str | None = None) -> Path:
 
 
 class Store:
+    #: Headings in the box's own result report whose entries are `nodeid` + an indented reason line.
+    _REPORT_SECTIONS = ("failures", "errors")
+
+    #: `  [FAILED] added.sound_output_volume.value:   <- tests/x.py::test_a, tests/y.py::test_b` - the only place
+    #: the report says which test function produced the item the manifest recorded.
+    _EVIDENCE_LINE = re.compile(r"^\[(?P<status>[A-Z_]+)\]\s+(?P<item>[\w.]+)\s*:?\s*(?:<-\s*(?P<tests>.*))?$")
+
     def __init__(self, root: Path | str | None = None):
         self.root = Path(root) if root else hub_root()
         (self.root / "runs").mkdir(parents=True, exist_ok=True)
@@ -97,6 +104,61 @@ class Store:
             if candidate.is_file():
                 return _read_json(candidate)
         return None
+
+    def read_report(self, host: str, run_id: str) -> dict[str, Any]:
+        """pytest's own result report, read out of the log the box wrote.
+
+        The bundle's manifest records a **status and never a reason**: `added.sound_output_volume` is `failed`
+        with an empty summary.  That is how a harness crash and a control that did not work come to look
+        identical - and on 2026-12-29 (run `20261229T042757Z-686942`) they were identical on the page while the
+        log said `TypeError: int() argument must be a string, a bytes-like object or a real number, not 'dict'`,
+        which is a fault of ours, not of the slider.  So the reason is read from the collected log and joined to
+        the item ids the manifest recorded: the same file a person would open, with nothing inferred.
+
+        Returns `{"reasons": {nodeid: text}, "items": {item_id: [nodeid, …]}, "note": str | None}`.  A missing
+        or unreadable log is a note, never an empty answer presented as a clean one.
+        """
+        log = self.run_dir(host, run_id) / "bundle" / "run.log"
+        if not log.is_file():
+            return {"reasons": {}, "items": {}, "note": "no run.log was collected for this run"}
+        try:
+            text = log.read_text(errors="replace")
+        except OSError as error:
+            return {"reasons": {}, "items": {}, "note": f"run.log could not be read: {error}"}
+
+        reasons: dict[str, str] = {}
+        items: dict[str, list[str]] = {}
+        section, last = "", ""
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            heading = stripped.lower().rstrip(":")
+            if heading in self._REPORT_SECTIONS:
+                section, last = heading, ""
+                continue
+            if heading == "workflow item evidence":
+                section, last = "workflow item evidence", ""
+                continue
+            if not line[:1].isspace() and stripped.endswith(":") and len(stripped) <= 44:
+                # An unindented heading ends the section: `Pytest results:`, and the next thing the report
+                # prints.  A section that never ended would swallow the rest of the log and file its lines as
+                # reasons.
+                section, last = "", ""
+                continue
+            if section in ("failures", "errors"):
+                if "::" in stripped:
+                    last = stripped.split()[0]
+                    reasons.setdefault(last, "")
+                elif last:
+                    reasons[last] = (reasons[last] + " " + stripped).strip()[:400]
+            elif section == "workflow item evidence":
+                match = self._EVIDENCE_LINE.match(stripped)
+                if match:
+                    nodeids = [part.strip() for part in (match.group("tests") or "").split(",") if part.strip()]
+                    bucket = items.setdefault(match.group("item"), [])
+                    bucket.extend(node for node in nodeids if node not in bucket)
+        return {"reasons": reasons, "items": items, "note": None}
 
     def runs(self, host: str | None = None) -> list[dict[str, Any]]:
         """Every stored run, newest first, each with its meta and (if present) manifest summary merged in."""

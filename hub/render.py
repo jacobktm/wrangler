@@ -948,6 +948,7 @@ def run(store: Store, host: str, run_id: str) -> str:
                                                f"{type(error).__name__}: {error}") +
                     f'<p class=note><a href="/history">every run</a></p>', current="/history")
     manifest = store.read_manifest(host, run_id)
+    report = store.read_report(host, run_id)
     root = _bundle_root(host, run_id)
     status = (manifest or {}).get("status") or meta.get("run_status") or "unknown"
     summary = (manifest or {}).get("summary") or meta.get("summary") or {}
@@ -1024,16 +1025,31 @@ def run(store: Store, host: str, run_id: str) -> str:
                 f'{esc(str(item.get("path")).rsplit("/", 1)[-1])}</a>'
                 for item in evidence[:8])
             cell_text = cells or '<span class=note>no files recorded</span>'
+            status = str(test.get("status") or "")
+            why = ""
+            if status in ("failed", "error"):
+                # The manifest records that this item failed and never why, so a harness crash and a control
+                # that did not work look identical here.  The reason is taken from the collected log, in
+                # pytest's own words, through the item -> test-function mapping the report itself prints.
+                nodeids = (report.get("items") or {}).get(name) or []
+                texts = [str((report.get("reasons") or {}).get(node) or "") for node in nodeids]
+                why = "; ".join(text for text in texts if text)
             rows.append([dot(test.get("status")),
                          f'<a href="/item?name={esc(name)}"><code>{esc(name)}</code></a>',
                          badge(test.get("status")),
                          esc((test.get("summary") or "")[:180]),
+                         esc(why[:300]) if why else '<span class=note>nothing in the log names this item</span>',
                          f'<span class=evid>{cell_text}</span>',
                          f'<a href="{root}/items/{esc(name)}/">item folder</a>'])
-        body.append(table(["", "item", "verdict", "what the record says", "evidence", ""], rows, compact=True))
+        body.append(table(["", "item", "verdict", "what the record says", "why pytest said", "evidence", ""],
+                          rows, compact=True))
         body.append(f'<p class=note>{len(tests)} item(s) in this bundle. The evidence column lists the files the '
                     'harness recorded for that item, in the order it recorded them; "no files recorded" is what '
-                    'the bundle says about that item, not that no file exists elsewhere in it.</p>')
+                    'the bundle says about that item, not that no file exists elsewhere in it. The "why" column '
+                    'is copied out of the collected <code>run.log</code>, not written by this hub: a line like '
+                    '<code>TypeError: int() argument … not &#39;dict&#39;</code> is a fault of the harness and '
+                    'says nothing about the control being tested, and the page deliberately does not decide '
+                    'that for you.</p>')
 
     # ---- evidence by kind: the same files, grouped, for when you want "show me every frame"
     files = _bundle_files(store, host, run_id)
