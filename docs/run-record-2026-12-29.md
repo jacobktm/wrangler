@@ -531,6 +531,45 @@ empty, and its wrapper arms the box (a reboot) before running.  "Hours into a bo
 sink names, kernel card count and the codec's `runtime_status` — to turn that estimate into a knee the owner
 can act on, and to test the obvious candidate (the driver's one-second `power_save`) against the data.
 
+## Three ways my own tooling overstated what it had — caught while reading the store
+
+Going through the hub's own records for this afternoon turned up three defects in this harness, all of the same
+shape: a claim that read better than the data behind it.
+
+**1. A run whose bundle is empty directories, quoting nine artifacts.** `20261229T102735Z-95c21f` was
+collected while the box rebooted as its own teardown:
+
+    collect rc=255  rsync: connection unexpectedly closed (24417 bytes received so far) [receiver]
+    log     rc=255  Connection reset by 10.17.90.120 port 22
+
+The store holds that bundle's *folders* and almost none of its files; the run page still reproduced the box's
+own report, including `Artifacts (9): items/cosmic_settings.session/…`, and every one of those names 404s in
+this store.  Fixed at both ends: `hub.worker.pull_bundle()` now retries the pull with grown spacing and records
+**each attempt as its own step** (`collect 1`, `collect 2`, `collect 3` — a retry nobody logged is a hub action
+nobody can audit), the run's `meta.json` carries `bundle_partial`, and the run page says so above the evidence
+and points at the job whose recover action can try again while the box still has the bundle.
+
+**2. Four offline pins that never ran where they would have failed.** The deploy gate's test selection was a
+hand-maintained list of files, so every test file written today was invisible to it — including the pins for
+today's own fixes.  When I finally ran the whole offline selection on the box, **five** tests failed, four of
+them (`test_local_guard.py` ×2, `test_run_report.py` ×2) with
+
+    AttributeError: module 'conftest' has no attribute 'pytest_runtest_setup'
+
+because `import conftest` binds whichever conftest pytest imported first, and on a whole-tree run that was
+`tests/cosmic-settings/conftest.py` — which has no configure/setup hooks at all.  Those pins were testing the
+launch guard and the evidence-attribution hooks against the **wrong file**.  They now load the root conftest by
+path (`tests/_pin_loaders.py`), and the gate runs the marker selection (`not gui and not cosmic and …`) instead
+of a list someone has to remember, so a new test file polices itself the day it lands.
+
+**3. A docstring advertising a command that does not exist.** `hub/serve.py` told the reader to run
+`python3 -m hub.collect`; the real command is `python3 -m hub.cli collect`.  Small, but this project's rule is
+that what a file says a tool does has to be what it does.
+
+The pattern is worth naming, because it is the same rule the checklist keeps teaching: state what you actually
+have.  A page that quotes a file list it does not hold, a gate whose coverage is a memory, and a docstring with
+a phantom command all fail the same way — someone acts on them.
+
 ## My own waiter broke an item that had been passing
 
 The first run on the freshly deployed tree — `20261229T102735Z-95c21f`, the same selection that had passed
