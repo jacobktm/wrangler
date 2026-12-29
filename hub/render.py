@@ -18,6 +18,7 @@ record is silent it says the record is silent.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -589,6 +590,57 @@ def _targets_form(document: dict[str, Any], *, host: str = "") -> str:
     return "".join(parts)
 
 
+def _code_identity(meta: dict) -> dict:
+    """Which of this repo's code the run was produced by, read out of the deploy step the hub itself ran.
+
+    The run page used to say "code on the box: not recorded" for runs whose deploy step had printed the digest
+    (`scripts/deploy.sh` compares `harness.artifacts.code_digest.summary_line` on both sides and refuses a
+    mismatch), because that value lives in the step's recorded tail, not in `versions.txt` - which is
+    `apt-cache policy` output and names only the packages under test.  A verdict whose code identity is unknown
+    cannot be put in a build column, so this parses what the hub already stored rather than leaving the cell
+    blank: the tail is verbatim text the hub wrote, and the digest format is `deploy.sh`'s own
+    `"<file count> <sha>"` summary line.
+    """
+    out: dict = {}
+    for step in meta.get("steps") or []:
+        if not str(step.get("step", "")).startswith("deploy"):
+            continue
+        tail = str(step.get("tail") or "")
+        found = re.findall(r"box code:\s*(\d+)\s+([0-9a-f]{6,})", tail)
+        if found:
+            files, digest = found[-1]
+            out.update({"digest": digest, "files": int(files), "step": step.get("step")})
+        if "code matches" in tail:
+            out["agrees"] = True
+        elif "MISMATCH" in tail:
+            out["agrees"] = False
+        local = re.findall(r"local code:\s*(\d+)\s+([0-9a-f]{6,})", tail)
+        if local:
+            out["hub_digest"] = local[-1][1]
+    return out
+
+
+def _code_cell(meta: dict) -> str:
+    """The cell that answers "which of this harness's code produced these verdicts".
+
+    Only one source can answer that: the deploy step's recorded output.  `versions.txt` is `apt-cache policy`
+    output - the packages under test - and an earlier version of this cell looked for a `code_digest` key in it,
+    a key nothing ever wrote, which is why the cell read "not recorded" for runs that had a digest in their own
+    step list.  When no deploy step carries a digest the cell says so and says what is missing, rather than
+    borrowing a number from a file that measures something else.
+    """
+    identity = _code_identity(meta)
+    if not identity.get("digest"):
+        return ('<code>not recorded</code> <span class=note>no deploy step in this run\'s record carried a '
+                'code digest, so these verdicts cannot be tied to a checkout</span>')
+    note = ("the deploy step compared this digest on the hub and the box, and they agreed"
+            if identity.get("agrees") else
+            "the deploy step reported a MISMATCH - a run on that box is not a run on the hub's tree"
+            if identity.get("agrees") is False else "the deploy step did not record a comparison")
+    return (f'<code>{esc(identity["files"])} files · {esc(identity["digest"])}</code>'
+            f' <span class=note>{esc(note)}</span>')
+
+
 def _checklist_cell(record: Any) -> str:
     """The checklist revision a run was measured against."""
     if not isinstance(record, dict) or not record:
@@ -992,7 +1044,8 @@ def run(store: Store, host: str, run_id: str) -> str:
     # ---- what was asked, and under what conditions
     link = meta.get("link") if isinstance(meta.get("link"), dict) else {}
     dut = meta.get("dut_config") if isinstance(meta.get("dut_config"), dict) else {}
-    versions = meta.get("versions") if isinstance(meta.get("versions"), dict) else {}
+    versions = meta.get("versions") if isinstance(meta.get("versions"), dict) else {}  # packages under test,
+    # shown in the build cell below; the harness code identity comes from the deploy step, not from here
     profile = meta.get("profile") if isinstance(meta.get("profile"), dict) else {}
     body.append("<h2>How it was asked</h2>")
     body.append(facts([
@@ -1005,8 +1058,7 @@ def run(store: Store, host: str, run_id: str) -> str:
                                    + (f' via <code>{esc(link.get("device"))}</code>' if link.get("device") else "")
                                    + (f' <span class=note>(asked for <code>{esc(link.get("wanted"))}</code>)</span>'
                                       if link.get("wanted") and link.get("wanted") != link.get("used") else "")),
-        ("code on the box", f'<code>{esc(versions.get("code_digest") or versions.get("commit")
-                                        or "not recorded")}</code>'),
+        ("code on the box", _code_cell(meta)),
         ("settings", f'<code>{esc(dut.get("sha256") or "not recorded")}</code>'
                      + (f' <span class=note>from host profile <code>{esc(profile.get("profile"))}</code></span>'
                         if profile.get("profile") else "")),
