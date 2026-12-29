@@ -798,6 +798,37 @@ Documentation gaps:
 
 ---
 
+## 15. Found by running it, 2026-12-29 (the harness's own hygiene)
+
+Three of these were invisible to static review and to the existing test suite; all three
+were caught by reading the collected log of a real run (`20261229T042757Z-686942`).
+
+- [x] **`set_volume` could not verify a per-channel write.** `device_state()["channels"]` is
+    `{channel: {"raw":…, "percent":…, "db":…}}`; the restore read it as `{channel: percent}`,
+    so the `pactl` argument was built with `int(<dict>)` (TypeError) and the check did
+    `abs(<dict> - int)` (TypeError). One shape reading at one call site: the item hit it in a
+    `finally`, so a harness crash was recorded as **the item failing on the candidate build**.
+    Fixed with `channel_percents()` / `target_percents()` — shapes read in one place, and a
+    target with no number is reported (`ok: false`) instead of raising out of hygiene.
+- [x] **The session's residue report could be silenced by a bug in the code it reports on.**
+    The teardown's TypeError escaped the fixture, so the run wrote **no `[residue]` line at
+    all**, and a reader counting them got `0` — the same appearance as leaving nothing behind.
+    The sound half is now inside a guard that files the failure as a gap ("NOT counted as
+    clean"), and the report separates *left behind*, *unverifiable*, and **our own write did
+    not land** (a sink left at 51% after we asked `pactl` for 40 is our tooling, and the old
+    single line blamed the app).
+- [x] **Every pin in `tests/test_sound_restores.py` passed while the function was broken.**
+    They asserted that `audio.py` *contains* `set-sink-volume` and `device_state(which)`. The
+    words were true; the arithmetic was wrong. Source-text pins prove wording and nothing else,
+    so the file now has pins that run the shapes against a stand-in server.
+- [x] **A hand-kept coverage join claimed tests that do not exist** (COSMIC checkboxes 27, 28,
+    30 joined to `input.touchpad_*` / `applications.*` ids in two files never written here),
+    while four real tests were unlisted. Now gated: `join_gaps()` fails the checklist
+    generator when the join contradicts the tree, and `/coverage` banners such a manifest
+    instead of printing its tally. See `docs/hub-design.md`.
+
+---
+
 ## Verify on hardware
 
 These need a real-machine check before being "fixed" or dismissed:

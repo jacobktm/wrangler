@@ -198,6 +198,48 @@ Pinned by `tests/test_hub_config.py`: the hub-then-defaults sequence keeps `hub`
 provider (`strata`, not the `ollama` default) and another box still receives the default; the run record's `settings`
 names the resolved provider, address and source address; and the job path passes `host=host`.
 
+### A failed item comes with pytest's reason, quoted
+
+A bundle's manifest records a status and never a reason: `added.sound_output_volume.value` in run
+`20261229T042757Z-686942` is `"status": "failed", "summary": ""`.  On a run page that is indistinguishable from a
+slider that failed to move - except that the collected `run.log` for the same run said
+
+    TypeError: int() argument must be a string, a bytes-like object or a real number, not 'dict'
+
+which is a fault in this harness's volume restore, not in the control under test.  So `Store.read_report` reads the
+report the box wrote (`Failures:` / `Errors:`, and the `Workflow item evidence:` lines that name which test
+function produced which item id) and `/run/<host>/<run-id>` shows the text in a **why pytest said** column.
+
+The hub quotes; it does not classify.  The note under that table says the text was copied out of the collected log
+rather than written by the hub, because "that `TypeError` is ours, not the app's" is a judgement a reader makes
+against the source, and a hub that made it silently would be one more place a claim could be invented.  A bundle
+with no `run.log` is a collection gap and says so on every row, instead of showing no reason anywhere and looking
+clean.
+
+### The checkbox-to-item-id join is checked against the test tree
+
+Which item id settles which numbered upstream checkbox joins only through a human who has read both documents, so
+it is a hand-kept table (`COSMIC_IDS` in `scripts/checklist_map.py`) rather than something derived.  Writing a
+staleness check for it found both failure directions in the same table on the same day (2026-12-29):
+
+* **under-claiming**: checkboxes 20, 23, 24, 25 had real tests and real ids
+  (`test_sound_balance.py`, `test_sound_applications.py`) and the coverage page called them `unknown` / "no test
+  covers this item", because the table never gained their rows;
+* **inventing**, the serious one: 27 and 28 were joined to `input.touchpad_*` in
+  `tests/cosmic-settings/test_touchpad_settings.py` and 30 to `applications.default_terminal`, and **neither file
+  has ever been in this repository, nor does either id appear anywhere in `tests/`** - so the page claimed three
+  checkboxes were settled by tests that do not exist, and a decision entry resting on them said "the settings half
+  stays automated" in the same invented voice.
+
+`join_gaps()` therefore fails `scripts/checklist_map.py --check` when the item map says **wired** and the table has
+no row, when the table names a test file that is not in the tree, or when it names an id that is not a string in
+the file it names; and `/coverage` refuses to present a manifest carrying `join_gaps` as a settled tally, because
+a manifest can arrive from an older checkout at a moment the gate did not run.
+
+The lesson generalises past checklists: **a hand-kept mapping needs a check that reads the thing it maps to.**  A
+table of claims about coverage is exactly as honest as the code behind it, and nothing in the dashboard could see
+that the code was missing.
+
 ### What the lab can and cannot put on each side today (measured 2026-12-28)
 
 `apt-cache madison cosmic-settings` and `apt-cache madison system76-power` on `10.17.90.120` each list exactly
