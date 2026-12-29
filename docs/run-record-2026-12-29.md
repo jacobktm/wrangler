@@ -215,6 +215,23 @@ the other side produces instead of reading what it emits.  The gate is what make
 
 The resubmitted job (`-k "touchpad"`, candidate side) is the one whose verdicts count.
 
+## The navigation lesson the store wrote for me
+
+The first real hub job for the touchpad tests (`20261229T081505Z-94039d`) was healthy in every way the flow
+controls - armed, session live, build `matched/candidate`, teardown proving `[residue] none` - and every test
+skipped with the reason in its own words:
+
+    'Input devices' unreachable: active_page='input-devices' expected 'Input devices', 0 px changed
+
+I had passed the **drawn label** to `go_to_page`, which addresses pages by the keys its tables measured long
+ago (`input` -> drawn `Input devices` -> stored id `input-devices`).  The stored id then matched nothing, and
+because the settings app had *opened on that very page*, even the pixel witness read zero change - the
+harness refusing to believe a page sitting in front of it.  The applications probe had printed the same
+mismatch (`expected 'Applications'`) in its own survey output earlier that day, and I had read straight past
+it.  Fixed in the test and both probes (`08ef569`): the ids are not the labels - that sentence is in
+`PAGE_IDS`'s own comment, written from measurement, and the tables exist precisely so nobody asserts on a
+guess.
+
 ## Hub state at end of day
 
 
