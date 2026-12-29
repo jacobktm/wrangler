@@ -531,21 +531,52 @@ empty, and its wrapper arms the box (a reboot) before running.  "Hours into a bo
 sink names, kernel card count and the codec's `runtime_status` — to turn that estimate into a knee the owner
 can act on, and to test the obvious candidate (the driver's one-second `power_save`) against the data.
 
+## My own waiter broke an item that had been passing
+
+The first run on the freshly deployed tree — `20261229T102735Z-95c21f`, the same selection that had passed
+33-for-33 an hour earlier — came back with one failure, and it was mine:
+
+    tests/cosmic-settings/test_sound_applications.py::test_streams_appear_on_the_applications_subpage
+    AttributeError: 'float' object has no attribute 'get'
+
+An hour earlier I had added `wait_for_streams()` so stream presence would be waited for rather than glimpsed,
+and it returned the server's mapping **with its own bookkeeping mixed in** (`_wait: 0.0`).  The item reads that
+mapping per input — `v.get("volume_pct")` for every value — so the harness's timing number arrived wearing the
+shape of a measurement and the failure was charged to the item.  The fix is at the contract, not at the crash
+site: the waiter now returns an envelope (`inputs` / `wait` / `missing`) and hands the server's mapping on
+untouched, and the print at that site filters to entries that are actually per-input state — necessary
+anyway, because `probe_streams()` has always kept its own `_inputs`/`_note` keys in what it returns.
+
+Two things worth keeping in view:
+
+* the suite's offline pins never executed that consumer path, so the crash needed a box to appear — which is
+  what the first run on a new tree is for, and why a failed run stays in the store with its traceback rather
+  than being rerun away;
+* the same run's other twelve outcomes were all `passed/candidate/matched`, including every item 33 half, so
+  the coverage join's evidence is real; only my defect was not.
+
 ## Hub state as the afternoon closes
 
 **Deployed and live:** the hub was redeployed at 10:21 after the offline gate passed on the lab box (the run
 that failed an hour earlier had refused my prose-matching pin; after the AST rewrite the gate went green), and
 both boxes answered the page checks on both addresses afterwards (`10.17.90.225=200 10.17.89.81=200` from
-each).  A hub job then ran the selection this afternoon's harness changes touch —
-`-k "sound_applications or time_format or touchpad"` — and came back `status passed`: `job-20261229T100542Z`,
-every artifact the watcher printed `passed/candidate/matched`, and its residue line
-`none: the config tree and the sound state are byte-for-byte and percent-for-percent where the run found them`.
+each).  Two jobs ran the selection this afternoon's harness changes touch —
+`-k "sound_applications or time_format or touchpad"`:
+
+* `20261229T101047Z-62bdf7` (on the previously deployed tree): every artifact the watcher printed was
+  `passed/candidate/matched`, and its residue line read
+  `none: the config tree and the sound state are byte-for-byte and percent-for-percent where the run found them`;
+* `20261229T102735Z-95c21f` (the first run on the new tree): 13 outcomes, **12 passed, 1 failed** — and the
+  failure was my `wait_for_streams` bookkeeping, not the page.  Both runs stay in the store, because the
+  difference between them is the evidence that the redeploy changed something.
 
 **What the live pages do *not* yet show, said plainly:** `/coverage` still reads 19 automated / 14 not
 automated, because the deployed tree predates `b91cd9b` — the join fix that moves the seconds ids from item 32
-to item 33.  The next gated deploy publishes it (20/13, and item 33 rendering covered by the run above).
-Same for the afternoon's new code: `switch_shapes`, the applet act mode, `probe_streams`'s `muted`, the
-profiles probe and the AST pins are pushed and gated but not deployed.
+to item 33.  The next gated deploy publishes it (20/13, and item 33 rendering covered by the runs above).
+Same for the rest of the afternoon's code: `switch_shapes`, the applet act mode, `probe_streams`'s `muted`, the
+profiles probe, the AST pins and the waiter's envelope are pushed but not deployed — and the redeploy has to be
+followed by a re-run of that same selection, because the run that found my defect is not a clean statement
+about the tree that fixes it.
 
 **Green in the store today:** `20261229T085751Z-9abf52` (touchpad settings, 6/6), `20261229T094749Z-653397`
 (item 29's default terminal, 5/5), `20261229T051302Z-2fb718` (audio, 115/115), and the 33-artifact regression
