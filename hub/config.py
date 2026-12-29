@@ -65,10 +65,11 @@ FIELDS: tuple[dict[str, Any], ...] = (
      "help": "the command that captures the screen; blank lets the harness choose"},
     {"path": "resources.base_url", "label": "Resource base URL", "kind": "text", "default": "",
      "help": "where boxes fetch probe audio from - this hub, e.g. http://10.17.89.81:8080/resources"},
-    {"path": "artifacts.debug", "label": "Archive every frame", "kind": "choice",
+    {"path": "artifacts.debug", "label": "Archive every frame", "kind": "bool",
      "choices": ("", "true", "false"), "default": "false",
      "help": "true keeps working frames as well as witness frames; it costs bundle size and buries the "
-             "evidence, so it is off unless a perception loop is being tuned"},
+             "evidence, so it is off unless a perception loop is being tuned.  Stored as a JSON true/false, "
+             "because the box asks `bool(value)` and the string \"false\" is truthy in Python"},
 
     # Written 2026-12-28, when the hub gained a second physical network.  It has a lab link, a QA link and a
     # Wi-Fi link, all of which can reach a lab box, so "which wire carried this run's evidence" is no longer
@@ -128,6 +129,11 @@ FIELDS: tuple[dict[str, Any], ...] = (
 )
 
 #: Sections that never leave the hub, derived from the fields' scope rather than a hand-kept list.
+#:
+#: They also never become defaults.  A form that edits `defaults` reads the stored document through `defaults_of`,
+#: and a fallback that sweeps "every top-level key" into `defaults` would move the hub's socket choice into the
+#: document delivered to every box - measured 2026-12-29 as `defaults.hub.bind_address` in the live store, after a
+#: hub save followed by an unrelated defaults save.
 LOCAL_ONLY_SECTIONS = frozenset(spec["path"].split(".")[0] for spec in FIELDS if spec.get("scope") == "hub")
 
 
@@ -233,10 +239,12 @@ def defaults_of(document: dict[str, Any]) -> dict[str, Any]:
     """The universal settings.
 
     A file written before profiles is the universal settings, so it stays readable without a migration step:
-    `is_profiled` is false and every key of the document is a default.
+    `is_profiled` is false and every key of the document is a default - except the hub's own sections, which were
+    never defaults and must not become ones.
     """
     if not is_profiled(document):
-        return {key: value for key, value in document.items() if not key.startswith("_") and key != "_unreadable"}
+        return {key: value for key, value in document.items()
+                if not key.startswith("_") and key != "_unreadable" and key not in LOCAL_ONLY_SECTIONS}
     return json.loads(json.dumps(document.get(DEFAULTS_KEY) or {}))
 
 
@@ -261,8 +269,17 @@ def deep_merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
 
 
 def effective(document: dict[str, Any], host: str | None = None) -> dict[str, Any]:
-    """What this host actually receives: the defaults with that host's overrides on top."""
+    """What this host actually receives: the defaults with that host's overrides on top.
+
+    The hub's own sections are carried across as they are stored, because callers that resolve a document are
+    asking "what does this hub+box pair mean" - `summary()` names the source address a run was called from, and
+    a resolver that dropped it would report that as unset.  What a **box** receives is decided afterwards by
+    `for_box`, which drops these sections at every depth, so carrying them here cannot deliver them.
+    """
     merged = deep_merge(defaults_of(document), overrides_for(document, host) if host else {})
+    for key in LOCAL_ONLY_SECTIONS:
+        if isinstance(document.get(key), dict):
+            merged[key] = json.loads(json.dumps(document[key]))
     return prune_empty(merged)
 
 
@@ -387,6 +404,15 @@ def apply_fields(existing: dict[str, Any], submitted: dict[str, str], *,
                 continue
             put(document, path, number if path.endswith("timeout") else str(number))
             continue
+        if kind == "bool":
+            # Stored as a real JSON boolean.  The box-side reader is `bool(value)`, and `bool("false")` is True in
+            # Python: a hub that delivered the text "false" would switch "archive every frame" **on** on every box
+            # it pushed to, silently, while the page said it was off.  Measured in review on 2026-12-29.
+            if raw.lower() not in ("true", "false", "1", "0"):
+                errors.append(f"{spec['label']}: {raw!r} is not true or false")
+                continue
+            put(document, path, raw.lower() in ("true", "1"))
+            continue
         if kind == "choice":
             if raw not in spec["choices"]:
                 errors.append(f"{spec['label']}: {raw!r} is not one of "
@@ -473,9 +499,13 @@ def save_defaults(document: dict[str, Any], submitted: dict[str, str]) -> tuple[
     if errors:
         return document, errors
     stored: dict[str, Any] = {DEFAULTS_KEY: updated}
-    hosts = json.loads(json.dumps(document.get(HOSTS_KEY) or {}))
-    if hosts:
-        stored[HOSTS_KEY] = hosts
+    # Sections this form does not edit are carried through untouched.  `hosts` is here because one box's difference
+    # must not be rewritten by an unrelated default; `hub` is here because the hub's socket choice is not a default
+    # at all, and losing it silently turns a stated link back into "the kernel decides".
+    for key in (HOSTS_KEY, *LOCAL_ONLY_SECTIONS):
+        value = json.loads(json.dumps(document.get(key) or {}))
+        if value:
+            stored[key] = value
     return prune_empty(stored), []
 
 
@@ -540,11 +570,23 @@ def validate_host(document: dict[str, Any], host: str,
         errors = cross_field_errors(updated)
     if errors:
         return document, errors
+    if isinstance(updated, dict):
+        # The hub's own section is carried into the resolved view so a form shows a truthful document, but it is
+        # not this box's setting.  Differencing it against the defaults would file `hub.bind_address` as a host
+        # override - stripped before delivery, so the page would advertise an override that changes nothing.
+        updated = {key: value for key, value in updated.items() if key not in LOCAL_ONLY_SECTIONS}
 
     stored = (json.loads(json.dumps(document)) if is_profiled(document)
               # Migrating an unprofiled file is done at the moment a host is first added, not by a separate
               # step: the universal settings move under `defaults`, where `defaults_of` already knows to look.
               else {DEFAULTS_KEY: json.loads(json.dumps(base))})
+    if not is_profiled(document):
+        # The migration moves the *universal* settings under `defaults`.  The hub's own section is not a universal
+        # setting and has nowhere to go inside `defaults`, so it is carried across at the top level: otherwise
+        # adding the first box to a plain file would quietly unset the address the hub calls its boxes from.
+        for key in LOCAL_ONLY_SECTIONS:
+            if document.get(key):
+                stored[key] = json.loads(json.dumps(document[key]))
     stored.setdefault(HOSTS_KEY, {})
     diff = differences(base, updated)
     if diff:
@@ -651,15 +693,42 @@ def for_box(document: dict[str, Any]) -> dict[str, Any]:
 
     Everything the hub sends to a box is a rig setting.  `hub.*` is not: it says how the hub reaches the box, and
     delivering it would let a suite on a lab machine read - or, if somebody edited the box's copy, steer - the
-    hub's own socket choices.  It is dropped here rather than at each call site, so a push cannot forget it.
+    hub's own socket choices.  `targets.*` is not either: it is the lab's belief about a build, and a box's own
+    file being read as that belief is how a check on a machine ends up grading the machine's own claim.
+
+    The strip is **depth-aware**, because that is where the leak actually was.  Both sections are legitimately
+    stored inside `defaults` (a hub-wide declaration) and inside `hosts.<box>` (a per-box one), and dropping them
+    only at the top level left them travelling inside those sections - measured 2026-12-29, when a hub save
+    followed by a defaults save put `hub.bind_address` into `defaults` and the next push would have shipped it.
+
+    `hosts` itself is not delivered at all.  A box's harness reads a flat document; its own difference has to be
+    resolved by the hub first, which is what `merge_config`'s `host=` does.  Shipping every box's differences to
+    every box would be a leak with no reader on the other end.
     """
-    return {key: value for key, value in document.items()
-            if key not in NOT_DELIVERED_SECTIONS and not key.startswith("_")}
+    def stripped(section: dict[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in section.items() if key not in NOT_DELIVERED_SECTIONS}
+
+    out: dict[str, Any] = {}
+    for key, value in document.items():
+        if key in NOT_DELIVERED_SECTIONS or key.startswith("_") or key == HOSTS_KEY:
+            continue
+        if key == DEFAULTS_KEY and isinstance(value, dict):
+            out[key] = stripped(value)
+        else:
+            out[key] = value
+    return out
 
 
-def merge_config(hub_document: dict[str, Any], box_document: dict[str, Any]) -> dict[str, Any]:
+def merge_config(hub_document: dict[str, Any], box_document: dict[str, Any], *,
+                 host: str | None = None) -> dict[str, Any]:
     """The document a box should receive: the hub's settings for the keys the hub owns, the box's own sections
     kept for everything else.
+
+    With a `host`, the hub's document is **resolved for that box first** - universal defaults plus that box's
+    differences.  Without it, a per-box difference never reaches the box: the delivered file carries `defaults`
+    and an inert `hosts` blob that a box's flat reader ignores, so a setting somebody set for one machine on the
+    Settings page silently does not apply there, while the page shows the resolved value.  That gap between what
+    the page claims and what the machine receives is the reason `host=` is not optional in `push_dut_config`.
 
     A box's `config.json` is not only rig settings.  It also holds facts about that machine - which Bluetooth
     peer to reach (`docs/bluetooth-peer-pi.md`), and anything else a suite needs to know about the hardware in
@@ -672,15 +741,22 @@ def merge_config(hub_document: dict[str, Any], box_document: dict[str, Any]) -> 
     its own configuration the hub did not control.
     """
     merged = json.loads(json.dumps(box_document))
-    for key, value in for_box(hub_document).items():
+    source = effective(hub_document, host) if host else hub_document
+    for key, value in for_box(source).items():
         merged[key] = value
     return prune_empty(merged)
 
 
-def box_only_sections(hub_document: dict[str, Any], box_document: dict[str, Any]) -> list[str]:
-    """Sections the box has that the hub does not model - reported, so a push never silently depends on them."""
-    return sorted(key for key in box_document
-                  if key not in hub_document and not key.startswith("_"))
+def box_only_sections(hub_document: dict[str, Any], box_document: dict[str, Any], *,
+                      host: str | None = None) -> list[str]:
+    """Sections the box has that the hub does not model - reported, so a push never silently depends on them.
+
+    Compared against the resolved document when a host is given, because that is what was actually delivered:
+    a section the hub models for this box is not a section the box was left alone about.
+    """
+    source = effective(hub_document, host) if host else hub_document
+    modelled = set(for_box(source)) | set(NOT_DELIVERED_SECTIONS)
+    return sorted(key for key in box_document if key not in modelled and not key.startswith("_"))
 
 
 def push_argv(target: str, remote_path: str, *, options: list[str] | None = None) -> list[str]:

@@ -1406,8 +1406,11 @@ def _input_for(spec: dict[str, Any], current: Any, *, inherited: Any = None) -> 
         else:
             note = f'<span class=note>overrides default {esc(shown)}</span>'
     label = f'{esc(spec["label"])}{f" {note}" if note else ""}'
-    if kind == "choice":
-        options = "".join(f'<option value="{esc(choice)}"{" selected" if str(current or "") == str(choice) else ""}'
+    if kind in ("choice", "bool"):
+        # A stored boolean is compared as its text form, and `False` is not treated as unset: the select has to
+        # show "false" for a real false, or the page would read an explicit off as nobody having chosen.
+        shown = "" if current is None else str(current).lower()
+        options = "".join(f'<option value="{esc(choice)}"{" selected" if shown == str(choice).lower() else ""}'
                           f'>{esc(choice or "(unset)")}</option>' for choice in spec["choices"])
         return f'<div><label for="{esc(path)}">{label}</label><select id="{esc(path)}" name="{esc(path)}">' \
                f'{options}</select></div>'

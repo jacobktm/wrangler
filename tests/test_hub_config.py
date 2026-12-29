@@ -253,6 +253,129 @@ class TestTheHubsOwnLinkIsAStatedChoice:
         merged = hubconfig.merge_config(document, {"bluetooth": {"peer": "pi"}})
         assert "hub" not in merged and merged["bluetooth"] == {"peer": "pi"}
 
+    def test_an_unrelated_defaults_save_does_not_swallow_the_hub_section(self):
+        """Measured on 2026-12-29 in the live store: `defaults.hub.bind_address`.
+
+        Saving the hub's link and then saving an ordinary default produced a document where the hub's socket choice
+        lived **inside** `defaults` - a section that is delivered to every box - and the top-level `hub` section
+        that the hub itself reads was gone.  Two forms, one document, and one of them quietly reorganised the
+        other's work; the page said "saved" both times.
+        """
+        document, errors = hubconfig.save_hub({}, {"hub.bind_address": "10.17.90.225"})
+        assert not errors and hubconfig.dig(document, "hub.bind_address") == "10.17.90.225"
+        # A default that validates on its own: `llm.provider` without an address is refused by the cross-field check,
+        # which is correct and would hide what this test is about.
+        document, errors = hubconfig.save_defaults(document,
+                                                   {"resources.base_url": "http://10.17.90.225:8080/resources"})
+        assert not errors, errors
+        assert hubconfig.dig(document, "hub.bind_address") == "10.17.90.225", \
+            "a defaults save that does not edit the hub section must not lose it either"
+        assert not hubconfig.dig(document, "defaults.hub"), \
+            "and it must not copy it into the section that travels to every box"
+
+    def test_the_undelivered_sections_are_stripped_at_every_depth(self):
+        """A top-level blocklist is not a boundary when the sections legitimately nest.
+
+        `targets.*` is stored under `defaults` (a hub-wide declaration) and under `hosts.<box>` (a per-box one) so
+        that `builds.declared` can resolve them; `hub` can end up under `defaults` by accident, as above.  Dropping
+        only the top-level copies left every nested one riding along with a section that is delivered.
+        """
+        document = {"defaults": {"llm": {"provider": "strata", "strata": {"host": "10.17.89.90"}},
+                                 "hub": {"bind_address": "10.17.90.225"},
+                                 "targets": {"cosmic-settings": {"candidate": {"version": "1.12.0~x"}}}},
+                    "hosts": {"10.17.90.120": {"targets": {"cosmic-settings": {"baseline": {"version": "1.0"}}}}},
+                    "hub": {"bind_address": "10.17.90.225"}}
+        delivered = json.dumps(hubconfig.for_box(document), sort_keys=True)
+        assert "bind_address" not in delivered and '"targets"' not in delivered, \
+            "neither the hub's socket nor the lab's build belief may ride inside `defaults`"
+        assert "hosts" not in hubconfig.for_box(document), \
+            "another box's differences have no reader here, and one of them could hold an API key"
+        merged = hubconfig.merge_config(document, {"bluetooth": {"peer": "pi"}}, host="10.17.90.120")
+        assert "bind_address" not in json.dumps(merged) and '"targets"' not in json.dumps(merged)
+        assert merged["bluetooth"] == {"peer": "pi"} and merged["llm"]["provider"] == "strata"
+
+    def test_a_box_receives_its_own_difference_rather_than_an_inert_blob(self):
+        """The per-host feature has to cross the wire, or the page is showing a setting the box never got.
+
+        A box's harness reads a flat document: delivering `defaults` plus a `hosts` map means the map is never read,
+        so a difference somebody set for that machine applies nowhere except on the Settings page.
+        """
+        document = {"defaults": {"llm": {"provider": "ollama"}},
+                    "hosts": {"10.17.90.120": {"llm": {"provider": "strata"}}}}
+        merged = hubconfig.merge_config(document, {}, host="10.17.90.120")
+        assert merged["llm"]["provider"] == "strata", "this box's difference, resolved by the hub"
+        assert "hosts" not in merged
+        other = hubconfig.merge_config(document, {}, host="10.17.91.235")
+        assert other["llm"]["provider"] == "ollama", "another box follows the default, as the profiles promise"
+
+    def test_the_run_record_summarises_what_the_box_is_actually_given(self):
+        """`settings` in a run record names the rig that produced every verdict on the page.
+
+        Read off the unresolved document, a profiled hub reports the default provider with an empty address - a
+        claim about the rig that is simply false, and the kind that survives for months because nothing else breaks.
+        """
+        from hub.worker import push_dut_config
+
+        document = {"defaults": {"llm": {"provider": "ollama", "ollama": {"REMOTE_OLLAMA_IP": "10.0.0.5"}}},
+                    "hosts": {"10.17.90.120": {"llm": {"provider": "strata",
+                                                       "strata": {"host": "10.17.89.90", "port": "8002"}}}},
+                    "hub": {"bind_address": "10.17.90.225"}}
+        record = push_dut_config("nobody@127.0.0.1", document, host="10.17.90.120")
+        assert record["settings"]["provider"] == "strata"
+        assert record["settings"]["address"] == "10.17.89.90", \
+            "the record has to name the model endpoint this box ran against, not the default one"
+        assert record["settings"]["bind_address"] == "10.17.90.225", \
+            "and the source address it was called from: a resolver that dropped the hub section would report unset"
+
+    def test_a_boolean_setting_is_stored_as_a_boolean_not_as_its_text(self):
+        """The box asks `bool(value)`, and `bool("false")` is True.
+
+        A hub form submits text, so a settings page that says "Archive every frame: false" and stores the string
+        `"false"` delivers a truthy value to every box it pushes to: the flag switches on, bundles grow to 400
+        frames, and nothing on the page says so.  Measured in review on 2026-12-29, in the field spec itself.
+        """
+        document, errors = hubconfig.save_defaults({}, {"artifacts.debug": "false"})
+        assert not errors, errors
+        assert hubconfig.dig(document, "artifacts.debug") is False, "a real JSON false, not the word"
+        document, errors = hubconfig.save_defaults({}, {"artifacts.debug": "true"})
+        assert not errors and hubconfig.dig(document, "artifacts.debug") is True
+        document, errors = hubconfig.save_defaults({}, {"artifacts.debug": "maybe"})
+        assert errors and "is not true or false" in errors[0]
+        assert not hubconfig.dig(document, "artifacts.debug"), "a refused value is not stored"
+
+    def test_the_settings_page_marks_the_stored_boolean_rather_than_showing_unset(self, tmp_path):
+        """A `False` in the store is an explicit "off"; the form must not render it as nobody having chosen."""
+        store = Store(tmp_path / "store")
+        html = config_page(store, {"defaults": {"artifacts": {"debug": False}}})
+        assert 'value="false" selected' in html
+        html = config_page(store, {"defaults": {"artifacts": {"debug": True}}})
+        assert 'value="true" selected' in html
+
+    def test_a_host_profile_never_records_the_hubs_own_socket_as_an_override(self):
+        """Resolving a document carries the hub's section along; differencing must not turn that into a claim.
+
+        Once `effective()` includes `hub.*` (so a resolved view is truthful), a naive diff of a host's resolved
+        values against the defaults files the hub's socket as that box's override - and the Settings page then
+        advertises an override which, because it is stripped before delivery, changes nothing on the machine.
+        """
+        document, _ = hubconfig.save_hub({}, {"hub.bind_address": "10.17.90.225"})
+        document, _ = hubconfig.save_defaults(document, {"llm.provider": "ollama"})
+        document, errors = hubconfig.validate_host(document, "10.17.90.120",
+                                                   {"llm.provider": "strata", "llm.strata.host": "10.17.89.90"})
+        assert not errors, errors
+        assert "hub" not in (document.get("hosts") or {}).get("10.17.90.120", {}), \
+            "a hub-scoped field is not a box's difference"
+        assert hubconfig.dig(document, "hub.bind_address") == "10.17.90.225", "and editing a box must not lose it"
+
+    def test_a_job_pushes_the_document_resolved_for_its_own_box(self):
+        """The seam, pinned: a job that forgets `host=` silently loses every per-box setting."""
+        import inspect
+
+        from hub import worker
+
+        source = inspect.getsource(worker.process_job)
+        assert "push_dut_config(target, store.load_config(), host=host" in source
+
     def test_the_local_only_set_is_derived_not_hand_typed(self):
         assert hubconfig.LOCAL_ONLY_SECTIONS == frozenset({"hub"}), (
             "a field under `hub.` becomes hub-local by being written, not by somebody remembering a list")

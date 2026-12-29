@@ -8,6 +8,26 @@ Create `config.json` from the example:
 cp config.example.json config.json
 ```
 
+### What the hub delivers, and what never arrives
+
+When the hub runs a suite on this machine, it writes its own settings to `~/gui-testing/config.json` before the
+driver launches, and the run record names which document that was (`dut_config.sha256`) and which sections of the
+box's own file it left alone (`box_sections_kept`).
+
+The document a box receives is **flat and already resolved**: universal defaults with that box's differences merged
+in.  Three things are deliberately absent, and their absence is the point:
+
+* `hosts` — the hub's per-box profiles.  A box's harness reads a flat file, so shipping the map would mean a
+  difference somebody set for this machine applied nowhere while the hub's page showed it as applied;
+* `targets` — the lab's declaration of which build a box should be running.  A machine being measured must not be
+  able to read or edit the expectation it is being graded against; the hub asks the box what it has installed
+  (`apt-cache policy`) and compares on its own side;
+* `hub` — the source address the hub calls this box from.
+
+So a fact about this machine that a suite needs (a Bluetooth peer, a display layout) belongs in a section the hub
+does not model, and it survives a push.  If the push fails, the run proceeds on this file and the run page says the
+settings were the box's, not the hub's.
+
 ### Options
 
 ```json

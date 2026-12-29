@@ -238,7 +238,7 @@ def remote_value(command: str, target: str, *, timeout: int = 60,
             "error": ((done.stderr or "").strip() or (done.stdout or "").strip())}
 
 
-def push_dut_config(target: str, document: dict[str, Any], *,
+def push_dut_config(target: str, document: dict[str, Any], *, host: str = "",
                     remote_path: str = "gui-testing/config.json",
                     env: dict[str, str] | None = None, options: list[str] | None = None,
                     link: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -257,11 +257,19 @@ def push_dut_config(target: str, document: dict[str, Any], *,
       run's locator failures would look like product faults;
     * failed - the push errored; the run proceeds on the box's own file, and the run page says the settings are
       the box's, not the hub's, so nobody reads the verdict as one made under these settings.
+
+    `host` is the box being pushed to, and it is not decoration: the document is resolved for that box (universal
+    defaults plus its own differences) before it is delivered and before it is summarised.  Resolving for neither
+    would send a box a flat file plus an inert `hosts` blob, so a difference somebody set for that machine on the
+    Settings page would not apply there while the page showed it as applied - and `summary()` of the unresolved
+    document would report the wrong provider in the run record, which is a claim about the rig that produced every
+    verdict on the page.
     """
     from hub import config as hubconfig
 
     document = {key: value for key, value in document.items() if key != "_unreadable"}
-    summary = hubconfig.summary(document) if document else {}
+    resolved = hubconfig.effective(document, host) if host else document
+    summary = hubconfig.summary(resolved) if document else {}
     if not document:
         return {"pushed": False, "ok": False, "sha256": None, "settings": summary,
                 "note": "no settings saved on the hub: the box's own config.json was left as it was"}
@@ -275,8 +283,8 @@ def push_dut_config(target: str, document: dict[str, Any], *,
         box_document = {}
     if not isinstance(box_document, dict):
         box_document = {}
-    merged = hubconfig.merge_config(document, box_document)
-    kept = hubconfig.box_only_sections(document, box_document)
+    merged = hubconfig.merge_config(document, box_document, host=host or None)
+    kept = hubconfig.box_only_sections(document, box_document, host=host or None)
     done = ssh_push(target, remote_path, json.dumps(merged, indent=2, sort_keys=True), options=options)
     record = {"pushed": done["rc"] == 0, "ok": done["rc"] == 0,
               "sha256": hubconfig.document_sha256(merged), "hub_sha256": hubconfig.document_sha256(document),
@@ -632,7 +640,8 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     # Settings the box cannot know about its own test rig, delivered before the suite starts, and recorded
     # either way: a verdict about a slider that had to be found by a vision model means nothing unless the run
     # also says which model was asked.
-    meta["dut_config"] = push_dut_config(target, store.load_config(), env=env, options=options, link=link)
+    meta["dut_config"] = push_dut_config(target, store.load_config(), host=host, env=env, options=options,
+                                         link=link)
 
     driver = run_command(["bash", "scripts/lab-run.sh", target, run_name, tests], env=env, timeout=7200)
     meta["steps"].append({"step": "driver", "rc": driver["rc"], "tail": driver["output"][-1500:]})

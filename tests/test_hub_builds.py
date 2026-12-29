@@ -323,6 +323,50 @@ class TestThePages:
         assert cells == 4, \
             "both side cells of both items say the verdict has no build behind it, rather than reading as unrun"
 
+    def test_an_index_written_by_the_old_attribution_rule_is_not_answered_from(self, store):
+        """A cache is only safe while its entries mean what the reader thinks they mean.
+
+        The index's freshness check compares directory mtimes, which notices a new run and nothing else.  So a store
+        upgraded across the attribution fix would keep serving entries the old rule wrote - verdicts defaulted to the
+        candidate side - and the overclaim would outlive the code that removed it.  The marker is what makes the
+        upgrade actually take effect.
+        """
+        import time
+
+        from hub.store import INDEX_RULE
+
+        self.save(store, {})
+        (store.root / "runs" / "10.17.90.120" / "r1" / "bundle").mkdir(parents=True, exist_ok=True)
+        (store.root / "runs" / "10.17.90.120" / "r1" / "bundle" / "manifest.json").write_text(json.dumps(
+            {"run_id": "r1", "created": "2026-12-28T00:00:00Z", "status": "passed", "summary": {},
+             "tests": [{"id": "sound.volume", "status": "passed", "evidence": []}]}), encoding="utf-8")
+
+        # 1. The rule marker, and nothing else, is what forces the rebuild: this file is stamped clearly after every
+        #    bundle on disk, so the mtime check alone calls it fresh.
+        fresh = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() + 10))
+        stale = {"indexed": fresh,
+                 "items": {"sound.volume": [{"run_id": "r1", "host": "10.17.90.120", "build": "candidate",
+                                             "build_verdict": "", "verdict": "passed", "started": "2026-12-28T00:00:00Z",
+                                             "suite": "cosmic-settings", "paths": [], "has_evidence": False,
+                                             "folder": "items/sound.volume", "summary": ""}]}}
+        (store.root / "runs" / "items.json").write_text(json.dumps(stale), encoding="utf-8")
+        entries = store.item_index()["sound.volume"]
+        assert entries[0]["build"] == "", \
+            "an entry the old rule defaulted to the candidate side must not be answered from"
+        assert json.loads((store.root / "runs" / "items.json").read_text())["rule"] == INDEX_RULE, \
+            "and the rebuilt index carries the rule it was built with, so the next reader can tell"
+
+        # 2. The marker must not turn the cache off: an index at the current rule is used as written.  The stamp has
+        #    to post-date every bundle on disk - `st_mtime` carries sub-second precision while the stamp is
+        #    truncated to the second, so a stamp taken in the same second as the bundle reads as stale, and this
+        #    half would prove nothing about the cache.
+        cached = json.loads((store.root / "runs" / "items.json").read_text())
+        cached["indexed"] = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() + 10))
+        cached["items"]["sound.volume"][0]["summary"] = "served from the cache"
+        (store.root / "runs" / "items.json").write_text(json.dumps(cached), encoding="utf-8")
+        assert store.item_index()["sound.volume"][0]["summary"] == "served from the cache", \
+            "a current-rule index is still a cache; rebuilding every page would trade one bug for a slow one"
+
     def test_the_settings_page_declares_both_sides_of_the_pair(self, store):
         store.save_config(DECLARED)
         html = config_page(store, store.load_config())

@@ -157,6 +157,47 @@ now reads the live pages and fails a deploy if one document can be written twice
 pinned offline by `tests/test_hub_render.py` and from the other direction (that the checker would have spoken) by
 `tests/test_form_duplicates.py`.
 
+### One document, three scopes, and only one scope travels
+
+Every field in `hub/config.py` carries a scope, and the scope decides where the value may live and who may ever
+see it:
+
+* **setting** - a rig setting a suite reads (`llm.*`, `resources.base_url`, `screenshot_tool`, `artifacts.*`).
+  These are what a box receives;
+* **target** - the lab's belief about a build (`targets.<suite>.<side>.*`).  Stored so `builds.declared` can
+  resolve it hub-wide or per box, and **never delivered**, because a box's own file being read as the hub's belief
+  would let the machine being checked also be the thing that declares what it should be running;
+* **hub** - the hub's own socket choice (`hub.bind_address`).  Never delivered, never a default, never a box's
+  difference: it says how the hub reaches the box, and a suite on that box has no business reading or steering it.
+
+Two things had to be true for that to be more than a comment, and on 2026-12-29 neither was:
+
+1. **Stripping has to be depth-aware.**  `for_box` dropped `hub` and `targets` *at the top level* only, while both
+   sections legitimately nest - `targets` under `defaults` (a hub-wide declaration) and under `hosts.<box>` (a
+   per-box one).  A nested copy rode along inside a section that is delivered.
+2. **A box has to receive its own resolved document.**  The push delivered `defaults` plus an inert `hosts` map that
+   a box's flat reader never consults, so a difference somebody set for one machine on the Settings page applied
+   nowhere except on the page - and `summary()` of the unresolved document wrote a *false* rig description into the
+   run record: the default provider with an empty address, while the box was meant to be running a different one.
+
+The measured trigger was a hub save followed by an unrelated defaults save: `save_defaults` rebuilt the document as
+`{defaults: defaults_of(document)}`, and the unprofiled-document fallback in `defaults_of` swept **every** top-level
+key into `defaults`.  On the deployed hub that silently deleted the hub's `bind_address` (read back as `hub: null`
+in the live store, after a POST the page had reported as saved); on an unprofiled file it would instead have
+written `defaults.hub.bind_address` and shipped it to every box.
+
+Now: `save_defaults` and the profile migration carry the hub section through untouched; `effective(document, host)`
+resolves defaults plus that box's difference **and** carries the hub section, so a resolved view is truthful;
+`for_box` drops the undelivered sections at every depth and does not deliver `hosts` at all; `merge_config(…,
+host=)` resolves before delivery, and `push_dut_config` requires the host it is pushing to.  A per-host save can no
+longer file the hub's socket as that box's override either - the diff that would create it is taken against a view
+with the hub section removed.
+
+Pinned by `tests/test_hub_config.py`: the hub-then-defaults sequence keeps `hub` at the top level and out of
+`defaults`; `for_box`/`merge_config` carry neither `bind_address` nor `targets` at any depth; a box receives its own
+provider (`strata`, not the `ollama` default) and another box still receives the default; the run record's `settings`
+names the resolved provider, address and source address; and the job path passes `host=host`.
+
 ### What the lab can and cannot put on each side today (measured 2026-12-28)
 
 `apt-cache madison cosmic-settings` and `apt-cache madison system76-power` on `10.17.90.120` each list exactly

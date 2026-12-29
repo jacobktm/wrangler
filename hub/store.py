@@ -26,6 +26,16 @@ import time
 from pathlib import Path
 from typing import Any
 
+#: The rule the item index was built with, stamped into `runs/items.json` and checked on every read.
+#:
+#: The index is a cache, and its freshness check compares directory mtimes - which notices a new run, but not a
+#: **change in what an entry means**.  Version 1 defaulted a run with no recorded build to the candidate side, so
+#: `/coverage` counted an unverified observation as a claim about the build under test.  Version 2 records the side
+#: as it was answered (possibly empty) and files a verdict on a side only when `build_verdict == "matched"`.  Without
+#: this marker, a store upgraded across that change would keep answering from entries the old rule wrote, and the
+#: overclaim would outlive the fix that removed it.
+INDEX_RULE = 2
+
 #: Packages whose version identifies the thing under test.  The hub records these for every run and every
 #: manual registration; a reviewer can always ask "which cosmic-settings commit produced this row".
 VERSION_PACKAGES = (
@@ -164,7 +174,7 @@ class Store:
         for entries in index.values():
             entries.sort(key=lambda entry: str(entry.get("started") or ""), reverse=True)
         _write_json(self.root / "runs" / "items.json", {"indexed": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                                        "items": index})
+                                                        "rule": INDEX_RULE, "items": index})
         return index
 
     def item_history(self, name: str, *, host: str | None = None,
@@ -192,7 +202,12 @@ class Store:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return None
-        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(data, dict) or data.get("rule") != INDEX_RULE:
+            # An index written under a different meaning of an entry.  mtimes cannot see this - nothing about the
+            # bundles changed, only our rules for reading them - so the cache is dropped and rebuilt from the
+            # bundles, which are still the record.
+            return None
+        items = data.get("items")
         if not isinstance(items, dict):
             return None
         self._index_stamp = str(data.get("indexed") or "")

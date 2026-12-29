@@ -65,7 +65,13 @@ def debug_artifacts() -> bool:
             config = json.load(config_file)
     except (OSError, ValueError):
         return False
-    return bool((config.get("artifacts") or {}).get("debug", False))
+    value = (config.get("artifacts") or {}).get("debug", False)
+    if isinstance(value, bool):
+        return value
+    # Text has to be read as text.  `bool("false")` is True in Python, so a config file (or a hub settings push)
+    # carrying `"debug": "false"` would switch "archive every frame" **on** while every page and file said off -
+    # and a bundle with 400 frames and one with 12 would be compared as the same kind of run.
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 def llm_config() -> dict:
     """Provider-aware LLM settings: {'provider', 'timeout', 'ollama', 'strata'}.
