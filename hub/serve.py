@@ -103,7 +103,8 @@ class Handler(BaseHTTPRequestHandler):
                                       verdict=_one(query, "verdict")))
         elif parts[0] == "items":
             query = parse_qs(parsed.query)
-            self._page(render.items(store, query=_one(query, "q"), host=_one(query, "host")))
+            self._page(render.items(store, query=_one(query, "q"), host=_one(query, "host"),
+                                    verdict=_one(query, "verdict")))
         elif parts[0] == "item":
             query = parse_qs(parsed.query)
             self._page(render.item(store, _one(query, "name"), host=_one(query, "host")))
@@ -169,6 +170,8 @@ class Handler(BaseHTTPRequestHandler):
             self._manual_update(parts[1], parts[2], fields)
         elif len(parts) == 3 and parts[0] == "jobs" and parts[2] == "recover":
             self._job_recover(parts[1])
+        elif len(parts) == 3 and parts[0] == "box" and parts[2] == "reprovision":
+            self._box_reprovision(parts[1], fields)
         elif parts == ["config"]:
             self._settings_defaults(fields)
         elif parts == ["settings"]:
@@ -285,6 +288,51 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.hub.store.save_config(document)
         self._redirect("/settings?saved=1")
+
+    def _box_reprovision(self, host: str, fields: dict[str, str]) -> None:
+        """Queue the box's own freshen verbs.  Refused here if the hub has never been told the box can do it.
+
+        Nothing is decided about the *verbs* in this handler - the box's deployed planner does that when the job
+        runs, reading the box's own `immutable --help`.  What the handler decides is whether to accept the request
+        at all: the address has to be a lab box, the hub has to be idle (a reprovision reboots the machine the next
+        run would have used), the plan has to be one the hub names, and the stored provisioning record has to say
+        this box offered the action.  A box the hub has never asked is a box it will not reboot.
+        """
+        if not host_allowed(host):
+            self._send(400, render.page("refused", "<div class='banner'>That address is not a lab box, so the hub "
+                                                   "will not change its machine state.</div>").encode())
+            return
+        if self.hub.working or any(job.get("state") in ("queued", "running") for job in self.hub.store.jobs()):
+            self._send(409, render.page("busy", "<div class='banner'>A job is already queued or running, and a "
+                                                "reprovision reboots the box.  Wait for the job to finish, or the "
+                                                "two actions will fight over the same machine.</div>").encode())
+            return
+        plan_kind = (fields.get("plan") or "").strip()
+        overlay = (fields.get("overlay") or "").strip()
+        if plan_kind not in render.PROVISION_PLAN_KINDS:
+            self._send(400, render.page(
+                "refused", f"<div class='banner'>{plan_kind!r} is not a plan the hub names. The plans are "
+                           f"{', '.join(render.PROVISION_PLAN_KINDS)}; the box decides what each one can "
+                           "legally do.</div>").encode())
+            return
+        record = self.hub.store.provisioning(host)
+        if not record or record.get("_unreadable") or not (record.get("reprovision") or {}).get("possible"):
+            why = ((record or {}).get("_unreadable")
+                   or "; ".join((record.get("reprovision") or {}).get("reasons") or ["the hub has never asked "
+                                                                                    "this box how it is "
+                                                                                    "provisioned"]))
+            self._send(409, render.page(
+                "not offered", f"<div class='banner'>The hub will not reprovision {host}: {why}</div>").encode())
+            return
+        job = {"id": f"job-{time.strftime('%Y%m%dT%H%M%SZ')}", "state": "queued", "kind": "reprovision",
+               "host": host, "user": (fields.get("user") or "system76").strip(), "plan": plan_kind,
+               "overlay": overlay, "source": (fields.get("source") or "").strip(),
+               "confirm": fields.get("confirm") or "",
+               "password": fields.get("password") or "",
+               "note": f"reprovision {plan_kind}: overlay {overlay or '(unnamed)'} - this reboots the box",
+               "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "created_epoch": int(time.time())}
+        self.hub.store.create_job(job)
+        self._redirect("/jobs")
 
     def _submit(self, fields: dict[str, str]) -> None:
         host = (fields.get("host") or "").strip()

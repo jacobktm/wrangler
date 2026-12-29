@@ -56,6 +56,16 @@ FAILING = {
     "summary": {"passed": 0, "failed": 1},
     "tests": [{"id": "sound.volume", "status": "failed", "summary": "no stream appeared", "evidence": []}],
 }
+#: The same item, failing in a run dated **after** `MANIFEST`.  Newest-verdict rules cannot be pinned with a
+#: failure that is older than the pass it is supposed to be superseded by, which is the mistake this fixture
+#: replaces.
+FAILED_LATER = {
+    "run_id": "r3", "created": "2026-12-29T09:00:00Z", "status": "failed",
+    "summary": {"passed": 1, "failed": 1, "deselected": 3},
+    "tests": [{"id": "sound.volume", "status": "failed", "summary": "no stream appeared",
+               "evidence": [{"path": "items/sound.volume/streams.txt", "kind": "text", "phase": "witness"}]},
+              {"id": "sound.balance", "status": "passed", "summary": "two channels moved", "evidence": []}],
+}
 
 VERSIONS = {"cosmic-settings": {"installed": "1.12.0~1795559883~24.04~33991c1",
                                 "candidate": "1.12.0~1795559883~24.04~33991c1", "commit": "33991c1"}}
@@ -136,28 +146,101 @@ class TestTheStoreIsBrowseable:
     def test_the_dashboard_opens_on_the_store_not_on_a_form(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="unknown")
         html = index(store)
-        assert "Latest verdicts" in html and "Runs" in html and "Needs a look" in html
-        assert html.index("Latest verdicts") < html.index("Start a run"), \
+        assert "Runs" in html and "what was run" in html and "Start a run" in html
+        assert html.index("Runs") < html.index("Start a run"), \
             "the form is the last thing on the page: a hub is consulted for its history, not its input box"
 
-    def test_the_dashboard_lists_the_item_that_last_failed_and_links_its_evidence(self, store):
+    def test_the_dashboard_reports_at_run_level_and_never_one_row_per_test(self, store):
+        """The dashboard's rows are runs.  Item rows are `/items`' job.
+
+        Measured on the live hub, 2026-12-29: the front page carried a 20-row "latest verdicts" table and a 25-row
+        "needs a look" table, both keyed by test item, and the runs - the thing a run is a claim about - were below
+        them.  The item view is not gone; it is on the page whose whole subject is items.
+        """
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
         add_run(store, "10.17.91.235", "r2", manifest=FAILING)
         html = index(store)
-        assert "sound.volume" in html and "b-failed" in html
-        assert "/item?name=sound.volume" in html
+        for name in ("sound.volume", "displays.rearrange"):
+            assert name not in html, f"the dashboard is naming a test item ({name}), which is the clutter being removed"
+        assert "/item?name=" not in html, "no item row, no item link: the item axis lives on /items"
+        assert "the items page" in html, "and the dashboard says where the item-level list went"
 
-    def test_an_item_with_no_verdict_is_not_presented_as_a_problem(self, store):
+    def test_a_run_row_names_the_selection_that_produced_it(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST,
+                selection='-k "sound_applications or time_format or touchpad"')
+        html = index(store)
+        assert "sound_applications or time_format or touchpad" in html, \
+            "two runs of one suite that differ only in -k tested different things; the suite alone hides that"
+        assert "cosmic-settings" in html
+
+    def test_a_run_row_carries_the_counts_that_run_recorded(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="passed")
+        html = index(store)
+        assert "passed" in html and "failed" in html
+        assert "365 outside this selection" in html, \
+            "deselected is a fact about the selection, never a result, and it must not read as a failure"
+        assert "30 collected but not run" in html
+
+    def test_a_manifest_whose_item_never_got_a_verdict_shows_both_numbers(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="passed")
+        html = index(store)
+        assert "2 checklist items in the manifest, 1 without a pass or a fail" in html, \
+            "a test-level summary of 1 passed does not describe a manifest holding an unresolved item entry"
+
+    def test_a_run_whose_bundle_never_arrived_counts_nothing_and_says_so(self, store):
         add_run(store, "10.17.90.120", "r0", manifest=None, run_status="unknown")
         html = index(store)
-        assert "it is simply not recorded" in html or "holds no failed verdict" in html
+        assert "no bundle collected, so no item was counted" in html
+        assert "0</span> passed" not in html, "an absent bundle is not a run that passed nothing"
 
-    def test_history_is_the_whole_store_with_the_filters_in_the_url(self, store):
+    def test_an_item_with_no_verdict_is_still_not_presented_as_a_problem(self, store):
+        add_run(store, "10.17.91.235", "r2", manifest=FAILING)
+        html = index(store)
+        assert "1 item(s) have a most recent verdict that is not a pass" in html, \
+            "the count is still on the dashboard, it just does not occupy a table"
+        assert "not a verdict of bad" in html, "and the wording still says what the count does not mean"
+
+    def test_a_run_the_hub_only_half_pulled_labels_its_own_counts(self, store):
+        add_run(store, "10.17.90.120", "r3", manifest=FAILING, run_status="failed", bundle_partial=True)
+        html = index(store)
+        assert "the hub did not finish pulling this bundle" in html, \
+            "counts from a partial bundle are the hub's collection gap, not the run's verdict"
+
+    def test_the_history_page_uses_the_same_run_rows(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
         add_run(store, "10.17.91.235", "r2", manifest=FAILING)
         html = history(store, host="10.17.91.235")
         assert "r2" in html and "r1" not in html.split("<h2>Runs</h2>")[1].split("<h2>")[0]
         assert 'name=query' in html and 'name=verdict' in html
         assert "1 of 2 runs shown" in html
+
+    def test_the_items_page_filters_on_the_latest_verdict_of_an_item(self, store):
+        """`not-passed` is what the dashboard's count asks, so the items page has to answer it.
+
+        The failing run is dated **after** the passing one on purpose: the filter and the count both read an
+        item's newest verdict, and a fixture where the older run is the failure would pin the opposite rule.
+        """
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
+        add_run(store, "10.17.91.235", "r3", manifest=FAILED_LATER)
+        html = items(store, verdict="not-passed")
+        assert "sound.volume" in html, "its newest verdict (r3, 2026-12-29) is a failure"
+        assert "sound.balance" not in html, "its newest verdict is a pass, so it is not on this list"
+        assert "displays.rearrange" in html, ("a skipped verdict is the harness declining to measure, which is "
+                                              "not a pass: the same rule the dashboard's count uses")
+        assert "not-passed" in html, "the filter stays in the URL so the list is shareable"
+
+    def test_the_items_page_lists_every_item_when_no_filter_is_asked(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
+        add_run(store, "10.17.91.235", "r3", manifest=FAILED_LATER)
+        html = items(store)
+        for name in ("sound.volume", "sound.balance", "displays.rearrange"):
+            assert name in html
+
+    def test_the_items_page_links_the_files_behind_the_verdict_it_shows(self, store):
+        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
+        html = items(store)
+        assert "/bundle/10.17.90.120/r1/items/sound.volume/" in html, \
+            "verdict -> evidence has to be one click from the list, not only from the item page"
 
     def test_the_items_page_lets_you_ask_about_one_item_across_every_run(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)

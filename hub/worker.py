@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import time
@@ -590,6 +591,180 @@ def install_build(store: Store, job: dict[str, Any], *, host: str, user: str, su
     return record
 
 
+# ---------------------------------------------------------------------------------
+# provisioning: asking a box how it is put together, and freshening it when it says it can
+# ---------------------------------------------------------------------------------
+
+#: The box-side half of the provisioning answer.  The hub deliberately does not reimplement the classifiers or
+#: the verb grammar: the deployed tree on the box has them, and the box's own `immutable --help` is what defines
+#: the grammar.  A hub that grew its own copy would drift from the code that actually runs.
+PROVISION_PROBE = "cd ~/gui-testing && .venv/bin/python probes/provisioning_state.py --no-bundle --json"
+
+
+def parse_marked_json(output: str) -> dict[str, Any]:
+    """Every `##NAME-BEGIN … ##NAME-END` JSON block in a box's output.
+
+    Markers rather than "find the first `{`": the same stream carries the box's verbatim answers, which contain
+    braces, and a parser that guesses would read a mount option as a record.  A block that is not JSON comes back
+    labelled unreadable, because a silently missing record is the failure this layer exists to avoid.
+    """
+    blocks: dict[str, Any] = {}
+    name: str | None = None
+    buffer: list[str] = []
+    for line in output.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("##") and stripped.endswith("-BEGIN"):
+            name, buffer = stripped[2:-len("-BEGIN")], []
+        elif stripped.startswith("##") and stripped.endswith("-END") and name:
+            text = "\n".join(buffer)
+            try:
+                blocks[name] = json.loads(text)
+            except ValueError:
+                blocks[name] = {"_unreadable": f"the block between the markers was not JSON: {text[:300]}"}
+            name = None
+        elif name is not None:
+            buffer.append(line)
+    return blocks
+
+
+def provisioning_record(store: Store, host: str, *, user: str = "system76", env: dict[str, str] | None = None,
+                        options: list[str] | None = None, plan_kind: str = "", overlay: str = "",
+                        source: str = "") -> dict[str, Any]:
+    """Ask the box what it is (and optionally what a freshen would take), and keep the answer with its date.
+
+    The date is part of the record, not decoration: a lab box's overlay changes underneath the hub - that is what
+    a reprovision *is* - so an undated machine fact is a claim a reviewer cannot place.
+    """
+    command = PROVISION_PROBE
+    if plan_kind:
+        command += (f" --plan {shlex.quote(plan_kind)} --name {shlex.quote(overlay)}"
+                    f" --source {shlex.quote(source)}")
+    got = remote_value(command, f"{user}@{host}", timeout=300, env=env, options=options)
+    blocks = parse_marked_json(got["value"])
+    record = blocks.get("PROVISIONING-JSON")
+    if not isinstance(record, dict) or record.get("_unreadable"):
+        reason = (record or {}).get("_unreadable") or got["error"][:300]
+        gap = {"_unreadable": f"the box returned no provisioning record (rc={got['rc']}, {reason})",
+               "collected": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "command": command}
+        # Saved, not dropped.  A box page that keeps showing yesterday's overlay because today's question failed
+        # would be the hub's own stale fact, and a control offered from a stale record could reboot a box that no
+        # longer says it can be rebooted.
+        store.save_provisioning(host, gap)
+        return gap
+    record["collected"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    record["command"] = command
+    if plan_kind:
+        plan_block = blocks.get("PROVISIONING-PLAN")
+        record["plan"] = plan_block if isinstance(plan_block, dict) else {
+            "_unreadable": "the box printed no plan block, so no plan was built"}
+    store.save_provisioning(host, record)
+    return record
+
+
+def reprovision_box(store: Store, job: dict[str, Any], *, env: dict[str, str] | None = None,
+                    options: list[str] | None = None) -> dict[str, Any]:
+    """Run a box's own freshen verbs, one recorded step each, and prove the box landed where it says it did.
+
+    Three gates come before anything mutates:
+
+    * the box must have said it is an immutable overlay install with the verbs and the root to do this;
+    * the plan must build from the box's own grammar with no refusal - freshening the overlay the box is standing
+      in is refused by the planner, and an unnamed source defaults to the **running** overlay, which freshens a
+      box onto itself;
+    * the person who asked must have typed the overlay name back, because the cost of an accidental click here is
+      a lab box's whole campaign state.
+
+    Then: each verb, the reboot, the session wait, and **asking the box again**.  The job's verdict is that last
+    comparison, not the exit codes: `immutable switch` returns 0 whether or not the next boot lands where it was
+    pointed, and a reboot is only over when the box answers.
+    """
+    host, user = job["host"], job.get("user") or "system76"
+    kind = str(job.get("plan") or "")
+    overlay = str(job.get("overlay") or "")
+    source = str(job.get("source") or "")
+    target = f"{user}@{host}"
+    steps: list[dict[str, Any]] = []
+
+    def give_up(reason: str, *, note: str = "", **extra: Any) -> dict[str, Any]:
+        store.update_job(job["id"], state="failed", error=reason, note=note or reason,
+                         provisioning_steps=steps, **extra)
+        return {"ok": False, "error": reason, "steps": steps, "host": host}
+
+    if str(job.get("confirm") or "").strip() != overlay.strip():
+        return give_up("the overlay name was not typed back exactly, so the reprovision was not attempted",
+                       note="this action replaces a box's state; typing the name back is the confirmation")
+
+    before = provisioning_record(store, host, user=user, env=env, options=options)
+    steps.append({"step": "ask-before", "record": {key: before.get(key) for key in
+                                                   ("scheme", "overlay", "privileged", "overlays_note",
+                                                    "collected")}})
+    if before.get("_unreadable"):
+        return give_up(f"the box could not be asked how it is provisioned: {before['_unreadable']}",
+                       note="nothing was changed")
+    if not (before.get("reprovision") or {}).get("possible"):
+        reasons = (before.get("reprovision") or {}).get("reasons") or ["the box did not answer"]
+        return give_up("this box did not offer a reprovision: " + "; ".join(reasons)[:400],
+                       note="the hub does not run overlay verbs on a machine that did not say it has them")
+
+    planned = provisioning_record(store, host, user=user, env=env, options=options, plan_kind=kind,
+                                  overlay=overlay, source=source)
+    plan_doc = planned.get("plan") or {}
+    steps.append({"step": "plan", "plan": plan_doc})
+    if plan_doc.get("_unreadable"):
+        return give_up(f"the plan could not be read back from the box: {plan_doc['_unreadable']}",
+                       note="nothing was changed")
+    if plan_doc.get("refused"):
+        return give_up("the plan was refused before anything ran: " + "; ".join(plan_doc["refused"])[:400],
+                       note="nothing was changed")
+
+    for spec in plan_doc.get("steps") or []:
+        argv = spec.get("argv") or []
+        if not argv or str(argv[0]).startswith("<"):
+            continue
+        remote = "sudo -n " + " ".join(shlex.quote(str(part)) for part in argv)
+        done = run_command(["ssh", *(options or ssh_options()), target, remote], env=env, timeout=900)
+        steps.append({"step": "run", "command": remote, "purpose": spec.get("purpose"), "rc": done["rc"],
+                      "tail": done["output"][-800:]})
+        if done["rc"] != 0:
+            return give_up(f"`{argv[0]}` failed with rc={done['rc']}: {done['output'][-300:]}",
+                           note=f"the box was changed part-way through a {kind} plan; the steps above are what ran")
+
+    reboot = reboot_box(host, user, env=env, options=options)
+    steps.append({"step": "reboot", **reboot})
+    back = wait_for_ssh(host, user, env=env, options=options)
+    steps.append({"step": "wait-for-ssh", **back})
+    if not back["ok"]:
+        return give_up(f"the box did not come back after the reprovision: {back['note']}",
+                       note="this needs a person: the boot entry or the overlay may be wrong, and the box is up "
+                            "or down, not both")
+    session = wait_for_session(host, user, env=env, options=options)
+    steps.append({"step": "wait-for-session", **session})
+
+    after = provisioning_record(store, host, user=user, env=env, options=options)
+    steps.append({"step": "ask-after", "record": {key: after.get(key) for key in
+                                                  ("scheme", "overlay", "privileged", "overlays_note",
+                                                   "collected")}})
+    expected = str((plan_doc.get("expected") or {}).get("overlay") or overlay)
+    landed = str(after.get("overlay") or "")
+    before_id = str((before.get("root") or {}).get("subvolid") or "")
+    after_id = str((after.get("root") or {}).get("subvolid") or "")
+    changed = {"before_subvolid": before_id, "after_subvolid": after_id, "changed": before_id != after_id}
+    if after.get("_unreadable"):
+        return give_up(f"the box came back but would not say what it is running: {after['_unreadable']}",
+                       provisioning_changed=changed,
+                       note="the verbs ran and the box answered ssh; the verification is what is missing")
+    if landed != expected:
+        return give_up(f"the box is running overlay {landed!r}, not the {expected!r} the plan asked for",
+                       provisioning_changed=changed,
+                       note="the verbs ran and the box rebooted; it did not land where it was pointed")
+    store.update_job(job["id"], state="done", provisioning_steps=steps, provisioning_changed=changed,
+                     note=f"reprovisioned {host}: now running overlay {landed!r}"
+                          + (f", root subvolume {before_id} -> {after_id}" if changed else
+                             f", root subvolume id {before_id} unchanged - the box reports the same subvolume, "
+                             "so this freshen did not create a new one"))
+    return {"ok": True, "host": host, "overlay": landed, "steps": steps, "changed": changed}
+
+
 def queue_follow_up(store: Store, job: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any] | None:
     """The second side of an A/B pair, as its own job.
 
@@ -647,6 +822,12 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     if link["used"] != "kernel route":
         env["GUI_TESTING_SSH_BIND"] = str(link["used"])
     options = link["options"]
+
+    # A reprovision job is not a run: it changes the machine instead of measuring software on it, and it belongs
+    # to the box's own provisioning verbs.  Handling it here (rather than in the run path) keeps the run path's
+    # build gate, arming and collection untouched, and gives the destructive job its own recorded steps.
+    if job.get("kind") == "reprovision":
+        return reprovision_box(store, job, env=env, options=options)
 
     # Recorded before the launch, because it is the only way an interrupted hub can tell the run this job
     # started from whatever ran there before.  `~/.local/share/gui-testing/last-run` is the box's own record of
@@ -764,6 +945,18 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     # and the next run's expectation depends on that, so it is a fact about the machine worth recording rather
     # than something the next person has to guess.
     meta["left_on"] = builds.which_side(store.load_config(), suite, parsed, host=host)
+    # Which overlay the box was standing in while this bundle was produced.  Cheap to ask (one read-only ssh) and
+    # it is the fact that makes two runs comparable: verdicts from `@overlay-test` and from a fresh
+    # `@overlay-campaign` are not the same machine's state, and a page that never says which overlay drew them
+    # invites exactly that comparison.  Asked after the bundle, so the answer describes the machine the run ran on
+    # rather than the machine as it is a day later.
+    machine = provisioning_record(store, host, user=user, env=env, options=options)
+    meta["provisioning"] = {
+        "scheme": machine.get("scheme"), "overlay": machine.get("overlay"),
+        "subvol": (machine.get("root") or {}).get("subvol"),
+        "subvolid": (machine.get("root") or {}).get("subvolid"),
+        "tool": (machine.get("cli") or {}).get("version"), "collected": machine.get("collected"),
+        **({"_unreadable": machine["_unreadable"]} if machine.get("_unreadable") else {})}
     (store.run_dir(host, run_id or "unidentified") / "versions.txt").write_text(raw, encoding="utf-8")
 
     store.save_run(host, run_id or f"job-{job['id']}", meta)

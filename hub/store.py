@@ -177,6 +177,15 @@ class Store:
                     meta["run_status"] = manifest.get("status")
                     meta["summary"] = manifest.get("summary") or {}
                     meta["items"] = len(manifest.get("tests") or [])
+                    # Verdicts counted per checklist item, as the manifest's own item entries say them.  This is a
+                    # second vocabulary next to `summary`: a manifest groups pytest tests under checklist items, so
+                    # "13 tests passed" and "14 items recorded" are both true of one run and answer different
+                    # questions.  Read here, where the manifest is already open, rather than re-reading it per page.
+                    per_item: dict[str, int] = {}
+                    for test in manifest.get("tests") or []:
+                        key = str(test.get("status") or "unknown")
+                        per_item[key] = per_item.get(key, 0) + 1
+                    meta["item_statuses"] = per_item
                     meta["has_bundle"] = True
                 else:
                     meta["run_status"] = meta.get("run_status") or "unknown"
@@ -304,6 +313,7 @@ class Store:
     def boxes(self) -> list[dict[str, Any]]:
         """One row per box, counted from the runs on disk - no separate box registry to drift."""
         by_host: dict[str, dict[str, Any]] = {}
+        machines = self.all_provisioning()
         for meta in self.runs():
             host = str(meta.get("host") or "unknown")
             row = by_host.setdefault(host, {"host": host, "runs": 0, "last": None,
@@ -316,7 +326,36 @@ class Store:
             summary = meta.get("summary") or {}
             for key in ("passed", "failed", "skipped", "unknown"):
                 row[key] += int(summary.get(key) or 0)
+        for host, row in by_host.items():
+            record = machines.get(host) or {}
+            row["overlay"] = record.get("overlay") or ""
+            row["scheme"] = record.get("scheme") or ""
+            row["provisioning_collected"] = record.get("collected") or ""
         return sorted(by_host.values(), key=lambda row: row["host"])
+
+    # ---------- a box's provisioning state ----------
+    #
+    # Separate from the run rows on purpose: "how is this machine put together" is a fact about the machine, not
+    # about a run, and it is collected by asking the box (its `immutable` CLI, its mount, its kernel command
+    # line).  The record carries the time it was asked, because a lab box's overlay can change underneath the hub
+    # - that is the whole point of a reprovision - and an undated machine fact is a claim.
+
+    def provisioning_path(self, host: str) -> Path:
+        return self.root / "provisioning" / f"{_slug(host)}.json"
+
+    def save_provisioning(self, host: str, record: dict[str, Any]) -> Path:
+        path = self.provisioning_path(host)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_json(path, record)
+        return path
+
+    def provisioning(self, host: str) -> dict[str, Any]:
+        """What the box last said about its own provisioning, or `{}` when it has never been asked."""
+        path = self.provisioning_path(host)
+        return _read_json(path) if path.is_file() else {}
+
+    def all_provisioning(self) -> dict[str, dict[str, Any]]:
+        return {path.stem: _read_json(path) for path in sorted((self.root / "provisioning").glob("*.json"))}
 
     # ---------- jobs ----------
 

@@ -30,8 +30,20 @@ __all__ = ["CSS", "SCRIPT", "badge", "banner", "dot", "esc", "facts", "index", "
            "page", "progress", "run", "box", "boxes", "jobs", "resources", "manual_list", "manual_entry",
            "config_page", "directory_listing", "strip", "search_box", "table", "verdict_badge", "selected"]
 
+#: The reprovision plans the hub offers in a form.  The authority on what a plan means and whether it is allowed
+#: is `harness.provision.immutable.PLAN_KINDS` on the box, which builds the commands from that box's own CLI
+#: grammar and refuses what it will not do; this list only names what a person may ask for.  A hub test keeps the
+#: two lists from drifting apart silently, and an unknown kind is refused by the planner before it runs.
+PROVISION_PLAN_KINDS = ("fresh-overlay", "switch", "reset")
+
 #: A run's row is only as good as its newest fact; these are the states that mean "still moving".
 LIVE_JOB_STATES = ("queued", "running", "recovering", "deploying")
+
+#: What "not a pass" means, in one place.  The dashboard counts items by this and the items page filters by it, so
+#: the number on the front page and the list it links to cannot drift apart.  `skipped` belongs here: it is the
+#: harness recording that it declined to measure something, which is neither a pass nor a failure, and a count
+#: that silently left it out would make "N items are not a pass" a smaller claim than it looks.
+NOT_A_PASS = ("failed", "unknown", "error", "skipped")
 
 
 def _when(value: Any) -> str:
@@ -47,14 +59,6 @@ def _verdict_of(meta: dict[str, Any]) -> str:
 
 def _bundle_root(host: str, run_id: str) -> str:
     return f"/bundle/{esc(host)}/{esc(run_id)}"
-
-
-def _progress_link(meta: dict[str, Any]) -> str:
-    """How far a run got, as the record shows it: items recorded, and how many of them have a verdict."""
-    recorded = int(meta.get("items") or 0)
-    summary = meta.get("summary") or {}
-    counted = sum(int(summary.get(key) or 0) for key in ("passed", "failed", "skipped", "deselected", "error"))
-    return progress(min(counted, recorded) if recorded else counted, recorded or counted)
 
 
 # ---------------------------------------------------------------------------------
@@ -106,33 +110,35 @@ def index(store: Store, *, checklists: Path | None = None) -> str:
         body.append('<p class=note>The Jobs page refreshes itself while a job is in flight; this one does not, so '
                     'a job that started after this page was rendered is not shown as finished.</p>')
 
-    # ---- newest activity, item by item: the store's own pulse
-    body.append("<h2>Latest verdicts</h2>")
-    body.append(_latest_verdicts(store, runs))
-
-    # ---- what a person should look at
-    body.append("<h2>Needs a look</h2>")
-    if attention:
-        rows = [[dot(verdict),
-                 f'<a href="/item?name={esc(name)}"><code>{esc(name)}</code></a>',
-                 f'<code>{esc(latest.get("host"))}</code>',
-                 badge(verdict),
-                 _when(latest.get("started")),
-                 _evidence_links(latest)]
-                for name, latest, verdict in attention]
-        body.append(table(["", "item", "box", "last verdict", "when", "evidence"], rows, compact=True))
-        body.append('<p class=note>Items whose <b>most recent</b> recorded verdict is not a pass. A non-pass here '
-                    'is a verdict the harness recorded from machine state; it is not a judgement about the item, '
-                    'and an item with no verdict at all is not on this list - it is simply not recorded.</p>')
+    # ---- runs, newest first.  A dashboard is read at run level: "did the last one pass, what was it a claim
+    # about, where is the proof".  The same store is browsable item by item on `/items` and inside a run page;
+    # listing every test of every run here buried those three answers under two dozen rows.
+    body.append("<h2>Runs</h2>")
+    body.append(_run_rows(runs[:10]))
+    shown = min(10, len(runs))
+    not_passed = [meta for meta in runs if _verdict_of(meta) != "passed"]
+    failed_runs_here = sum(1 for meta in runs[:shown] if _verdict_of(meta) == "failed")
+    body.append(
+        f'<p class=note>Showing the newest {shown} of {len(runs)} collected runs. {failed_runs_here} of the runs '
+        f'on this page ended failed; all {len(not_passed)} runs that are not a <span class=mono>passed</span> '
+        f'record - including the ones whose bundle never arrived - are '
+        f'<a href="/history?verdict=unknown">filterable on the history page</a>. '
+        f'<a href=/history>Every run, filterable</a>.</p>')
+    attention_kinds: dict[str, int] = {}
+    for _, _, verdict in attention:
+        attention_kinds[verdict] = attention_kinds.get(verdict, 0) + 1
+    if attention_kinds:
+        breakdown = ", ".join(f'{count} {kind}' for kind, count in sorted(attention_kinds.items()))
+        body.append(
+            f'<p class=note>Below the run level: {len(attention)} item(s) have a most recent verdict that is not a '
+            f'pass ({breakdown}).  That list lives on '
+            f'<a href="/items?verdict=not-passed">the items page</a>, filtered by the same rule that produced '
+            'this count, because it is a list about items rather than about runs.  An item with no verdict at all '
+            'is not counted here: no verdict is not a verdict of bad.</p>')
     else:
         body.append('<p class=note>No item\'s most recent verdict is a failure. That is a statement about the '
-                    'store: it holds no failed verdict right now.</p>')
-
-    # ---- runs, newest first
-    body.append("<h2>Runs</h2>")
-    body.append(_run_rows(runs[:12]))
-    body.append(f'<p class=note>Showing the newest {min(12, len(runs))} of {len(runs)} collected runs. '
-                f'<a href=/history>Every run, filterable</a>.</p>')
+                    'store: it holds no failed verdict right now. Item-level history is on <a href=/items>the '
+                    'items page</a>.</p>')
     body.append('<p class=note>This page does not push: nothing here talks to a box, and the footer says when the '
                 'store was read. A page that quietly refreshed would make an old snapshot look like a current '
                 'one.</p>')
@@ -460,6 +466,53 @@ def _left_on_line(meta: dict[str, Any]) -> str:
             'from the box&#39;s own answer.</p>')
 
 
+def _provisioning_cell(meta: dict[str, Any]) -> str:
+    """Which machine this bundle came from: the overlay the box said it was running."""
+    record = meta.get("provisioning") if isinstance(meta.get("provisioning"), dict) else {}
+    if not record:
+        return '<span class=note>not recorded: this run predates the hub asking a box what it is running</span>'
+    if record.get("_unreadable"):
+        return f'<span class=note>the box did not answer: {esc(str(record["_unreadable"])[:180])}</span>'
+    return (f'<span class=mono>{esc(record.get("scheme") or "?")} / {esc(record.get("overlay") or "?")}</span>'
+            f' <span class=note>root subvolume {esc(record.get("subvol") or "?")} '
+            f'id {esc(record.get("subvolid") or "?")}, tool {esc(record.get("tool") or "?")}</span>')
+
+
+def _machine_note(store: Store, meta: dict[str, Any]) -> str:
+    """Whether the run next to this one on the same box came from the same machine state.
+
+    An overlay's *name* is not its state: `immutable reset` re-snapshots the same name as a new subvolume, so two
+    runs both "in `@overlay-test`" can be a box that was wiped in between.  The subvolume id is what tells them
+    apart, and this sentence is where a reader finds out before comparing two verdicts.
+    """
+    here = meta.get("provisioning") if isinstance(meta.get("provisioning"), dict) else {}
+    if not here.get("overlay"):
+        return ('<p class=note>This run has no machine record, so nothing here can say whether the runs either '
+                'side of it came from the same overlay. That is a collection gap of the hub\'s, not a fact about '
+                'the box.</p>')
+    peers = [other for other in store.runs(str(meta.get("host") or ""))
+             if str(other.get("run_id") or "") != str(meta.get("run_id") or "")
+             and isinstance(other.get("provisioning"), dict) and other["provisioning"].get("overlay")]
+    if not peers:
+        return ('<p class=note>No other run from this box has a machine record, so this run is the first '
+                'reference point for which overlay its verdicts came from.</p>')
+    peer = peers[0]["provisioning"]
+    if peer.get("overlay") != here.get("overlay"):
+        return (f'<p class=note><b>Different machine:</b> the run before this one here was in overlay '
+                f'<span class=mono>{esc(peer.get("overlay"))}</span> and this one in '
+                f'<span class=mono>{esc(here.get("overlay"))}</span>. A config, package or profile written in the '
+                'earlier run is not necessarily present in this one, so the two runs are not a before/after of one '
+                'machine unless the overlays were built from the same source.</p>')
+    if peer.get("subvolid") and peer.get("subvolid") != here.get("subvolid"):
+        return (f'<p class=note><b>Same overlay name, different subvolume:</b> the earlier run was in '
+                f'<span class=mono>{esc(peer.get("subvol"))}</span> id '
+                f'{esc(peer.get("subvolid"))} and this one in id {esc(here.get("subvolid"))}. The box was '
+                'freshened between these runs, so anything written in the earlier one is gone.</p>')
+    return (f'<p class=note>Same machine as the previous run here: overlay '
+            f'<span class=mono>{esc(here.get("overlay"))}</span>, root subvolume id '
+            f'{esc(here.get("subvolid") or "not recorded")}. State written by that run can be read by this one.</p>')
+
+
 def _pair_gap_note(store: Store, meta: dict[str, Any]) -> str:
     """How much of this suite has a verdict on the other side of the pair.
 
@@ -662,43 +715,106 @@ def _host_names(document: dict[str, Any]) -> list[str]:
     return hubconfig.host_names(document)
 
 
-def _latest_verdicts(store: Store, runs: list[dict[str, Any]]) -> str:
-    """The newest verdicts across every run, item by item.
+def _run_cell_counts(meta: dict[str, Any]) -> str:
+    """One run's own counts, from its bundle's manifest summary, with any caveat that changes what they mean.
 
-    This is the reason the store keeps an item index: the question "what has this rig done lately" is about
-    items, not about run directories, and answering it from run summaries alone would make a reader open a dozen
-    run pages to find one answer.
+    `passed`/`failed`/`error`/`skipped`/`not_run` are the harness counting its own tests; `deselected` is quieter
+    and separate because it is a fact about the selection, not a result - `-k "sound_applications or time_format"`
+    deselects hundreds of items in a run that passed everything it was asked to run.  A bundle the hub knows it
+    did not finish pulling says so in this cell, because a count from a partial bundle is not that run's count.
     """
-    recent = [run_meta for run_meta in runs if run_meta.get("has_bundle")][:6]
-    if not recent:
-        return '<p class=note>No collected bundle yet, so there are no item verdicts to list. Runs without a ' \
-               'bundle are listed above with their status.</p>'
-    entries: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
-    for meta in recent:
-        manifest = store.read_manifest(str(meta["host"]), str(meta["run_id"]))
-        for test in (manifest or {}).get("tests") or []:
-            entries.append((str(meta["run_id"]), test, meta))
-    entries.sort(key=lambda item: str((item[2].get("started")) or ""), reverse=True)
+    if not meta.get("has_bundle"):
+        return '<span class=note>no bundle collected, so no item was counted</span>'
+    summary = meta.get("summary") or {}
+    counts = " ".join(f'<span class=n>{esc(int(summary.get(key) or 0))}</span> {word}'
+                      for key, word in (("passed", "passed"), ("failed", "failed"),
+                                        ("error", "errors"), ("skipped", "skipped")))
+    extra: list[str] = []
+    per_item = meta.get("item_statuses") or {}
+    if per_item:
+        unresolved = sum(count for status, count in per_item.items() if status not in ("passed", "failed"))
+        total = sum(per_item.values())
+        if unresolved or total != int(summary.get("passed") or 0) + int(summary.get("failed") or 0):
+            # A manifest can hold an item entry that never got a pass or a fail - an item that started and never
+            # finished, which is what a crash or a reboot mid-run leaves - and the test-level summary will not
+            # show it.  Both numbers belong on the row when they disagree: neither replaces the other.
+            extra.append(f'{total} checklist items in the manifest, {unresolved} without a pass or a fail')
+    not_run = int(summary.get("not_run") or 0)
+    if not_run:
+        extra.append(f'{not_run} collected but not run')
+    deselected = int(summary.get("deselected") or 0)
+    if deselected:
+        extra.append(f'{deselected} outside this selection')
+    if meta.get("bundle_partial"):
+        extra.append("<b>the hub did not finish pulling this bundle</b>: these counts are what arrived")
+    if meta.get("note"):
+        extra.append(esc(str(meta["note"])[:180]))
+    if meta.get("error"):
+        extra.append(f'the hub\'s own step failed: {esc(str(meta["error"])[:180])}')
+    return counts + (f'<br><span class=note>{" · ".join(extra)}</span>' if extra else "")
+
+
+def _selection_cell(meta: dict[str, Any]) -> str:
+    """What was asked for on the box: the selection expression, with the suite named under it.
+
+    The suite alone is not the run: two runs of `cosmic-settings` that differ only in `-k` tested different things,
+    and a dashboard that showed only the suite would make them look like repeats.
+    """
+    selection = str(meta.get("selection") or "").strip()
+    suite = str(meta.get("suite") or "").strip()
+    if not selection:
+        return f'<code>{esc(suite) or "?"}</code><br><span class=note>no selection recorded</span>'
+    return f'<code>{esc(selection)}</code>' + (f'<br><span class=note>{esc(suite)}</span>' if suite else "")
+
+
+def _started_cell(meta: dict[str, Any]) -> str:
+    """When it started, and how long the record says it ran."""
+    started, finished = str(meta.get("started") or ""), str(meta.get("finished") or "")
+    text = _when(started)
+    from datetime import datetime
+
+    try:
+        elapsed = (datetime.strptime(finished, "%Y-%m-%dT%H:%M:%S%z")
+                   - datetime.strptime(started, "%Y-%m-%dT%H:%M:%S%z"))
+    except ValueError:
+        return text + ('<br><span class=note>no end recorded</span>' if not finished else "")
+    minutes = elapsed.total_seconds() / 60
+    return text + f'<br><span class=note>{minutes:.0f} min</span>' if minutes >= 1 else \
+        text + f'<br><span class=note>{elapsed.total_seconds():.0f} s</span>'
+
+
+def _run_rows(runs: list[dict[str, Any]]) -> str:
+    """One row per run: what it was asked to test, what it counted, which build it claims about.
+
+    This is the level the hub is read at.  The item-by-item view of the same store is `/items` and the run page;
+    listing every test of every run here buries the question a dashboard gets asked.
+    """
     rows = []
-    for run_id, test, meta in entries[:20]:
-        host = str(meta["host"])
-        name = str(test.get("id") or "?")
-        evidence = test.get("evidence") or []
-        rows.append([dot(test.get("status")),
-                     f'<a href="/item?name={esc(name)}"><code>{esc(name)}</code></a>',
-                     f'<a href="/run/{esc(host)}/{esc(run_id)}">{esc(run_id)}</a>',
+    for meta in runs:
+        host, run_id = str(meta.get("host")), str(meta.get("run_id"))
+        build = meta.get("build") if isinstance(meta.get("build"), dict) else {}
+        rows.append([badge(_verdict_of(meta)),
+                     f'<a href="/run/{esc(host)}/{esc(run_id)}"><code>{esc(run_id)}</code></a>',
                      f'<code>{esc(host)}</code>',
-                     badge(test.get("status")),
-                     f'{len(evidence)} file(s)' if evidence else '<span class=note>no evidence files</span>'])
-    return table(["", "item", "run", "box", "verdict", "evidence"], rows, compact=True)
+                     _selection_cell(meta),
+                     _run_cell_counts(meta),
+                     _build_chip(build),
+                     _started_cell(meta),
+                     _link_cell(meta.get("link"))])
+    return table(["run verdict", "bundle", "box", "what was run", "verdicts counted by the harness", "build",
+                  "started", "hub link used"], rows, empty="no runs collected yet")
 
 
 def _items_needing_attention(store: Store) -> list[tuple[str, dict[str, Any], str]]:
-    """Items whose newest recorded verdict is a failure or unknown.
+    """Items whose newest recorded verdict is not a pass, by :data:`NOT_A_PASS`.
 
     Deliberately not "items that are broken": the list is generated from the newest verdict in the store and
     nothing else, and the wording on the page says the same.  An item with no verdict at all is not here, because
-    "no verdict" is not a verdict of "bad".
+    "no verdict" is not a verdict of "bad".  A `skipped` one is, because a declined measurement is a fact about
+    the run that a reader deciding what to look at needs.
+
+    Not capped: the dashboard quotes `len()` of this list as a count, and a capped list would make that number a
+    statement about a page length rather than about the store.  Callers that show rows slice what they show.
     """
     out: list[tuple[str, dict[str, Any], str]] = []
     for name, entries in store.item_index().items():
@@ -706,10 +822,10 @@ def _items_needing_attention(store: Store) -> list[tuple[str, dict[str, Any], st
             continue
         latest = entries[0]
         verdict = str(latest.get("verdict") or "unknown")
-        if verdict in ("failed", "unknown", "error"):
+        if verdict in NOT_A_PASS:
             out.append((name, latest, verdict))
     out.sort(key=lambda item: str(item[1].get("started") or ""), reverse=True)
-    return out[:25]
+    return out
 
 
 def _evidence_links(entry: dict[str, Any]) -> str:
@@ -725,22 +841,6 @@ def _evidence_links(entry: dict[str, Any]) -> str:
             f'<a href="{root}/{esc(str(path))}">{esc(str(path).rsplit("/", 1)[-1])}</a>' for path in paths[:6]) + \
             (f'<span class=note>+{len(paths) - 6} more</span>' if len(paths) > 6 else "") + '</span>'
     return f'<a href="{root}/{esc(entry.get("folder") or "")}/">evidence folder</a>'
-
-
-def _run_rows(runs: list[dict[str, Any]]) -> str:
-    rows = []
-    for meta in runs:
-        host, run_id = str(meta.get("host")), str(meta.get("run_id"))
-        build = meta.get("build") if isinstance(meta.get("build"), dict) else {}
-        rows.append([badge(_verdict_of(meta)),
-                     f'<a href="/run/{esc(host)}/{esc(run_id)}"><code>{esc(run_id)}</code></a>',
-                     f'<code>{esc(host)}</code>', esc(meta.get("suite")),
-                     _build_chip(build),
-                     _when(meta.get("started")),
-                     _progress_link(meta),
-                     _link_cell(meta.get("link"))])
-    return table(["run", "bundle", "box", "suite", "build", "started", "items recorded", "hub link used"],
-                 rows, empty="no runs collected yet")
 
 
 def _link_cell(link: Any) -> str:
@@ -796,10 +896,15 @@ on one side only shows up as what it is: one observation, not a comparison.</p>
 version from the box's own answer, reboots it, waits for the session, and records every step's exit code in the
 job.  If the archive no longer carries that version the job stops and says so - an A side that cannot be
 installed is a fact about the lab, not a result.  Nothing is installed without that tick.</p>
-<p class=note>A fresh immutable overlay is <b>not</b> something this hub does yet: a run is submitted to a box as
-it stands.  To test on a clean overlay, do it on the box first
-(<code>sudo immutable delete &lt;name&gt;; sudo immutable create &lt;name&gt;</code>, reboot, redeploy) and submit
-against the box afterwards; the run record then names the box it ran on, not an overlay the hub believes in.</p>"""
+<p class=note>A box that runs the immutable overlay scheme can be freshened by the hub, <b>if it says so</b>: the
+hub asks the box (its mount, its kernel command line, its own <code>immutable</code> CLI), and only when that
+answer offers the action does the box page put a reprovision form there.  The plan is built from the verbs that
+box reports - not from a man page, since the installed CLI and the documented one spell them differently - and a
+plan the box refuses (freshening the overlay it is standing in, or an unnamed source, which this CLI takes from
+the running overlay) stops the job before it touches anything.  The job then runs each verb, reboots, waits for
+the session, and <b>asks the box again</b>: what the job reports is the overlay and root subvolume the box
+answered afterwards, not an exit code.  A run is still submitted separately, after that job lands; the run record
+names the overlay its bundle came from.</p>"""
 
 
 # ---------------------------------------------------------------------------------
@@ -847,9 +952,10 @@ def history(store: Store, *, query: str = "", host: str = "", verdict: str = "")
     body.append("<h2>Runs</h2>")
     body.append(search_box(placeholder="narrow these rows as you type"))
     body.append(_run_rows(shown))
-    body.append(f'<p class=note>{len(shown)} of {len(store.runs())} runs shown. "items recorded" counts items in '
-                'the bundle\'s manifest; a run with no bundle shows no items because the hub has no bundle to '
-                'count.</p>')
+    body.append(f'<p class=note>{len(shown)} of {len(store.runs())} runs shown. "verdicts counted by the harness" '
+                'is that run\'s own manifest summary: items it passed and failed, and separately what its selection '
+                'left out of the run. A run with no bundle shows no counts because the hub has no manifest to '
+                'read, and that is written on the row rather than left blank.</p>')
 
     body.append("<h2>Items</h2>")
     body.append(f'<p class=note>The store holds verdicts for {store.item_totals()["items"]} items. '
@@ -868,22 +974,32 @@ def history(store: Store, *, query: str = "", host: str = "", verdict: str = "")
 # items: the store's other axis - a verdict per item per run
 # ---------------------------------------------------------------------------------
 
-def items(store: Store, *, query: str = "", host: str = "") -> str:
+def items(store: Store, *, query: str = "", host: str = "", verdict: str = "") -> str:
     """Every item the store has a verdict for, newest verdict first.
 
-    This is the page that makes the store answer "has this ever failed".  It reads the item index rather than the
-    bundles, so it stays usable as the store grows; the index is rebuilt whenever a bundle on disk post-dates it,
-    so a run that exists is never missing from this list.
+    This is the page that makes the store answer "has this ever failed", and it is where the item-level view of
+    the store lives: the dashboard shows runs, and this page shows what each item's newest verdict was.  It reads
+    the item index rather than the bundles, so it stays usable as the store grows; the index is rebuilt whenever a
+    bundle on disk post-dates it, so a run that exists is never missing from this list.
+
+    `verdict` filters on the item's <b>newest</b> verdict, and `not-passed` is a real option because that is the
+    question the dashboard's count asks - an item that passed once and failed last is on that list.
     """
     index = store.item_index()
     needle = (query or "").strip().lower()
-    names = [name for name in sorted(index) if not needle or needle in name.lower()]
     rows = []
-    for name in names:
+    for name in sorted(index):
+        if needle and needle not in name.lower():
+            continue
         entries = store.item_history(name, host=host or None)
         if host and not entries:
             continue
         latest = entries[0] if entries else {}
+        latest_verdict = str(latest.get("verdict") or "unknown")
+        if verdict == "not-passed" and latest_verdict not in NOT_A_PASS:
+            continue
+        if verdict and verdict != "not-passed" and latest_verdict != verdict:
+            continue
         failures = sum(1 for entry in entries if str(entry.get("verdict")) == "failed")
         rows.append([dot(latest.get("verdict")),
                      f'<a href="/item?name={esc(name)}"><code>{esc(name)}</code></a>',
@@ -893,24 +1009,29 @@ def items(store: Store, *, query: str = "", host: str = "") -> str:
                      _when(latest.get("started")),
                      _build_claim(latest),
                      f'<span class=n>{esc(failures)} failed</span>',
-                     "yes" if any(entry.get("has_evidence") for entry in entries)
-                     else '<span class=note>none recorded</span>'])
+                     _evidence_links(latest) if latest.get("has_evidence") or latest.get("paths")
+                     else '<span class=note>no evidence files recorded</span>'])
+    options = ("", "passed", "failed", "unknown", "not-passed")
     body: list[str] = [
         strip({}, extra={
             "items with a verdict": store.item_totals()["items"],
             "verdicts recorded": store.item_totals()["verdicts"],
-            "item names shown": len(names),
+            "item names shown": len(rows),
         }),
         f"""<form class=inline method=get action=/items>
 <div><label for=q>item contains</label><input id=q name=q value="{esc(query)}" size=34></div>
 <div><label for=host>box</label><input id=host name=host value="{esc(host)}" size=14></div>
+<div><label for=verdict>latest verdict</label><select id=verdict name=verdict>
+{''.join(f'<option value="{esc(value)}"{" selected" if verdict == value else ""}>'
+         f'{esc(value or "any")}</option>' for value in options)}</select></div>
 <input type=submit value=Filter><a class=quiet href=/items>clear</a></form>""",
         search_box(placeholder="narrow these rows as you type"),
         table(["", "item", "#verdicts", "latest verdict", "latest box", "latest run", "which build",
                "#failed", "evidence files"], rows, empty="no item name matches", compact=True),
-        f'<p class=note>{len(names)} of {len(index)} item names shown. A verdict count is the number of '
+        f'<p class=note>{len(rows)} of {len(index)} item names shown. A verdict count is the number of '
         'collected runs that recorded this item; a run that was never collected contributes nothing, and that is '
-        'the run\'s record, not the item\'s.</p>']
+        'the run\'s record, not the item\'s.  Every evidence link here is a file inside the bundle that recorded '
+        'the <b>latest</b> verdict, not the older ones.</p>']
     return page("Items", "\n".join(body), current="/items",
                 subtitle="One row per item the harness has ever recorded a verdict for.")
 
@@ -1059,6 +1180,7 @@ def run(store: Store, host: str, run_id: str) -> str:
                                    + (f' <span class=note>(asked for <code>{esc(link.get("wanted"))}</code>)</span>'
                                       if link.get("wanted") and link.get("wanted") != link.get("used") else "")),
         ("code on the box", _code_cell(meta)),
+        ("machine it ran on", _provisioning_cell(meta)),
         ("settings", f'<code>{esc(dut.get("sha256") or "not recorded")}</code>'
                      + (f' <span class=note>from host profile <code>{esc(profile.get("profile"))}</code></span>'
                         if profile.get("profile") else "")),
@@ -1073,6 +1195,7 @@ def run(store: Store, host: str, run_id: str) -> str:
     if link.get("note"):
         body.append(f'<p class=note>{esc(link["note"])}</p>')
     body.append(_build_block(store, meta.get("build") if isinstance(meta.get("build"), dict) else {}, meta))
+    body.append(_machine_note(store, meta))
     if dut:
         if dut.get("pushed"):
             body.append(banner("Settings as delivered to the box by this hub", str(dut.get("note") or "pushed")))
@@ -1203,8 +1326,79 @@ def _raw(title: str, command: Any, text: Any, note: str) -> str:
            f'<pre>{esc(text)}</pre></details>'
 
 
+def _provisioning_block(store: Store, host: str) -> str:
+    """How this machine is put together, in the box's own words, and what the hub may do about it.
+
+    The hub does not classify a box itself: the box's deployed tree does that, and this page renders what came
+    back, dated.  Three states matter and each is written differently:
+
+    * an immutable overlay install with root available: the reprovision form is offered;
+    * an immutable install the hub cannot act on (no non-interactive root, no readable verb): the reason, no form;
+    * a plain install, or no record yet: the action is not offered at all, because offering it would be the hub
+      assuming a lab owner's image design.
+    """
+    record = store.provisioning(host)
+    if not record:
+        return ('<p class=note><b>Not asked yet.</b> The hub has never asked this box how it is provisioned, so '
+                'it offers nothing about overlays. The question is one read-only ssh away (the deployed tree\'s '
+                '<code>probes/provisioning_state.py</code>); a job that collects a run asks it and fills this in.</p>')
+    if record.get("_unreadable"):
+        return (banner("The box did not answer the provisioning question", esc(record["_unreadable"]),
+                       warn=True)
+                + '<p class=note>Nothing is inferred from a missing answer: no reprovision control is offered for '
+                  'a box the hub cannot ask.</p>')
+    root = record.get("root") or {}
+    cli = record.get("cli") or {}
+    facts_row = [
+        ("install scheme", esc(record.get("scheme") or "unknown")),
+        ("running overlay", esc(record.get("overlay") or "not named by the box")),
+        ("root subvolume", f'<span class=mono>{esc(root.get("subvol") or "?")}</span>'
+                           f' (id {esc(root.get("subvolid") or "?")}, '
+                           f'{"read-only" if root.get("read_only") else "writable"})'),
+        ("kernel rootflags", esc((record.get("cmdline") or {}).get("rootflags") or "not recorded")),
+        ("pool", esc((record.get("status") or {}).get("pool") or "not recorded")),
+        ("boot default", esc((record.get("status") or {}).get("boot_default") or "not recorded")),
+        ("the box's own tool", esc(f'{cli.get("path") or "not installed"} {cli.get("version") or ""}')),
+        ("verbs it offers", esc(", ".join(cli.get("verbs") or []) or "unreadable")),
+        ("overlays on this box", esc(", ".join(record["overlays"]) if record.get("overlays")
+                                     else f"not readable - {record.get('overlays_note') or 'no reason given'}"
+                                          " (not the same as having none)")),
+        ("root without a passphrase", "yes" if record.get("privileged") else
+         "no - every overlay verb needs root, so a job here would stop at a prompt"),
+        ("asked", _when(record.get("collected"))),
+    ]
+    out = [facts(facts_row)]
+    if (record.get("overlays") is None and record.get("overlays_note")) or not record.get("privileged"):
+        out.append('<p class=note>The overlay inventory and the privileged verbs are the parts that need root. '
+                   'A permission error here is the hub reporting what it could not read, never a claim that a box '
+                   'has no overlays.</p>')
+    possible = bool((record.get("reprovision") or {}).get("possible"))
+    if not possible:
+        reasons = (record.get("reprovision") or {}).get("reasons") or ["the box did not say it could do this"]
+        out.append('<h3>Reprovision</h3><p class=note><b>Not offered for this box.</b> '
+                   + esc("; ".join(reasons)) + '</p>')
+        return "\n".join(out)
+    options = "".join(f'<option value="{esc(kind)}">{esc(kind)}</option>' for kind in PROVISION_PLAN_KINDS)
+    out.append(f"""<h3>Reprovision this box</h3>
+<p class=note>These are the box's own verbs, run as recorded steps, followed by a reboot, a session wait and
+<b>asking the box again</b>: the job's verdict is that the box reported the expected overlay afterwards, not that
+the command exited 0. A plan the box's own grammar refuses (freshening the overlay the box is standing in, or an
+unnamed source, which this CLI takes from the <i>running</i> overlay) stops the job before it changes anything.</p>
+<form class=inline method=post action="/box/{esc(host)}/reprovision"
+      onsubmit="return confirm('This replaces state on {esc(host)}. Continue?');">
+<div><label for=plan>plan</label><select id=plan name=plan>{options}</select></div>
+<div><label for=name>new overlay name</label><input id=name name=overlay required size=18
+     placeholder="campaign-a"></div>
+<div><label for=source>source (overlay name or @base)</label><input id=source name=source size=18
+     placeholder="@base"></div>
+<div><label for=confirm>type the overlay name back</label><input id=confirm name=confirm required
+     autocomplete=off></div>
+<input type=submit value="Ask the box to freshen it"></form>""")
+    return "\n".join(out)
+
+
 def box(store: Store, host: str) -> str:
-    """One box: its runs, and the items it has recently not passed."""
+    """One box: its runs, how it is put together, and the items it has recently not passed."""
     runs = store.runs(host)
     body: list[str] = [strip({}, extra={
         "runs collected from this box": len(runs),
@@ -1215,6 +1409,8 @@ def box(store: Store, host: str) -> str:
         body.append(banner("No runs collected from this box",
                            "The hub has no bundle from this address. That is not a statement about the box or "
                            "about any test: it means nothing has been collected here yet.", info=True))
+    body.append("<h2>How this box is put together</h2>")
+    body.append(_provisioning_block(store, host))
     body.append("<h2>Runs</h2>")
     body.append(_run_rows(runs))
     body.append("<h2>Items with a non-pass here</h2>")
@@ -1242,13 +1438,16 @@ def boxes(store: Store) -> str:
                      _when(row.get("last")), f'<span class=n>{esc(row.get("passed", 0))}</span>',
                      f'<span class=n>{esc(row.get("failed", 0))}</span>',
                      f'<span class=n>{esc(row.get("unknown", 0))}</span>',
+                     (f'<span class=mono>{esc(row["overlay"])}</span>' if row.get("overlay")
+                      else '<span class=note>not asked</span>'),
                      f'<a href="/items?host={esc(row["host"])}">items recorded here</a>'])
     body = [strip({}, extra={
         "boxes reporting": len(rows),
         "runs total": sum(int(row["runs"]) for row in store.boxes()),
     }),
             search_box(placeholder="filter by address"),
-            table(["box", "#runs", "last run", "last run started", "#passed", "#failed", "#not recorded", ""],
+            table(["box", "#runs", "last run", "last run started", "#passed", "#failed", "#not recorded",
+                   "overlay it was last seen in", ""],
                   rows, empty="no box has reported a run to this hub yet"),
             '<p class=note>A box appears here because a run was collected from it; there is no separate registry '
             'to drift out of date. A box that is merely configured on the Settings page but has never reported is '
@@ -1271,6 +1470,8 @@ def _job_build_cell(job: dict[str, Any]) -> str:
     """
     from hub import builds
 
+    if job.get("kind") == "reprovision":
+        return '<span class=note>not a build claim: this job changes the machine underneath the builds</span>'
     side = str(job.get("build") or "")
     if side not in builds.SIDES:
         return '<span class=note>side not recorded</span>'
@@ -1305,13 +1506,28 @@ def _job_rows(jobs: list[dict[str, Any]]) -> str:
                     f'<button type=submit>ask the box what this job launched</button></form>')
         else:
             link = '<span class=note>no bundle yet</span>'
+        if job.get("kind") == "reprovision":
+            # A machine change produces no bundle, so this cell reports the change instead: the subvolume id the
+            # box reported before and after.  A reprovision that "succeeded" with the same subvolume id freshened
+            # the box onto itself, and that difference belongs on the row.
+            changed = job.get("provisioning_changed")
+            link = '<span class=note>no run: this job changed the box</span>'
+            if isinstance(changed, dict):
+                link += (f'<br><span class=note>root subvolume {esc(changed.get("before_subvolid") or "?")} → '
+                         f'{esc(changed.get("after_subvolid") or "?")}'
+                         + ("" if changed.get("changed") else " (unchanged)") + "</span>")
         # Why this job is in the state it is.  `error` is where the store writes the reason - abandonment,
         # a refused pair, a failed collect - and the note column used to read only `note`, so every abandoned
         # job sat in the table with no reason beside it and a reader had to go find the code that said why.
         reason = str(job.get("error") or "").strip() or str(job.get("note") or "").strip()
+        asked = (f'<b>reprovision {esc(str(job.get("plan") or ""))}</b><br><span class=note>overlay '
+                 f'<code>{esc(job.get("overlay") or "(unnamed)")}</code>'
+                 + (f' from <code>{esc(str(job["source"]))}</code>' if job.get("source") else "") + "</span>"
+                 ) if job.get("kind") == "reprovision" else esc(job.get("suite"))
+        selection = ('<span class=note>changes the machine, not a suite</span>'
+                     if job.get("kind") == "reprovision" else f'<code>{esc(job.get("tests") or "")}</code>')
         rows.append([badge(state), f'<code>{esc(job.get("id"))}</code>', f'<code>{esc(host)}</code>',
-                     esc(job.get("suite")), _job_build_cell(job),
-                     f'<code>{esc(job.get("tests") or "")}</code>',
+                     asked, _job_build_cell(job), selection,
                      _when(job.get("started") or job.get("created")), link,
                      f'<span class=note>{esc(reason[:300])}</span>' if reason
                      else '<span class=note>no reason recorded</span>'])

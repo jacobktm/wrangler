@@ -825,3 +825,116 @@ store that quietly forgets its own bad readings is not evidence.
 * **Box audio is a lab problem, not a product finding**: `/tmp/opencode/box-audio-fade-sampler.sh` will produce
   the curve; if the codec's `runtime_status` goes to `suspended` before the server's device list empties, the
   `power_save=1` setting is the candidate to change, and that is the owner's call on their hardware.
+
+## The dashboard reads at run level, because that is the level it gets asked about
+
+Asked after looking at the live front page: "having an entry at the dashboard level for each unit test item is
+way too cluttered - we're interested more in the test run level."  The page had two item-keyed tables above the
+runs - *Latest verdicts* (20 rows of test items) and *Needs a look* (up to 25 more) - so the thing a run is a
+claim about sat below a list of its own parts.  Both tables are gone from `/`; the item view now lives where its
+name says it does (`/items`), and the dashboard keeps one run-level table.
+
+What a run row now carries, all of it from the store rather than from a summary word: the run's verdict badge, its
+bundle link, the box, **what was run** (`-k "sound_applications or time_format or touchpad"`, with the suite named
+under it - two runs of `cosmic-settings` that differ only in `-k` are not repeats), the counts that run's manifest
+recorded, the build chip, started plus the elapsed minutes, and the hub link the collection crossed.  The counts
+cell is where the honesty rules bite:
+
+* `deselected` is rendered as `687 outside this selection`, not as a fourth verdict column - a fact about the
+  `-k` expression is not a result;
+* `not_run` is `30 collected but not run`;
+* a manifest holding an item entry with no pass or fail adds `2 checklist items in the manifest, 1 without a pass
+  or a fail`, because the test-level summary of that same run says `1 passed` and neither number replaces the
+  other.  This needed a second vocabulary in `store.runs()` (`item_statuses`, counted where the manifest is
+  already open) rather than arithmetic on `summary`.
+* a bundle the hub only half pulled says `the hub did not finish pulling this bundle: these counts are what
+  arrived`, and a run with no bundle says `no bundle collected, so no item was counted` instead of `0 passed`.
+
+Two defects this surfaced, both found by **pre-checking the sentences the pins assert on** rather than trusting
+memory:
+
+1. **The dashboard's count and `/items`' filter disagreed about `skipped`.**  The front page counted
+   `failed/unknown/error` while my new `not-passed` filter meant "anything not passed".  One shared definition now
+   exists (`NOT_A_PASS`), it includes `skipped`, and the reason is in the comment: a declined measurement is
+   neither a pass nor a failure, and a count that quietly left it out is a smaller claim than it reads as.  The
+   pointer line's breakdown (`1 failed, 1 skipped`) is generated from that same list, and links
+   `/items?verdict=not-passed` - the filter that produced the number.
+2. **I defined `_run_rows` twice in one file.**  Mid-edit, the new one went in above the old one, and Python binds
+   the last definition - so the new columns would have been dead code and the run pages would have kept the old
+   layout while every other suite stayed green.  That is exactly the bug class
+   `scripts/check_name_shadowing.py` was written for on 2026-12-29; here the pins caught it first because the
+   rendered table did not match what they asked for.
+
+The item-level pin that had asserted *the dashboard lists the item that last failed* was rewritten rather than
+deleted, and its replacement asserts the opposite shape: no item name and no `/item?name=` link anywhere on `/`,
+and the pointer sentence in their place.  A pin that demanded clutter now forbids it.
+
+## A box can be freshened by the hub, if the box says so
+
+The ask: "if it detects an install with my immutable functionality, it should have the capability of
+reprovisioning the system for other tests."  The lab boxes already run that scheme - `10.17.90.120`'s root is
+`/dev/nvme0n1p2[/@overlay-test]`, btrfs, `rootflags=subvol=@overlay-test` - and until today the hub's own page
+said a fresh overlay was "not something this hub does yet".  It is now, under the rule that kept the framework
+portable in the first place (recorded 2026-12-27): **ask the box, never assume the image design**.
+
+Measured on the box before writing a line of driver:
+
+    immutable --version            immutable 0.1.0
+    immutable status (no root)     Pool: /pool / Running: @overlay-test / Boot default: unset / Overlays:
+                                   error: btrfs subvolume list failed: ERROR: can't perform the search:
+                                   Operation not permitted
+    sudo -n true                   sudo: a password is required      # the box was not NOPASSWD-armed
+    immutable create --help        Usage: immutable create <NAME> [FROM]
+    immutable reset --help         Usage: immutable reset [OPTIONS] <NAME>   --from <FROM>
+    immutable switch --help        Usage: immutable switch [OPTIONS] <NAME>  --once
+    immutable delete --help        --into <INTO> --reboot -y/--yes
+
+Three rules came straight out of that block.  The **installed CLI is 0.1.0 and the lab's reference man page is
+0.5.0**, and they spell the same intent differently (`create NAME [FROM]` versus `create NAME --from SOURCE`): a
+driver written from documentation would have failed mid-plan on the machine it drives, so `harness/provision`
+parses the box's own `--help` every time it builds a command.  Unprivileged, `status` answers three real questions
+and then fails its BTRFS search, so the overlay inventory is recorded as *unreadable, with the CLI's error* - never
+as an empty list.  And every verb needs root, so a box that does not answer `sudo -n true` is refused with that
+sentence rather than driven into a passphrase prompt.
+
+What exists now: `harness/provision/immutable.py` (detect → classify → read the grammar → build argv → plan,
+refusing what it will not do), `probes/provisioning_state.py` (asks the questions, prints the box's verbatim
+answers, prints a plan it will never run), and on the hub side a dated per-box record (`/srv/hub-store/wrangler/
+provisioning/`), the facts and the conditional control on `/box/<host>`, an `overlay it was last seen in` column
+on `/boxes`, and a `kind: reprovision` job.
+
+The job's gates are all before the first connection: lab address, hub idle (it reboots the box the next run would
+use), a plan the hub names, a stored record that says the box offered the action, and the overlay name typed back
+by hand.  The planner adds the refusals only the box can know: freshening the overlay you are standing in (the
+tool documents one handled case - `reset init` rebuilt in the initrd - and this refuses everything else), and an
+unnamed source, because this CLI's default source is the **running** overlay, which freshens a box onto itself.
+Then each verb runs as its own step, the box reboots, the session is waited for, and the box is asked again: the
+job passes when the box reports the expected overlay, and the Jobs row carries
+`root subvolume 264 → 291`.  An unchanged subvolume id is called out as "freshened onto itself", and a run page
+compares the machine of one run with the machine of the previous one - which is the only way to notice that
+`@overlay-test` in the morning and `@overlay-test` in the afternoon are not the same state, because `reset` keeps
+the name and changes the subvolume.
+
+The pins found a real bug in my own grammar parser before anything ran: `parse_usage` matched `<NAME>` but not
+`[FROM]`, which would have made the box's positional source invisible and pushed the planner into its
+"grammar-not-read" refusal path for every create on this lab.  20 hub-side pins and 26 detection-side pins cover
+the classifier against the verbatim box output, the grammar against the verbatim `--help`, and the job refusing
+**without ever opening a connection** - the command paths in those pins raise on purpose.
+
+## Method note: a pytest-free pre-check for the pages and parsers
+
+Running pytest locally is refused by this repo's own guard, and a box window is the scarcest resource here, so the
+hub's render/store/provisioning pins went through a 60-line fixture shim first (`store`, `tmp_path`,
+`monkeypatch`, `no_commands` only - no desktop, no ssh, temp directories only).  It ran 89 of them offline and
+caught four things I had written wrong, none of which was the product:
+
+* a fixture whose "failing" run was dated **older** than the passing run, pinning the opposite of the
+  newest-verdict rule I thought I was pinning;
+* `give_up(note, **extra)` colliding with the store's own `note=` field at four call sites;
+* a failed question **not being saved**, so a box page would have gone on showing yesterday's overlay after
+  today's question timed out - the gap is now stored and dated;
+* three pins whose `confirm` field did not match the overlay they were asking about, i.e. my test's own gate
+  firing before the one under test.
+
+The shim is not a test runner and does not replace the pytest run on the box; it is what makes that run mean
+something the first time.

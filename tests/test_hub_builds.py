@@ -571,8 +571,10 @@ class TestThePagesSayTheSide:
         assert "name=pair" in html and "name=switch_build" in html and "name=password" in html
         assert "apt-get install --allow-downgrades" in html, \
             "the page says what ticking the box actually authorises"
-        assert "fresh immutable overlay is" in html and "not" in html, \
-            "a control that does nothing must not be left offering something the hub cannot do"
+        assert "reprovision" in html and "if it says so" in html, \
+            "the page says the overlay action exists and that it depends on what the box reports"
+        assert "not something this hub does yet" not in html, \
+            "the sentence that said the hub cannot freshen an overlay must not outlive the feature"
 
     def test_the_run_page_says_which_build_it_left_the_box_on(self, store):
         store.save_run("h", "r1", {"host": "h", "run_id": "r1", "suite": "cosmic-settings",

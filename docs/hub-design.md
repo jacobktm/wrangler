@@ -136,10 +136,28 @@ terminal and forgets to mention:
 password goes to the box over ssh stdin (never its command line), and `scripts/switch_build.sh` refuses to run on
 a machine with a `192.168.*` address, the same guard `reboot_box.sh` carries.
 
-The submit form no longer offers a **fresh overlay** run, because the hub does not do that: an earlier version of
-the page offered it and no code path honoured it, which is the kind of control that teaches people to distrust the
-page. Fresh immutable overlays are still done on the box (`sudo immutable delete/create`, reboot, redeploy) before
-submitting.
+The submit form does not offer a **fresh overlay** tick, and never did honestly: an earlier version of the page
+offered one and no code path honoured it, which is the kind of control that teaches people to distrust the page.
+What the hub does instead is *ask the box*: the deployed tree's `harness/provision/immutable.py` reads a box's
+mount, kernel command line and its own `immutable` CLI, and `probes/provisioning_state.py --json` prints the
+answer. The hub stores that answer per box (dated), and only when it says *this box offers a reprovision* does
+`/box/<host>` put the control there. `harness/provision` also builds the commands, reading each verb's `--help`
+off the box: the installed CLI on `10.17.90.120` is 0.1.0 and takes `create NAME [FROM]`, while the lab's
+reference man page describes 0.5.0's `create NAME --from SOURCE`, so grammar is parsed rather than remembered.
+
+A reprovision job (`kind: reprovision`) is refused before it opens a connection unless: the address is a lab box,
+the hub is idle (it reboots the machine the next run would use), the plan is one the hub names, the stored record
+says the box offered the action, and the person typed the overlay name back. The box's planner adds the refusals
+that only it can know - freshening the overlay the box is standing in, or an unnamed source, which this CLI takes
+from the **running** overlay. Then each verb runs as its own recorded step, the box is rebooted, the session is
+waited for, and the box is **asked again**: the job's result is the overlay and root subvolume the box reported
+afterwards, never an exit code, because `immutable switch` returns 0 whether or not the next boot obeys it. The
+Jobs row shows `before_subvolid → after_subvolid`; an unchanged id means the box was freshened onto itself.
+
+Every collected run also records the machine it came from (`meta["provisioning"]`: scheme, overlay, root
+subvolume and id, CLI version), and the run page compares that with the previous run on the same box. The
+comparison has a trap in it that only the subvolume id catches: `immutable reset` re-snapshots the **same overlay
+name** as a new subvolume, so two runs "in `@overlay-test`" can be a box that was wiped in between.
 
 ### One setting, one form
 

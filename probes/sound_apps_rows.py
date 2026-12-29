@@ -171,9 +171,20 @@ def mute_survey(workflow, names: list[str], bands: dict, collapsed: dict, item_i
                           if name in row.get("text", "")), [])
         candidates = [("icon left of the name", [left - 22, centre_y])]
         if row_words:
-            first = min(row_words, key=lambda entry: entry[1])
-            candidates.append((f"leftmost word on the row ({first[0]!r})",
-                               [first[1] + (first[3] - first[1]) // 2, first[2] + (first[4] - first[2]) // 2]))
+            # Measured 2026-12-29, on the aim this line used to build: `[1369, 169]`, a point two monitors to
+            # the left of the row it came from.  `read_page` hands boxes as `(text, x, y, w, h)`, and the
+            # arithmetic here read it as `(text, x1, y1, x2, y2)`, so `x + (w - x)/2` walked off the page.
+            # The fix is the convention plus a check: an aim outside the row's own band is reported and
+            # dropped, because an aim this harness cannot place is an aim it must not click.
+            first = min((entry for entry in row_words if len(entry) >= 5), key=lambda entry: entry[1],
+                        default=None)
+            if first:
+                word_aim = [first[1] + first[3] // 2, first[2] + first[4] // 2]
+                if left <= word_aim[0] <= left + width and top <= word_aim[1] <= top + height:
+                    candidates.append((f"leftmost word on the row ({first[0]!r})", word_aim))
+                else:
+                    print(f"  {name!r}: the word aim {word_aim} for {first[0]!r} is outside the row band "
+                          f"{[left, top, width, height]} - not clicked", flush=True)
         candidates.append(("right edge of the row", [left + width - 14, centre_y]))
         for note, aim in candidates:
             before = probe_streams().get(name) or {}
@@ -253,7 +264,13 @@ def main() -> int:
         print("\n=== row bands, as an item would find them ===", flush=True)
         bands = row_bands(workflow, names, ITEM)
 
-        report = {"streams": streams, "inputs": inputs, "collapsed": collapsed,
+        # `streams["procs"]` holds the two `Popen` objects this probe started, and a manifest is JSON walked by
+        # `dataclasses.asdict` - which deepcopies whatever it finds.  Measured 2026-12-29: the probe recorded
+        # the whole `streams` dict and the run died with `TypeError: cannot pickle '_thread.lock' object`
+        # inside the standard library, with the bundle already poisoned.  The pids are the part worth keeping.
+        report = {"streams": {"apps": streams.get("apps"), "pids": streams.get("pids"),
+                              "volume_cap": streams.get("volume_cap"), "note": streams.get("note")},
+                  "inputs": inputs, "collapsed": collapsed,
                   "opening_rows": opening_rows, "bands": bands, "opened": {}, "tracks": {}}
         if args.open:
             for name in names:

@@ -183,9 +183,41 @@ def main() -> int:
             artifacts.finalize(status="passed")
             return 0
 
-        want = [row for row in sub_rows if args.choose.lower() in row["text"].lower()]
+        # The measured shape of this control (2026-12-29): each card gets a row naming the profile it is in
+        # **with an opening marker** - `HDA Intel PCH Duplex` at y 316 has no marker, `Analog Stereo v` at
+        # [3214, 319] does.  So the profile names are not rows on this page: they are behind a chooser, and
+        # `--choose` names something that cannot be clicked until the chooser is open.  Walk it: card row ->
+        # choices -> choice, and print every step, because the choices are the thing that decides whether an
+        # item can pick a profile at all.
+        cards = [row for row in sub_rows if row["opens"]]
+        if args.card:
+            cards = [row for row in cards if args.card.lower() in row["text"].lower()]
+        if not cards:
+            print(f"VERDICT: no opening profile row"
+                  f"{'' if not args.card else ' matching ' + repr(args.card)} on this sub-page - the rows above "
+                  "are what it draws, and an aim that is not on the page is not clicked", flush=True)
+            workflow.close_settings(item_id=ITEM)
+            artifacts.finalize(status="failed")
+            return 1
+        card = cards[0]
+        print(f"\ncard row: {card['text']!r} aim={card['aim_row']}", flush=True)
+        workflow.click_at(card["aim_row"], item_id=f"{ITEM}.chooser", note="open the profile chooser")
+        time.sleep(1.2)
+        chooser_frame, _ = workflow._shoot(f"{ITEM}.chooser.open", "detect", "profile-chooser")
+        if chooser_frame is None:
+            print("VERDICT: no frame after opening the chooser - the choices are unknown", flush=True)
+            workflow.close_settings(item_id=ITEM)
+            artifacts.finalize(status="failed")
+            return 1
+        chooser_rows, _ = rows_of(chooser_frame, content_box(workflow.window))
+        print(f"=== the chooser draws {len(chooser_rows)} rows ===", flush=True)
+        for row in chooser_rows:
+            print(f"  y={row['y']:>5} aim={row['aim_row']} {row['text']!r}", flush=True)
+        want = [row for row in chooser_rows if args.choose.lower() in row["text"].lower()]
         if not want:
-            print(f"VERDICT: no row matching {args.choose!r}; the rows above are the choices this build draws",
+            names = [row["text"] for row in chooser_rows]
+            print(f"VERDICT: no choice matching {args.choose!r}.  This build's chooser offers: {names}.  "
+                  "Re-run --choose with one of those, and do not assume a profile name because ALSA lists it",
                   flush=True)
             workflow.close_settings(item_id=ITEM)
             artifacts.finalize(status="failed")
