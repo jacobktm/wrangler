@@ -86,6 +86,31 @@ through exactly the state that happened.  The driver now refuses to submit unles
 and no `Dummy Output`; the run that hit this stopped itself before filing any verdict about a card that was not in
 the session's server.
 
+## The manual registry, walked end-to-end before anyone used it
+
+Registering the first real manual session in the abstract turned out to be worth doing **before** registering
+one against a box, because the walk found four faults, each half-tested and none crossing-tested:
+
+* registration stores items as names; both manual pages called `.get` on those names - the entry page of
+  every entry the hub creates would have crashed;
+* the record form posts `verdict:<item>` names, the handler read flat `item`/`verdict` names the page never
+  sends - "Save verdicts" stored nothing and redirected as if it had;
+* an empty verdict defaulted to "cannot tell" - an observation nobody made; now `not_run`, the form's own
+  neutral word;
+* the version block and witness answers that registration collects from the box were stored and displayed by
+  nobody; the entry page now shows them (with the commit embedded in the version string) or states the
+  collection gap on an open entry.
+
+And the coverage join for manual items was keyed on bundle item ids, which manual checkboxes do not have -
+fixed the same day with declared `manual_ids` join keys (`touchpad.click_behaviour`,
+`touchpad.two_finger_scroll`), a generation gate that refuses a manual checkbox with no key
+(`manual_join_gaps`), and pins that a recorded verdict reaches its row and a near-miss name joins to nothing
+(`tests/test_manual_registry_flow.py`, `tests/test_checklist_join.py`).
+
+No manual session has been registered against a box yet; the walk-through script for that
+(`/tmp/opencode/hub-manual-e2e.sh`) records **notes only** - nobody has felt a touchpad gesture, so no verdict
+is filed, and a "cannot tell" would be as invented as a "passed".
+
 ## Hub state at end of day
 
 Deployed after the clean gate (`239 passed`, `PYTEST-RC=0`) from the tree at `977c368` - hub code identical to
