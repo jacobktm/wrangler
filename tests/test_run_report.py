@@ -188,7 +188,8 @@ class TestEvidenceIsAttributedToTheTestThatWroteIt:
         `current_test` unset.  Which is why exactly one entry was unattributed in the 33-item run
         `20261226T063438Z-eaa5ff` (181 entries), and why it was one of the first test's ids.
         """
-        import conftest
+        from _pin_loaders import load_root_conftest
+        conftest = load_root_conftest()
         from harness.reboot import recovery
 
         monkeypatch.setenv("GUI_TESTING_ARTIFACTS", str(tmp_path / "artifacts"))
@@ -203,7 +204,8 @@ class TestEvidenceIsAttributedToTheTestThatWroteIt:
             "which leaves that test's fixture evidence unattributable and the run status unknown")
 
     def test_the_hook_records_the_node_id_even_when_no_store_exists_yet(self):
-        import conftest
+        from _pin_loaders import load_root_conftest
+        conftest = load_root_conftest()
 
         config = SimpleNamespace(_gui_run=None)
         item = SimpleNamespace(config=config, nodeid="tests/cosmic-settings/test_sound_balance.py::balance")

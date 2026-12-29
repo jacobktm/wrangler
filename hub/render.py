@@ -971,6 +971,24 @@ def run(store: Store, host: str, run_id: str) -> str:
         body.append('<p class=note>The manifest recorded no items: the selection matched nothing, or the run '
                     'stopped before recording. Neither is a pass.</p>')
 
+    # ---- a bundle that did not arrive whole, said at the top where the artifact names are about to be read
+    failed_pulls = [step for step in (meta.get("steps") or [])
+                    if str(step.get("step", "")).startswith(("collect", "log")) and step.get("rc") != 0]
+    if meta.get("bundle_partial") or failed_pulls:
+        job = meta.get("submitted_by_job") or ""
+        parts = ["the pull from the box did not finish",
+                 f"{len(failed_pulls)} collect/log step(s) exited non-zero"
+                 + (": " + ", ".join(f"{step.get('step')}=rc{step.get('rc')}" for step in failed_pulls)
+                    if failed_pulls else "") +
+                 ". The file names quoted from the box's own report may therefore have no bytes here, and a "
+                 "claim about this run should be checked against the folder listing below, not against that "
+                 "list. A cut collect is the hub losing evidence, never a result about the software under "
+                 "test."]
+        if job:
+            parts.append(f'To try the pull again while the box still has the bundle, use the hub\'s recover '
+                         f'action on <a href="/jobs/{esc(job)}"><code>{esc(job)}</code></a>.')
+        body.append(banner("This bundle is incomplete in this store", " ".join(parts)))
+
     # ---- what was asked, and under what conditions
     link = meta.get("link") if isinstance(meta.get("link"), dict) else {}
     dut = meta.get("dut_config") if isinstance(meta.get("dut_config"), dict) else {}

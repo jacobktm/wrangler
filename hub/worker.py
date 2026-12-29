@@ -60,6 +60,34 @@ def rsync_transport(options: list[str] | None) -> str:
     return "ssh " + " ".join(options if options is not None else ssh_options())
 
 
+def pull_bundle(run_command, *, source: str, dest: str, options: list[str] | None, env: dict,
+                attempts: int = 3, timeout: int = 1800, sleep=time.sleep) -> "tuple[list[dict], int]":
+    """Pull a run's bundle off the box, retrying a transfer the box's own teardown cuts short.
+
+    Measured 2026-12-29, run `20261229T102735Z-95c21f`: the box rebooted as its teardown, the driver's tail
+    ended with `Connection to 10.17.90.120 closed by remote host.`, and the one-shot collect exited 255 with
+    `rsync: connection unexpectedly closed (24417 bytes received so far)`.  The hub stored a bundle of **empty
+    directories** and the run page went on quoting the box's own list of nine artifacts - a page reading better
+    than the data behind it, which is the failure mode this hub exists to avoid.
+
+    Returns `(steps, last_rc)`: one recorded step per attempt, because a retry nobody recorded is a hub action
+    that cannot be audited.  The caller marks the run's bundle partial when the last rc is not 0, so the gap is
+    in the record rather than in someone's memory.
+    """
+    steps: list[dict] = []
+    rc, last = 1, {"output": "not attempted"}
+    for attempt in range(1, attempts + 1):
+        last = run_command(["rsync", "-a", "-c", "--info=stats1", "-e", rsync_transport(options),
+                            source, dest], env=env, timeout=timeout)
+        rc = int(last.get("rc", 1))
+        steps.append({"step": f"collect {attempt}", "rc": rc, "tail": str(last.get("output") or "")[-500:]})
+        if rc == 0:
+            return steps, rc
+        if attempt < attempts:
+            sleep(20 * attempt)
+    return steps, rc
+
+
 def route_device(target: str, *, bind: str | None = None) -> str:
     """Which of this machine's own interfaces the kernel would use, and what it says the source will be.
 
@@ -706,14 +734,26 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     if run_id:
         dest = store.run_dir(host, run_id) / "bundle"
         dest.mkdir(parents=True, exist_ok=True)
-        pull = run_command(["rsync", "-a", "-c", "--info=stats1", "-e", rsync_transport(options),
-                            f"{target}:gui-testing/artifacts/{run_id}/", str(dest) + "/"],
-                           env=env, timeout=1800)
-        meta["steps"].append({"step": "collect", "rc": pull["rc"], "tail": pull["output"][-500:]})
+        # The collect is retried, because the box routinely reboots as its own teardown and the pull is then
+        # cut mid-stream.  Measured 2026-12-29, run `20261229T102735Z-95c21f`: the driver's tail ends with
+        # `Connection to 10.17.90.120 closed by remote host.` and the collect exited 255 with
+        # `rsync: connection unexpectedly closed (24417 bytes received so far)` - so the hub stored the
+        # **directories** of a bundle and almost none of its files, while the run page went on quoting the
+        # box's own artifact list.  One shot at a teardown-raced pull loses evidence; three, spaced past the
+        # reboot, normally does not.
+        steps, rc = pull_bundle(run_command, source=f"{target}:gui-testing/artifacts/{run_id}/",
+                                dest=str(dest) + "/", options=options, env=env)
+        meta["steps"].extend(steps)
+        if rc != 0:
+            # Stated in the record, not left for someone to infer from missing files a week later: the bundle in
+            # this store is partial, so the file names quoted from the box's own report may have no bytes here.
+            meta["bundle_partial"] = True
         log = run_command(["rsync", "-a", "-c", "-e", rsync_transport(options),
                            f"{target}:logs/{run_name}.log", str(dest) + "/run.log"],
                           env=env, timeout=300)
         meta["steps"].append({"step": "log", "rc": log["rc"], "tail": log["output"][-200:]})
+        if log["rc"] != 0:
+            meta["bundle_partial"] = True
         manifest = store.read_manifest(host, run_id)
         meta["run_status"] = (manifest or {}).get("status", "unknown")
         meta["summary"] = (manifest or {}).get("summary") or {}

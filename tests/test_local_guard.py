@@ -80,7 +80,8 @@ def test_configure_refuses_before_any_side_effect(monkeypatch):
     first thing in the function, and the side-effecting calls that follow it are patched to raise,
     which means a refusal that reaches any of them fails this test loudly.
     """
-    import conftest
+    from _pin_loaders import load_root_conftest
+    conftest = load_root_conftest()
     from harness.reboot import idle
 
     monkeypatch.setattr(idle, "is_dev_workstation", lambda: True)
@@ -110,7 +111,8 @@ def test_a_lab_box_is_not_refused_and_reaches_the_idle_fixture(monkeypatch):
         "backend": "cosmic", "applied": ["cosmic/x"], "values": {}, "readback_ok": True,
         "errors": []})
 
-    import conftest
+    from _pin_loaders import load_root_conftest
+    conftest = load_root_conftest()
 
     class Config:
         pass

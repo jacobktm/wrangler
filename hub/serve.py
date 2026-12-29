@@ -1,8 +1,8 @@
 """The hub process: pages, submissions, resources, and the worker that turns a submission into a collected run.
 
     python3 -m hub.serve --repo ~/gui-testing --port 8080        # serve (and work the queue)
-    python3 -m hub.collect <user@host> <run_id>                  # pull one run done by lab-run.sh by hand
-    python3 -m hub.seed-resources                                # copy repo assets/ into the store's resources
+    python3 -m hub.cli collect <user@host> <run_id>              # pull one run done by lab-run.sh by hand
+    python3 -m hub.cli seed-resources                            # copy repo assets/ into the store's resources
 
 The worker runs **one job at a time**.  That is not a throughput choice: a lab box has one desktop, and two
 suites in one desktop interleave windows and evidence (measured on 2026-12-27 with two launches I started
