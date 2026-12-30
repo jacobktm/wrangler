@@ -391,6 +391,23 @@ Pinned by `tests/test_hub_config.py`: the hub-then-defaults sequence keeps `hub`
 provider (`strata`, not the `ollama` default) and another box still receives the default; the run record's `settings`
 names the resolved provider, address and source address; and the job path passes `host=host`.
 
+**The push had two more measured defects, on 2026-12-30.**  First, the mode: `push_argv` set `umask 077` and
+`push_dut_config` recorded "0600 on the box", but `umask` only decides the mode of a file that gets **created** -
+`cat >` leaves an existing file's mode alone - and 10.17.90.120's `gui-testing/config.json` was **0664** the whole
+time, world-readable, holding this lab's Wi-Fi passphrase and the login password.  So the remote command now also
+`chmod 600`s the path, and `ssh_stat_mode` reads the mode back on the box: the record carries `box_mode` as measured,
+and says `NOT private (want 600)` when it is not.  A record that restates an intention is how a hub starts lying about
+secrecy.  Second, **who pushes at all**: the push belongs to a hub-submitted job, so a hand-driven run
+(`scripts/lab-run.sh`) delivers code and arms a box while leaving its `config.json` years-old - which made checklist
+item 1 skip with "this hub has not named a network", about a hub that had named one two days earlier.  That is why the
+driver now prints the box's own sections (names, never values) before an item-1 run and points at
+`scripts/hub_push_settings.sh`, which performs the push **on the hub** - reading the store root off
+`guitesting-hub.service` rather than guessing it, because `Store()` with no `GUI_TESTING_HUB_ROOT` silently builds an
+empty second store at `~/hub/store` and then reports "no settings saved" about a hub that has plenty (measured).  It
+answers in sections, key **lengths**, digests and modes.  Pinned by `tests/test_settings_delivery.py`, with each
+mutation - drop the `chmod`, report the mode `umask` was asked for, stay quiet about a wide mode, drop the mode from
+`harness/config/config.py:settings_provenance()` - failing its own pin.
+
 ### A failed item comes with pytest's reason, quoted
 
 A bundle's manifest records a status and never a reason: `added.sound_output_volume.value` in run

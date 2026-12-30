@@ -413,3 +413,115 @@ class TestAnEmptySelectionIsNamed:
         assert (REPO / "pytest.sh").read_text().count("--print-selection") >= 2, (
             "the flag, its handler and its usage line: a node id that resolves to nothing costs a box arming and "
             "a reboot to discover")
+
+
+class TestTheOptInsItForwards:
+    """The driver's job is to carry an opt-in to the box **under the name the harness reads**.
+
+    Found on 2026-12-30, before the run it would have broken: `scripts/lab-run.sh` exported
+    `GUI_TESTING_ALLOW_WLAN_ONLY=1` while `harness/cosmic/reach.py` read `GUI_TESTING_ALLOW_WLAN_ONLY_FORGET`.  The
+    driver printed " forwarding the opt-in you set", the guard saw an empty environment and refused the destructive
+    half, and the item would have been reported as skipped for a reason the caller had already answered.  A name that
+    appears in two languages has to be pinned to one, because the failure is silent in both.
+    """
+
+    #: Every environment name the driver is allowed to push into the box's run.
+    FORWARDED = ("RUN_DESTRUCTIVE_TESTS",)
+
+    def _exports(self) -> list[str]:
+        """Names in the `export NAME=1;` fragments the driver builds, comments excluded."""
+        return sorted({match.group(1) for match in
+                       re.finditer(r"export ([A-Z][A-Z0-9_]+)=1", "\n".join(_code_lines(DRIVER.read_text())))})
+
+    def test_the_names_it_pushes_are_the_names_the_harness_reads(self):
+        from harness.cosmic import reach
+
+        exports = self._exports()
+        assert reach.ALLOW_WLAN_ONLY in exports, (
+            f"the driver exports {exports}, none of which is the name the guard reads ({reach.ALLOW_WLAN_ONLY})")
+        assert reach.PROVE_KEY in exports, (
+            f"the driver exports {exports}, none of which is the name the guard reads ({reach.PROVE_KEY})")
+        assert set(exports) == set(self.FORWARDED) | {reach.ALLOW_WLAN_ONLY, reach.PROVE_KEY}, exports
+
+    def test_an_opt_in_is_forwarded_only_when_the_caller_set_it(self):
+        """Forwarding an opt-in the caller did not set would arm a destructive item nobody asked for."""
+        from harness.cosmic import reach
+
+        text = "\n".join(_code_lines(DRIVER.read_text()))
+        for name in (reach.ALLOW_WLAN_ONLY, reach.PROVE_KEY):
+            guard = f'if [[ "${{{name}:-0}}" == "1" ]]'
+            assert guard in text, (f"{name} is exported without asking whether the caller set it: expected {guard}")
+            assert f'export {name}=1;' in text, name
+
+    def test_its_refusal_names_the_way_the_caller_can_accept_the_risk(self):
+        """An opt-in is worth nothing if the message that refuses does not name it."""
+        from harness.cosmic import reach
+
+        lines = _code_lines(DRIVER.read_text())
+        refusals = [line for line in lines if "re-run with" in line]
+        assert refusals and any(reach.ALLOW_WLAN_ONLY in line for line in refusals), refusals
+
+
+class TestItSaysWhatTheBoxWasToldAboutTheNetwork:
+    """Before a hand-driven item-1 run, the driver reports the **settings** that box is holding.
+
+    Measured on 2026-12-30, twice: checklist item 1 skipped with `this hub has not named a network for the item` on a
+    hub whose settings page had named `System76` and held its key two days earlier.  The push that carries those values
+    belongs to a hub-**submitted** job (`hub/worker.py:push_dut_config`); `scripts/lab-run.sh` deploys code, arms the
+    box and starts the suite, and never delivers settings, so the box ran under a `config.json` `setup.sh` had written
+    the day before.  The skip was true about the box and misleading about the hub, and the caller had no way to tell
+    that from the driver's output.
+    """
+
+    PUSH_SCRIPT = REPO / "scripts" / "hub_push_settings.sh"
+
+    def test_it_reads_the_box_s_own_sections_before_the_run(self):
+        """Names and booleans only: the same file that answers also holds the passphrase."""
+        lines = _code_lines(_text(DRIVER))
+        assert any('sections="$(' in line and '"$HOST"' in line for line in lines), (
+            "the driver must ask the box itself, over the ssh channel it already has, what that box's settings hold")
+        probe = [line for line in lines if "ssid_named" in line or "network_keys" in line or "NO-SETTINGS-FILE" in line]
+        assert probe, "the driver never asks whether a network is named in the box's settings"
+        assert any("gui-testing/config.json" in line for line in lines), (
+            "the driver should read the file the harness actually reads, not a guess at a path")
+
+    def test_its_message_names_the_script_that_delivers_the_settings(self):
+        """A skip reason the caller cannot act on is a dead end at 2am."""
+        lines = _code_lines(_text(DRIVER))
+        assert any("hub_push_settings.sh" in line for line in lines), (
+            "the driver says a network is missing but not how to deliver one")
+        assert self.PUSH_SCRIPT.is_file(), "the script it points at does not exist"
+
+    def test_it_never_prints_a_value_it_read(self):
+        """The answer is `psk_named=True`, never the characters themselves: this output is pasted into run logs."""
+        text = _text(DRIVER, self.PUSH_SCRIPT)
+        assert "psk_named" in text, "the boolean form is what should be printed"
+        safe = ("psk_named", "psk length", "network.psk", "network_keys")
+        for line in _code_lines(text):
+            if "psk" in line and ("echo" in line or "print" in line):
+                assert any(form in line for form in safe), (
+                    f"a printed line mentions psk without a length or boolean form: {line}")
+
+    def test_a_world_readable_settings_file_on_the_box_is_called_out(self):
+        """The push says it made the file 0600; the driver asks the box whether it did.
+
+        Pinned on the `case` **selector**, not merely on the words: a warning whose selector can never match is the
+        same silence wearing a message.
+        """
+        blocks = re.findall(r'case "\$sections" in\n(.*?)\nesac', DRIVER.read_text(), re.S)
+        mode_block = [block for block in blocks if "world-readable" in block]
+        assert mode_block, "nothing over the box's answer warns about the file's mode"
+        selector = mode_block[0].splitlines()[0].strip()
+        assert re.search(r'\*mode=0o6[46]\*', selector), (
+            f"the warning exists but its selector never tests the mode: {selector!r}")
+
+    def test_the_push_script_takes_its_store_root_from_the_service(self):
+        """Guessing the store root is how you get a second empty hub: measured while writing the script.
+
+        `Store()` falls back to `~/hub/store` and **creates** the directories, so a script that guesses produces an
+        empty store and then reports "no settings saved" about a hub that has settings.
+        """
+        text = self.PUSH_SCRIPT.read_text()
+        assert "systemctl show" in text and "GUI_TESTING_HUB_ROOT" in text, (
+            "the script must read the root and app path off the running unit")
+        assert "refusing" in text.lower(), "a script that cannot tell which store to push from must say so"

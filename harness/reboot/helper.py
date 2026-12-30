@@ -163,6 +163,29 @@ SERVER_ACTIONS = (
 #: only ever travels as one stdin line, never as an argument or a shell word.
 SSID_RE = re.compile(r"^(?!.*[" + r";|&`$*<>\\\"'" + r"])[!-~ ]{1,32}$")
 PSK_RE = re.compile(r"^[\x21-\x7e ]{8,63}$")
+
+#: Which helper verbs carry a payload on stdin.  Everything else must not read stdin at all, and that is a measured
+#: rule, not a style preference: reading it for a verb that needs nothing waits for a keypress on a terminal, and
+#: under pytest it dies outright - `tests/test_reboot_ladder.py::TestBootLog::test_the_helper_cli_admits_boot_log`
+#: failed on 10.17.90.120 on 2026-12-30 with `OSError: pytest: reading from stdin while output is captured!`, which
+#: put a failing line in the offline self-test of every box run for a reason that had nothing to do with boot logs.
+PAYLOAD_ACTIONS = ("write", "network")
+
+
+def read_payload() -> str:
+    """Read a payload verb's stdin, or return "" when there is nothing to read.
+
+    The pair of failures this closes: the entry point used to drop stdin entirely (so `network rejoin` arrived empty
+    and refused a request that had named both its ssid and its key), and it then read stdin unconditionally (so every
+    other verb either blocked or raised).  An unreadable stdin is no payload, and the verb's own argument check says
+    whether that is a refusal.
+    """
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return ""
+        return sys.stdin.read()
+    except (OSError, ValueError):
+        return ""
 #: An interface name: ``wlp192s0``, ``wlan0``.  Nothing else, because this one arrives as an argument and is
 #: passed to ``nmcli ifname``.
 DEVICE_RE = re.compile(r"^[A-Za-z0-9]{2,16}$")
@@ -1349,7 +1372,7 @@ def dispatch(action: str, args: Sequence[str], *, stdin_text: str | None = None)
     if action == "write":
         # Payload always travels on stdin, never in argv: nothing sensitive or
         # arbitrarily large ends up in the process list.
-        return cmd_write(args[0], stdin_text if stdin_text is not None else sys.stdin.read())
+        return cmd_write(args[0], stdin_text if stdin_text is not None else read_payload())
     if action == "remove":
         return cmd_remove(args[0])
     if action == "cleanup-unit":

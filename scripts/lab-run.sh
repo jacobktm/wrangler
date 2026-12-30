@@ -197,6 +197,36 @@ fi
 # its screen.  So the opt-in is spelled out here rather than turned on quietly, and it names the condition that makes
 # it survivable.
 if [[ "${RUN_DESTRUCTIVE_TESTS:-0}" == "1" && "${ARGS}" == *"test_network_disconnect_rejoin"* ]]; then
+  #: The settings item 1 needs are the hub's, and a hand-driven run has no reason to have delivered them: the push is
+  #: part of a **hub-submitted** run (`push_dut_config`), not of deploying code.  Measured on 2026-12-30 on
+  #: 10.17.90.120, where `gui-testing/config.json` still came from `setup.sh` (2026-12-29) and had no `network`
+  #: section: the item skipped, and the reason said the hub had named no network when the hub had named one.  So the
+  #: driver reads the box's own sections - names, never values - and says what is missing before the run starts.
+  sections="$( "${QUIET[@]}" "$HOST" 'python3 -c "
+import json,pathlib
+p = pathlib.Path(\"gui-testing/config.json\")
+if not p.is_file():
+    print(\"NO-SETTINGS-FILE\")
+else:
+    d = json.loads(p.read_text())
+    n = d.get(\"network\") or {}
+    print(\"sections=%s\" % sorted(d))
+    print(\"network_keys=%s\" % sorted(n))
+    print(\"ssid_named=%s\" % bool(n.get(\"ssid\")))
+    print(\"psk_named=%s\" % bool(n.get(\"psk\")))
+    print(\"mode=%s\" % oct(p.stat().st_mode & 0o777))
+" 2>&1' )"
+  echo "### $HOST settings for item 1: $(printf '%s' "$sections" | tr '\n' ' ')"
+  case "$sections" in
+    *"ssid_named=False"*|*NO-SETTINGS-FILE*)
+      echo "### item 1 will SKIP: this box holds no `network.ssid`.  The hub may have one - a hand-driven run never"
+      echo "### pushes settings.  Deliver them with: scripts/hub_push_settings.sh <hub-target> <box-ip>" ;;
+  esac
+  case "$sections" in
+    *"mode=0o66"*|*"mode=0o64"*)
+      echo "### WARNING: this box's config.json is world-readable and holds the Wi-Fi passphrase and login password."
+      echo "### chmod 600 it, and note that hub/config.py:push_argv is what should have set that mode." ;;
+  esac
   if [[ "${GUI_TESTING_ALLOW_WLAN_ONLY:-0}" == "1" ]]; then
     EXTRA_ENV="${EXTRA_ENV} export GUI_TESTING_ALLOW_WLAN_ONLY=1;"
     echo "### item 1 on this box's ONLY route: ALLOWED, on the understanding that someone can reach its screen"

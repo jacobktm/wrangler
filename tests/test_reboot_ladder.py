@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -557,7 +558,44 @@ class TestThePrivilegedCliCarriesItsPayload:
         monkeypatch.setattr(helper, "dispatch", fake_dispatch)
 
         assert cli.main(["network", "check"]) == 0
-        assert seen["stdin_text"] is None
+        assert seen["stdin_text"] == "", (
+            f"a terminal was read, or a payload was invented: {seen['stdin_text']!r}")
+
+    def test_a_verb_with_no_payload_never_touches_stdin(self):
+        """`boot-log`, `dm`, `linger`: reading stdin for these is a hang or a crash, and it was both.
+
+        Measured on 10.17.90.120 on 2026-12-30, in the offline self-test every box run starts with:
+
+            OSError: pytest: reading from stdin while output is captured!
+
+        for `TestBootLog::test_the_helper_cli_admits_boot_log` - the CLI read stdin because stdin was not a tty, and
+        pytest's captured stdin refuses to be read.  A payload verb with nothing piped is different: reading an empty
+        stdin is what delivers its payload, and a stdin that refuses is answered with no payload, not a traceback.
+        """
+        import importlib  # `from harness.reboot import __main__` is not a bound name in the package
+
+        cli = importlib.import_module("harness.reboot.__main__")
+        real_run, real_stdin = helper.subprocess.run, sys.stdin
+        touched: list[str] = []
+
+        class Captured:
+            def isatty(self):
+                return False
+
+            def read(self):
+                touched.append("read")
+                raise OSError("pytest: reading from stdin while output is captured!")
+
+        helper.subprocess.run = lambda command, **kwargs: subprocess.CompletedProcess(
+            command, 0, stdout="fake journal", stderr="")
+        sys.stdin = Captured()
+        try:
+            assert cli.main(["boot-log", "previous"]) == 0
+            assert touched == [], "a verb that needs no payload read stdin, and a captured stdin cannot be read"
+            #: The same broken stdin, asked of a verb that *does* take a payload, must not raise either.
+            assert helper.read_payload() == "", "an unreadable stdin became a crash instead of no payload"
+        finally:
+            sys.stdin, helper.subprocess.run = real_stdin, real_run
 
     def test_an_empty_payload_is_refused_by_name_rather_than_run(self):
         """The refusal itself has to name the fields, because that message is the only clue a bundle leaves."""

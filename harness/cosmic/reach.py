@@ -18,9 +18,12 @@ from __future__ import annotations
 import subprocess
 from typing import Any
 
-#: Opt-in, deliberate, and named: running item 1 on a box whose only route is the network being broken.  Set in the
-#: run's environment (`GUI_TESTING_ALLOW_WLAN_ONLY_FORGET=1`) with someone able to reach the box's screen.
-ALLOW_WLAN_ONLY = "GUI_TESTING_ALLOW_WLAN_ONLY_FORGET"
+#: Opt-in, deliberate, and named: a destructive network item on a box whose only route is the Wi-Fi needs the risk of
+#: that accepted in the same run's environment (`GUI_TESTING_ALLOW_WLAN_ONLY=1`) with someone able to reach the box's
+#: screen.  The name is the one `scripts/lab-run.sh` forwards and the one the docs name; a pin keeps the two spellings
+#: from drifting apart, because an opt-in that arrives under a different name is a refusal the caller was told they had
+#: lifted.
+ALLOW_WLAN_ONLY = "GUI_TESTING_ALLOW_WLAN_ONLY"
 
 #: Ask the guard to prove the settings' password by attempting a connect on the box before a destructive
 #: network item.  Opt-in because it is an action, not a reading - and the action is harmless on a box that is

@@ -150,7 +150,10 @@ def main(argv: list[str] | None = None) -> int:
         #: NetworkManager autoconnected it ~5 minutes later, not because the harness put it back.  `cmd_write`
         #: happened to read stdin itself, which is why the bug survived every write test.  A tty is not read, so an
         #: interactive call cannot block.
-        payload = None if sys.stdin.isatty() else sys.stdin.read()
+        #: Only a payload verb reads stdin (measured 2026-12-30: reading it for `boot-log` died under pytest's captured
+        #: stdin and blocked against a terminal), and the read itself is guarded, so a stdin that cannot be read is no
+        #: payload rather than a crash.
+        payload = helper.read_payload() if action in helper.PAYLOAD_ACTIONS else None
         rc, output = helper.dispatch(action, extra, stdin_text=payload)
         if output:
             print(output, end="" if output.endswith("\n") else "\n", flush=True)

@@ -938,9 +938,16 @@ def push_argv(target: str, remote_path: str, *, options: list[str] | None = None
     makes that a leak.  `umask 077` is in the remote command because the file holds that same field once it
     lands, and the box's harness is what reads it as the user who ran it.
 
+    `umask` alone is **not** enough, and measuring that is why the `chmod` is here too: umask decides the mode of a
+    file that is *created*, and `cat >` on a file that already exists leaves the existing mode alone.  Measured on
+    2026-12-30, 10.17.90.120's `gui-testing/config.json` was still mode **0664** after a push the hub recorded as
+    "0600 on the box" - it had been written by `setup.sh` first, and the world-readable file holds this lab's Wi-Fi
+    passphrase and the login password.  So the mode is set, and `push_dut_config` reads it back rather than quoting
+    the intention.
+
     `options` carries the ssh arguments the hub's chosen source address lives in, so a push crosses the same wire
     as the rest of the job rather than whatever the route table happens to prefer.
     """
     return ["ssh", *(options or ["-o", "BatchMode=yes", "-o", "ConnectTimeout=25",
                                  "-o", "StrictHostKeyChecking=accept-new"]),
-            target, f"umask 077; mkdir -p $(dirname {remote_path}); cat > {remote_path}"]
+            target, f"umask 077; mkdir -p $(dirname {remote_path}); cat > {remote_path}; chmod 600 {remote_path}"]

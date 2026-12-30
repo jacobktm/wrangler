@@ -391,6 +391,25 @@ def remote_value(command: str, target: str, *, timeout: int = 60,
             "error": ((done.stderr or "").strip() or (done.stdout or "").strip())}
 
 
+def ssh_stat_mode(target: str, remote_path: str, *, env: dict[str, str] | None = None,
+                  options: list[str] | None = None) -> str:
+    """The mode the pushed file really has on the box, as three digits, or `""` when the box would not say.
+
+    A record that says `0600` because that is what `umask` was asked for is a claim about an intention.  Measured on
+    2026-12-30: 10.17.90.120's `gui-testing/config.json` was **0664** after a push the hub recorded as "0600 on the
+    box", because `cat >` leaves an existing file's mode alone and that file had been created by `setup.sh` first.  It
+    carries the lab's Wi-Fi passphrase and the login password, so the mode is a fact worth measuring rather than
+    restating.
+    """
+    argv = ["ssh", *(options or ssh_options()), target, f"stat -c %a {remote_path} 2>/dev/null || echo unreadable"]
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=60, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    lines = [line.strip() for line in (done.stdout or "").splitlines() if line.strip()]
+    return lines[0] if lines and lines[0] != "unreadable" else ""
+
+
 def push_dut_config(target: str, document: dict[str, Any], *, host: str = "",
                     remote_path: str = "gui-testing/config.json",
                     env: dict[str, str] | None = None, options: list[str] | None = None,
@@ -439,15 +458,21 @@ def push_dut_config(target: str, document: dict[str, Any], *, host: str = "",
     merged = hubconfig.merge_config(document, box_document, host=host or None)
     kept = hubconfig.box_only_sections(document, box_document, host=host or None)
     done = ssh_push(target, remote_path, json.dumps(merged, indent=2, sort_keys=True), options=options)
+    #: The mode, measured on the box, not the mode the push meant to create: this file carries the lab's Wi-Fi
+    #: passphrase and the login password, and `umask` has no effect on a file that already existed.
+    mode = ssh_stat_mode(target, remote_path, env=env, options=options) if done["rc"] == 0 else ""
     record = {"pushed": done["rc"] == 0, "ok": done["rc"] == 0,
               "sha256": hubconfig.document_sha256(merged), "hub_sha256": hubconfig.document_sha256(document),
               "settings": summary, "rc": done["rc"], "attempts": done.get("attempt"),
+              "box_mode": mode or "unknown",
               "read_rc": read["rc"], "box_sections_kept": kept, "started": started,
               "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     if done["rc"] == 0:
-        record["note"] = (f"pushed to {target}:{remote_path} (0600 on the box"
-                          + (f", after {done['attempt']} attempt(s)" if done.get("attempt", 1) > 1 else "")
-                          + ")"
+        record["note"] = (f"pushed to {target}:{remote_path} (mode {mode or 'unknown'} on the box, read back"
+                          + (f", after {done['attempt']} attempt(s)" if done.get("attempt", 1) > 1 else "") + ")"
+                          + ("" if mode == "600" else
+                             f"; NOT private (want 600): this file holds the network passphrase and the login "
+                             f"password, and mode {mode or 'unknown'} means other accounts on that box can read them")
                           + (f"; kept the box's own sections: {kept}" if kept else ""))
     else:
         record["note"] = (f"push failed rc={done['rc']} after {done.get('attempt')} attempt(s): this run ran "
