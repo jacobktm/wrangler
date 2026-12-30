@@ -25,7 +25,7 @@ from typing import Any, Sequence
 from ..gui.framediff import changed, contains, overlaps
 
 __all__ = ["content_box", "row_band", "control_aim", "looks_like_hover", "effect_summary",
-           "HOVER_MAX_PIXELS"]
+           "toggle_pills", "toggle_aim_for", "toggle_state_at", "HOVER_MAX_PIXELS"]
 
 #: a change under this many pixels is a hover highlight, not an effect.  Measured: a heading click
 #: changed 116 px; a radio repaint changed 416 px; a switch changed ~736 px of accent bar.
@@ -165,6 +165,232 @@ def switch_aim_for(box: Sequence[int], words: Sequence[Any], label: str, *,
     extra = f" (+{len(hit_boxes) - 1} more)" if len(hit_boxes) > 1 else ""
     return None, (f"{label!r} read at {hit_boxes[0]}{extra} with no switch shape within {max_distance} px"
                   f"{nearest} - the row may be a dropdown or a button, which is a different control")
+
+
+#: The COSMIC accent colour, measured 2026-12-30 on 10.17.90.120 (24.04) from the Wi-Fi card's radio toggle: its
+#: pixels read (98, 201, 215), (100, 213, 228), (95, 197, 213) across the same shape - green and blue high, red
+#: clearly below them.  Thresholds rather than an equality because the pill's own pixels move by ~15 per channel.
+ACCENT_MIN_GREEN = 150
+ACCENT_MIN_BLUE = 150
+ACCENT_MAX_RED = 150
+ACCENT_MIN_SPREAD = 50
+#: Toggle geometry, from that same control: the radio switch is `[3280, 315, 48, 24]`.  The bounds carry slack, and
+#: they are not decorative - the window draws its own accent border a few pixels further right, and a rule that let a
+#: 2 px-wide vertical line count as a toggle would aim at the window frame.
+TOGGLE_MIN_WIDTH, TOGGLE_MAX_WIDTH = 28, 90
+TOGGLE_MIN_HEIGHT, TOGGLE_MAX_HEIGHT = 14, 40
+
+
+#: The same control with the radio **off**, measured in the same session from the frame archived after the press that
+#: turned it off (bundle `20261230T201506Z-9db575`): the pill's bounding box is **the same** `[3280, 315, 48, 24]`, and
+#: the 692 pixels that were accent are neutral grey - track outline and knob read (141, 141, 141) with the interior left
+#: at the page's own (22, 22, 22).  Counts across that box, measured: on = 692 accent / 0 grey, off = 2 accent (the
+#: knob's anti-aliased edge) / 692 grey.  One geometry therefore serves both states and the colour **is** the state.
+TRACK_MIN_VALUE, TRACK_MAX_VALUE = 120, 170
+TRACK_MAX_SPREAD = 8
+#: A grey region has to be about as wide as the measured pill is tall-ratio-wise (48x24 ≈ 2:1), because neutral grey is
+#: also how this theme draws text and icons: without the aspect rule a signal icon reads as a switch.
+TRACK_MIN_RATIO, TRACK_MAX_RATIO = 1.5, 2.6
+
+
+def _frame_size(image) -> tuple[int, int]:
+    """A frame's width and height, for either kind this module is handed."""
+    if hasattr(image, "shape"):
+        return int(image.shape[1]), int(image.shape[0])
+    return int(image.width), int(image.height)
+
+
+def _mask_runs(image, x0: int, y0: int, x1: int, y1: int, *, kind: str):
+    """Per-row runs of one kind of pixel - `accent` (a switch drawn on) or `track` (a switch drawn off) - as (y, start, end).
+
+    Frames reach this module as **BGR numpy arrays** from `cv2.imread` (`workflows/cosmic_settings/settings.py:270`),
+    and the pins pass PIL images because this workstation has no numpy.  Both are handled here rather than in the
+    caller, so the caller cannot get the channel order wrong - which is the mistake that would make a cyan toggle look
+    like a red one and the rule silently find nothing.
+    """
+    if hasattr(image, "shape"):
+        try:
+            import numpy
+        except ImportError:
+            return
+        array = image
+        if array.ndim != 3 or array.shape[2] < 3:
+            return
+        #: Cast before subtracting: these are uint8, and `high - low` on uint8 wraps, which would turn a dark pixel's
+        #: spread into a huge one and make the grey rule match the page's background.
+        blue, green, red = (array[..., index].astype(int) for index in (0, 1, 2))
+        low = numpy.minimum(numpy.minimum(red, green), blue)
+        high = numpy.maximum(numpy.maximum(red, green), blue)
+        if kind == "accent":
+            mask = ((green >= ACCENT_MIN_GREEN) & (blue >= ACCENT_MIN_BLUE) & (red <= ACCENT_MAX_RED)
+                    & (high - low >= ACCENT_MIN_SPREAD))
+        else:
+            mask = ((low >= TRACK_MIN_VALUE) & (high <= TRACK_MAX_VALUE) & (high - low <= TRACK_MAX_SPREAD))
+        for offset, row in enumerate(mask[y0:y1, x0:x1]):
+            filled = numpy.flatnonzero(row)
+            if not filled.size:
+                continue
+            breaks = numpy.flatnonzero(numpy.diff(filled) > 1)
+            starts = numpy.concatenate((filled[:1], filled[breaks + 1]))
+            ends = numpy.concatenate((filled[breaks], filled[-1:]))
+            for start, end in zip(starts, ends):
+                yield y0 + offset, x0 + int(start), x0 + int(end)
+        return
+    pixels = image.convert("RGB").load()
+    for y in range(y0, y1):
+        start = None
+        for x in range(x0, x1):
+            red, green, blue = pixels[x, y][0], pixels[x, y][1], pixels[x, y][2]
+            low, high = min(red, green, blue), max(red, green, blue)
+            if kind == "accent":
+                hit = (green >= ACCENT_MIN_GREEN and blue >= ACCENT_MIN_BLUE and red <= ACCENT_MAX_RED
+                       and high - low >= ACCENT_MIN_SPREAD)
+            else:
+                hit = TRACK_MIN_VALUE <= low and high <= TRACK_MAX_VALUE and high - low <= TRACK_MAX_SPREAD
+            if hit:
+                if start is None:
+                    start = x
+            elif start is not None:
+                yield y, start, x - 1
+                start = None
+        if start is not None:
+            yield y, start, x1 - 1
+
+
+def _clusters(runs) -> list[dict[str, Any]]:
+    """Runs of pixels into boxes, joining a run that touches the previous row's box."""
+    clusters: list[dict[str, Any]] = []
+    for y, start, end in runs:
+        if end - start < 4:
+            continue
+        for cluster in clusters:
+            if cluster["y1"] + 2 >= y and start <= cluster["x1"] and end >= cluster["x0"]:
+                cluster["x0"] = min(cluster["x0"], start)
+                cluster["x1"] = max(cluster["x1"], end)
+                cluster["y1"] = y
+                cluster["pixels"] += end - start + 1
+                break
+        else:
+            clusters.append({"x0": start, "x1": end, "y0": y, "y1": y, "pixels": end - start + 1})
+    return clusters
+
+
+def toggle_pills(image, box: Sequence[int]) -> list[dict[str, Any]]:
+    """Toggle switches in a region, found by their **pixels**, each labelled `on` or `off`.
+
+    The reason this exists at all: the word-based rule above needs OCR to emit something for the control, and on the
+    Wi-Fi card (measured 2026-12-30, 10.17.90.120) tesseract reads **no word at all** where the toggle is, while on the
+    `Date & time applet` page the same kind of control reads as `Ol`.  A rule keyed to how OCR spells a picture breaks
+    the day it spells it differently, and here it broke the day it said nothing.  The pill itself is unambiguous in the
+    frame, so this looks at the frame.
+
+    The state comes from colour, from the pair of frames measured before and after a real press: the same
+    `[3280, 315, 48, 24]` box holds 692 accent pixels with the radio on and 692 grey pixels with it off.  A pill is
+    called `on` when more of its pixels are accent than grey and `off` the other way round; a tie, or a region where
+    neither kind was found, is reported as **no pill** rather than as an off switch, because an unread control and a
+    switched-off control are different claims.
+
+    Each candidate carries its box, its centre as an aim, the two pixel counts and how full its bounding box is, so a
+    wrong guess is visible in the record rather than silently aimed at.
+    """
+    if image is None or not box:
+        return []
+    x0, y0, width, height = (int(value) for value in box)
+    #: Clamped to the frame, because a maximised window's content box can extend past it and a page read must come back
+    #: with "nothing found here" rather than an IndexError - a probe that crashes claims the desktop from the next run.
+    limit_x, limit_y = _frame_size(image)
+    x1, y1 = min(x0 + width, limit_x), min(y0 + height, limit_y)
+    merged: list[dict[str, Any]] = []
+    for kind, field in (("accent", "accent_px"), ("track", "track_px")):
+        for cluster in _clusters(_mask_runs(image, x0, y0, x1, y1, kind=kind)):
+            pill_width, pill_height = cluster["x1"] - cluster["x0"] + 1, cluster["y1"] - cluster["y0"] + 1
+            if not (TOGGLE_MIN_WIDTH <= pill_width <= TOGGLE_MAX_WIDTH
+                    and TOGGLE_MIN_HEIGHT <= pill_height <= TOGGLE_MAX_HEIGHT):
+                continue
+            if kind == "track" and not TRACK_MIN_RATIO <= pill_width / pill_height <= TRACK_MAX_RATIO:
+                continue
+            #: The on and off drawings of one control share its box, so they join here: the measured pair is centred
+            #: 3 px apart in x, and a wider gap would mean two different controls.
+            partner = next((entry for entry in merged
+                            if abs((entry["x0"] + entry["x1"] - cluster["x0"] - cluster["x1"]) / 2) <= 6
+                            and abs((entry["y0"] + entry["y1"] - cluster["y0"] - cluster["y1"]) / 2) <= 6), None)
+            if partner is not None:
+                partner[field] += cluster["pixels"]
+                continue
+            merged.append({"x0": cluster["x0"], "x1": cluster["x1"], "y0": cluster["y0"], "y1": cluster["y1"],
+                           field: cluster["pixels"],
+                           "accent_px": 0 if field == "track_px" else cluster["pixels"],
+                           "track_px": cluster["pixels"] if field == "track_px" else 0})
+    found = []
+    for entry in merged:
+        pill_width, pill_height = entry["x1"] - entry["x0"] + 1, entry["y1"] - entry["y0"] + 1
+        accent_px, track_px = entry["accent_px"], entry["track_px"]
+        state = "on" if accent_px > track_px else ("off" if track_px > accent_px else "unknown")
+        found.append({"box": [entry["x0"], entry["y0"], pill_width, pill_height],
+                      "aim": [entry["x0"] + pill_width // 2, entry["y0"] + pill_height // 2],
+                      "state": state, "accent_px": accent_px, "track_px": track_px,
+                      "pixels": accent_px + track_px,
+                      "fill": round((accent_px + track_px) / float(pill_width * pill_height), 2)})
+    return sorted(found, key=lambda pill: pill["aim"][1])
+
+
+def toggle_state_at(image, box: Sequence[int]) -> tuple[str, str]:
+    """The state of the toggle drawn inside `box`, and the counts that decided it.
+
+    This is the witness for a press: the switch stays where it was, so the same box is read before and after, and the
+    claim under test is that the **state** changed.  `unknown` is returned when the region holds no pill or more than
+    one, either of which means the region is not describing one control - and it is deliberately not called `off`,
+    because a page this rule could not read is not a page that showed a switch in the off position.
+    """
+    pills = [pill for pill in toggle_pills(image, box) if box and _drawn_inside(pill["box"], box)]
+    if not pills:
+        return "unknown", (f"no toggle drawn in {list(box)} - the control was not found there, which is not the same "
+                           "claim as the switch being off")
+    if len(pills) > 1:
+        return "unknown", (f"{len(pills)} toggles drawn in {list(box)}: {[pill['box'] for pill in pills]}, and this "
+                           "region does not describe one control")
+    pill = pills[0]
+    return pill["state"], (f"{pill['box']} reads {pill['accent_px']} accent px and {pill['track_px']} grey px "
+                           f"(fill {pill['fill']}) -> {pill['state']}")
+
+
+def _drawn_inside(pill_box: Sequence[int], region: Sequence[int]) -> bool:
+    """Whether a pill's box lies inside a region - `region` being [x, y, w, h] like every other box here."""
+    rx, ry, rw, rh = (int(value) for value in region)
+    return rx <= pill_box[0] and pill_box[0] + pill_box[2] <= rx + rw and ry <= pill_box[1] \
+        and pill_box[1] + pill_box[3] <= ry + rh
+
+
+def toggle_aim_for(image, words: Sequence[Any], label: str, *, box: Sequence[int]) -> tuple[list[int] | None, str]:
+    """The toggle on the row labelled `label`, or the reason there is no such aim.
+
+    Pairing is by row, the same way `switch_aim_for` pairs: the pill nearest the label word's vertical centre, within
+    one row pitch.  The cap matters on the measured card - the page has two `Wi-Fi` words, the card title at y 267 and
+    the switch row's label at y 332, and the pill's centre (y 326) is 6 px from the row label and 59 px from the title.
+    A pairing without a cap would aim at whichever word happened to sort first.
+    """
+    pills = toggle_pills(image, box)
+    hits = []
+    for word in words or []:
+        text, word_box = _word_parts(word)
+        if label.lower() in text.lower() and len(word_box) == 4:
+            hits.append((word_box, text))
+    if not hits:
+        return None, f"no word matching {label!r} on this page, and no aim is taken at an unknown label"
+    if not pills:
+        return None, (f"{len(hits)} word(s) matching {label!r} with no toggle drawn anywhere in the content box - the "
+                      "page did not show a switch, which is not the same claim as the switch being off")
+    for word_box, text in sorted(hits, key=lambda entry: entry[0][1]):
+        centre_y = word_box[1] + word_box[3] // 2
+        ranked = sorted(((abs(pill["aim"][1] - centre_y), pill) for pill in pills), key=lambda pair: pair[0])
+        distance, pill = ranked[0]
+        if distance <= 50:
+            return pill["aim"], (f"{text!r} read at {word_box}, toggle pill {pill['box']} {distance} px away, reads "
+                                 f"{pill['state']} ({pill['accent_px']} accent px, {pill['track_px']} grey px, "
+                                 f"fill {pill['fill']}) - aim {pill['aim']}")
+    nearest = min(abs(pill["aim"][1] - (hits[0][0][1] + hits[0][0][3] // 2)) for pill in pills)
+    return None, (f"{label!r} read at {hits[0][0]} with the nearest toggle pill {nearest} px away, beyond one row "
+                  "pitch - that pill belongs to another row, and aiming at it would press the wrong control")
 
 
 def looks_like_hover(effect: dict[str, Any]) -> bool:

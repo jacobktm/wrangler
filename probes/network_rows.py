@@ -18,8 +18,8 @@ Four questions, because a test written without them would be a guess:
 
 1. **The list reorders, and the same name can appear twice.**  Measured on 10.17.91.235 on 2026-12-29,
    the box's own scan (`nmcli -t -f SSID,SIGNAL,IN-USE,SECURITY dev wifi list`) returns eleven BSSIDs in
-   signal order, and `System76` **twice** - once at signal 100 not in use, once at signal 75 marked
-   `*` in use.  So "click the row called `System76`" is not one address.  The probe reads the page twice
+   signal order, and `TestNet` **twice** - once at signal 100 not in use, once at signal 75 marked
+   `*` in use.  So "click the row called `TestNet`" is not one address.  The probe reads the page twice
    with a measured interval between the frames and reports, per SSID it can match, how far its row moved
    in that interval: that is the drift an aim has to survive.
 2. **Where the 2-second budget really goes.**  Injecting a click costs ~0.1 s (`mouseto` + `click`);
@@ -40,8 +40,8 @@ Four questions, because a test written without them would be a guess:
    Measured on 10.17.91.235 (26.04) on 2026-12-30: `go_to_page("network")` reaches
    `active_page='network-and-wireless'`, whose rows are `Wi-Fi Connected >`, `Wired Cable unplugged >` and
    `VPN`; clicking the `Wi-Fi` row takes `active_page` to `wifi` and draws the access points
-   (`@ TestNetFront Connect`, `TestNet Rma 2.4 Connect`, and `7 & system76 Connected e` for the in-use
-   one).  A first run of this probe stopped at the sidebar page and reported **0 of 21 SSIDs matched** - the
+   (`@ TestNetFront Connect`, `TestNet Rma 2.4 Connect`, and `7 & testnet Connected e` for the in-use one;
+   names in these transcripts are synthetic).  A first run of this probe stopped at the sidebar page and reported **0 of 21 SSIDs matched** - the
    honest reading of that is "the harness was not looking at the list", not "the network is not in the list".
    On a box armed for autologin the keyring is locked, so the card also opens with
    `Authentication required / The login keyring did not get unlocked when you logged into your computer` and a
@@ -143,9 +143,9 @@ def restore(root: Path, contents: dict[str, bytes]) -> dict:
 def flat(text: str) -> str:
     """The letters and digits of a word, lower-cased: what survives tesseract mangling a separator.
 
-    `TestNetFront-2.4G` reaches this code as `TestNetFront-2` `.` `4G` or as `System76OAFront`, and
+    `TestNetFront-2.4G` reaches this code as `TestNetFront-2` `.` `4G` or as `TestNetFront` `OAFront`, and
     comparing flattened strings is the weakest claim that still identifies a row.  It is not equality:
-    `System76` flattened is a substring of `TestNetFront`, so a match is always reported with the way
+    `TestNet` flattened is a substring of `TestNetFront`, so a match is always reported with the way
     it was made and with every SSID it could be.
     """
     return re.sub(r"[^a-z0-9]", "", str(text).lower())
@@ -222,7 +222,7 @@ def match_rows(rows: list[dict], ssids: list[str]) -> dict[str, list[dict]]:
     concatenates to it, which is what happens when OCR breaks a hyphenated name apart.  Both come from
     :func:`harness.cosmic.network.row_match_kind`, so the probe and the eventual test answer with the same rule:
     the earlier version of this function used plain containment, and on 2026-12-29 it reported the lab's own
-    `System76` as matching six rows on this card, which is an artefact of the rule, not a fact about the page.
+    `TestNet` as matching six rows on this card, which is an artefact of the rule, not a fact about the page.
     A row matching two SSIDs is still reported under both, because that is real ambiguity.
     """
     out: dict[str, list[dict]] = {}
@@ -468,7 +468,7 @@ def main() -> int:
     if args.probe_privileges:
         probe_privileges()
     networks = scan()
-    #: One target per **name**, not per BSS.  Measured on 10.17.91.235 on 2026-12-30: the scan lists `System76`
+    #: One target per **name**, not per BSS.  Measured on 10.17.91.235 on 2026-12-30: the scan lists `TestNet`
     #: three times (signal 97, 92, and 71 marked `*`) while the card draws it once, so passing the scan's
     #: 21 BSSIDs at the page would ask the same question three times and report one row as several matches -
     #: which the ambiguity check below would then call an ambiguous aim.
@@ -509,7 +509,7 @@ def main() -> int:
         print(f"    y={line['y']:<5} {line['text']!r}"
               f"{f'  [{control}]' if control else ''}", flush=True)
     print("  (the card draws one row per SSID; the scan's duplicate BSSIDs are not duplicate rows - measured "
-          "2026-12-30: `System76` appears 3 times in `nmcli dev wifi list` and once on this card)", flush=True)
+          "2026-12-30: `TestNet` appears 3 times in `nmcli dev wifi list` and once on this card)", flush=True)
     first_matches = match_rows(first["rows"], targets)
     print("rows matched to scan SSIDs (first read):", flush=True)
     print_matches(first_matches)

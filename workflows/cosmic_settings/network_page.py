@@ -17,14 +17,14 @@ The rules, and the measurement behind each:
 * **Age is reported, not hidden.**  The click itself costs about 0.1 s (`mouseto` + `click`); the risk is that the
   frame is seconds old once OCR has finished.  Every report carries `frame_age_ms` (capture + OCR) and `aim_ms`
   (located -> click sent), so a reader can see whether an aim was fast or merely early.
-* **Ambiguity is a refusal.**  If more than one row reads as the network name, nothing is clicked.  `System76` is a
+* **Ambiguity is a refusal.**  If more than one row reads as the network name, nothing is clicked.  `TestNet` is a
   substring of `TestNetFront` flattened, and the lab's scan contains both: picking one would be a guess about
   which network the verdict is about.
 * **A row's leftovers are checked against the box's own scan.**  Token-boundary matching cannot see that
-  `TestNetFront Connect` - the QA access point's name with a space OCR put inside it - is a different network:
+  `TestNetFront Connect` - a scanned neighbour's name with a space OCR put inside it - is a different network:
   the wanted name is one whole token there, so the row matches perfectly.  Only the box knows what else is on its air,
   so `find_rows(..., neighbours=)` drops a row whose leftovers begin another listed name.  Measured reason,
-  2026-12-30: a `Connect` aimed at the lab's `System76` joined `TestNetFront`, which is in that same scan at the
+  2026-12-30: a `Connect` aimed at the lab's `TestNet` joined `TestNetFront`, which is in that same scan at the
   same signal and takes the same passphrase, so the join *succeeded*.
 * **The password dialog names nothing.**  The person driving the box reported that the dialog gives no indication of
   which network it belongs to, so both frames - the row that was clicked, and the dialog that followed - are archived
@@ -194,6 +194,84 @@ def list_is_blank(rows: list[dict[str, Any]], *, networks: tuple[str, ...] = NET
     return True, f"{headings[0]!r} is on screen with no network rows under it"
 
 
+# --------------------------------------------------------------------------------------------- the card's two lists
+
+#: The card's lists, named, with the measurement that says why the naming has to be read rather than assumed.  Measured
+#: on 10.17.90.120 (24.04) on 2026-12-30, bundle `20261230T201421Z-2cc0cf`: the card draws the switch row at y 332, the
+#: heading `Known networks` at y 398 and one network row at y 441 - and **no `Visible networks` heading**, with the
+#: box's own witness explaining it: every name in this box's scan already has a profile here.  So the visible list is
+#: not "empty" on that page; its heading is not drawn.  A test that conflates those two states either invents a product
+#: fault or hides one, which is why this distinguishes them.
+KNOWN_HEADING_WORDS = ("known networks",)
+VISIBLE_HEADING_WORDS = ("visible networks", "available networks")
+SECTION_HEADING_WORDS = KNOWN_HEADING_WORDS + VISIBLE_HEADING_WORDS
+
+
+def heading_kind(row: dict[str, Any]) -> str:
+    """`known` or `visible` when this row **is** one of the card's list headings, else `""`.
+
+    Phrase-matched, not word-matched.  The card's title row is read by tesseract as `Wi-Fi Add network A`, which
+    contains `network`; matching on that word calls the title a heading and then every row above the real heading -
+    including the switch row - is filed under it.  The measured page has both, 131 px apart.
+    """
+    text = " ".join(row["text"].lower().split())
+    for words, kind in ((KNOWN_HEADING_WORDS, "known"), (VISIBLE_HEADING_WORDS, "visible")):
+        if any(phrase in text for phrase in words):
+            return kind
+    return ""
+
+
+def sections(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The card's rows filed under the heading **above** them, so each list can be read on its own.
+
+    The rule is geometric, from the same measurement: a row belongs to the nearest heading with a smaller y, and a row
+    above every heading is unsectioned.  That last bucket is where the switch row lives (y 332, above `Known networks`
+    at 398), and it is why a network count taken over all rows is wrong: the switch row's `Wi-Fi` is not a network, and
+    a row under `Known networks` is a saved profile, not something to connect to.
+
+    Returns `lists` with a bucket per heading kind that is present - **absent means absent**, recorded in `missing`,
+    not represented as an empty list, because "no `Visible networks` heading on the page" and "a `Visible networks`
+    heading with nothing under it" are different observations and the second one is the card mid-scan.
+    """
+    headings = [{"text": row["text"], "y": row["y"], "kind": heading_kind(row)} for row in rows if heading_kind(row)]
+    lists: dict[str, list[dict[str, Any]]] = {}
+    unsectioned: list[dict[str, Any]] = []
+    for row in rows:
+        if heading_kind(row):
+            continue
+        above = [heading for heading in headings if heading["y"] < row["y"]]
+        if not above:
+            unsectioned.append(row)
+            continue
+        lists.setdefault(max(above, key=lambda heading: heading["y"])["kind"], []).append(row)
+    present = {heading["kind"] for heading in headings}
+    return {"headings": headings, "lists": lists, "unsectioned": unsectioned,
+            "missing": sorted(set(("known", "visible")) - present),
+            #: Counted from the headings that are **drawn**, not from the buckets that happen to have rows: a heading
+            #: with nothing under it is the mid-scan card and has to show up in the note as `0 row(s)`.
+            "note": "; ".join(f"{kind}: {len(lists.get(kind, []))} row(s)" for kind in sorted(present))
+                      or "no list heading on this page"}
+
+
+def list_state(rows: list[dict[str, Any]], kind: str) -> tuple[str, str]:
+    """One of `absent`, `blank`, `filled` for one of the card's lists, plus what was seen.
+
+    Split out so a caller cannot report "no visible networks" from a page that never drew the heading.  `blank` is the
+    mid-scan state the people driving these boxes described and the bundles show: the heading is there, its rows are
+    not, and waiting is the only measured response.
+    """
+    read = sections(rows)
+    headings = [heading for heading in read["headings"] if heading["kind"] == kind]
+    if not headings:
+        return "absent", f"no {kind} networks heading on the page ({len(read['headings'])} heading(s) read: " \
+                         f"{[heading['text'] for heading in read['headings']]})"
+    under = read["lists"].get(kind, [])
+    networks = [row for row in under if _carries_action(row)]
+    if not networks:
+        return "blank", f"{headings[0]['text']!r} is on screen at y {headings[0]['y']} with no network rows under it"
+    return "filled", f"{len(networks)} network row(s) under {headings[0]['text']!r}"
+
+
 def _refusal_note(ssid: str, history: list[dict[str, Any]]) -> str:
     """One sentence saying **which** refusal this was, from the reads that produced it.
 
@@ -345,7 +423,7 @@ def open_row_menu(workflow, ssid: str, *, item_id: str) -> WorkflowResult:
     The row is identified by its name (matched at word boundaries, `harness.cosmic.network.row_match_kind`) and aimed
     at by its control column, never by the name: clicking a name does nothing on this card.  Ambiguity refuses,
     because the wrong row here means disconnecting or forgetting a network nobody agreed to break - the lab's own
-    card carries `System76` and `TestNet`, and an OCR slip that drops `QA` makes one read as the other.
+    card carries `TestNet` and `TestNet Other`, and an OCR slip that drops `QA` makes one read as the other.
 
     `reads` outnumbers `clicks` on purpose.  The first run of 2026-12-29 clicked the kebab and then read zero control
     words and refused, while a second run read all four from the same card: the menu had opened, the read had missed.
@@ -869,8 +947,8 @@ def reconnect_row(workflow, ssid: str, psk: str, *, item_id: str) -> dict[str, A
     This is the second half of "Able to disconnect from and connect to a network", and it is the half that decides
     whether a Wi-Fi-only box comes back.  Three rules, each of them a refusal:
 
-    * the row must read as the network the hub named - `row_reads_as`, the token-boundary test, so `System76` never
-      selects `TestNet`;
+    * the row must read as the network the hub named - `row_reads_as`, the token-boundary test, so `TestNet` never
+      selects the neighbour `TestNet Other`;
     * exactly one `Connect` link may be among **that row's own words**.  Every visible row on the lab's card carries
       its own `Connect` at x≈3797, so "the nearest Connect to the name" is not a rule - the link has to be in the
       row.  Which words belong to which row is decided once, by `_group`, which places a word within 12 px of a
@@ -1092,7 +1170,7 @@ def _matching(rows: list[dict[str, Any]], ssid: str, *, neighbours: list[str] | 
 
     `neighbours` is this box's scan (the names NetworkManager can see).  Given, it also drops a row whose leftovers
     spell **another** network's name - the OCR-split `TestNetFront Connect`, which matches the wanted name
-    perfectly token-for-token and is the QA access point next door.  That is not an abundance of caution: a `Connect`
+    perfectly token-for-token and is a neighbour in that scan.  That is not an abundance of caution: a `Connect`
     there joins a different network, and in this lab a different network takes the same passphrase, so it succeeds.
     Omitted, the rule is not applied and the caller is matching on the page alone; `scan_ssids()` is how to have it.
     """
