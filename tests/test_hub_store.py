@@ -107,7 +107,7 @@ class TestVersionEvidence:
 
 class TestJobsAndSecrets:
     def test_a_job_file_is_private_and_its_password_never_survives_the_listing(self, store):
-        store.create_job({"id": "job-1", "state": "queued", "host": "10.17.91.235", "password": "hunter2",
+        store.create_job({"id": "job-1", "state": "queued", "host": "10.17.91.235", "password": "not-a-real-key",
                           "created": "1"})
         path = store.root / "jobs" / "job-1.json"
         assert stat.S_IMODE(path.stat().st_mode) == 0o600, ("a submitted password sits in this file until the "

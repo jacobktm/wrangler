@@ -474,13 +474,13 @@ class TestTheSavedProfileNameIsASetting:
     """
 
     def test_a_profile_name_is_accepted_and_reaches_the_document(self):
-        document, errors = hubconfig.validate({"network.ssid": "System76", "network.psk": "abcdefghij",
-                                              "network.profile": "System76"})
+        document, errors = hubconfig.validate({"network.ssid": "TestNet", "network.psk": "not-a-real-key",
+                                              "network.profile": "TestNet"})
         assert errors == [], errors
-        assert document["network"]["profile"] == "System76", document
+        assert document["network"]["profile"] == "TestNet", document
 
     def test_leaving_it_blank_is_fine_because_the_network_name_is_the_fallback(self):
-        document, errors = hubconfig.validate({"network.ssid": "System76", "network.psk": "abcdefghij",
+        document, errors = hubconfig.validate({"network.ssid": "TestNet", "network.psk": "not-a-real-key",
                                               "network.profile": ""})
         assert errors == [], errors
         assert not document.get("network", {}).get("profile"), document
@@ -494,9 +494,9 @@ class TestTheSavedProfileNameIsASetting:
         and loosening this field is a decision to make knowingly, not by accident.
         """
         for name in ("../../etc/shadow", "a/b", "sys tem", "$HOME"):
-            _, errors = hubconfig.validate({"network.ssid": "System76", "network.psk": "abcdefghij",
+            _, errors = hubconfig.validate({"network.ssid": "TestNet", "network.psk": "not-a-real-key",
                                             "network.profile": name})
             assert errors, (name, errors)
-        document, errors = hubconfig.validate({"network.ssid": "System76", "network.psk": "abcdefghij",
-                                               "network.profile": "System76"})
+        document, errors = hubconfig.validate({"network.ssid": "TestNet", "network.psk": "not-a-real-key",
+                                               "network.profile": "TestNet"})
         assert errors == [], errors

@@ -56,15 +56,14 @@ def build(tmp_path, steps, versions=None):
 class TestTheCodeIdentityComesFromTheDeployStep:
     def test_the_digest_the_hub_already_recorded_is_shown(self, tmp_path):
         html = run_page(build(tmp_path, [{"step": "deploy", "rc": 0, "tail": MATCH_TAIL}]), HOST, RUN)
-        assert "5d6c780364fbbba7" in html, \
-            "the run page must name the code that produced these verdicts, not say nothing"
+        assert "5d6c780364fbbba7" in html, "the run page must name the code it ran, not say nothing"  # hygiene: allow
         assert "210 files" in html, "the digest is a count plus a hash, and both are what deploy.sh compared"
         assert "they agreed" in html, "the agreement was measured on both ends, so the page may say so"
 
     def test_a_mismatch_is_named_as_a_mismatch(self, tmp_path):
         """`deploy.sh` refuses and a run should never inherit a quiet pass from a box holding other code."""
         html = run_page(build(tmp_path, [{"step": "deploy", "rc": 1, "tail": MISMATCH_TAIL}]), HOST, RUN)
-        assert "aaaaaaaaaaaaaaaa" in html and "MISMATCH" in html
+        assert "aaaaaaaaaaaaaaaa" in html and "MISMATCH" in html  # hygiene: allow - the mismatch fixture's digest
         assert "not a run on the hub" in html, \
             "the reader must be able to see that this box was running different code"
 

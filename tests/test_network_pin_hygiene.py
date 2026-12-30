@@ -101,9 +101,12 @@ class TestThePinsDoNotReadARadio:
         assert "scan_neighbours" in patch, "patched scripts the screen but leaves the scan live"
 
     def test_the_scan_the_pins_script_is_a_measured_one(self):
-        """Scripted names have to be the lab's real names, or the neighbour rule is pinned against a fiction."""
+        """Scripted names have to be the names this lab's air was measured carrying, or the neighbour rule is pinned
+        against a fiction.  The spellings here are synthetic - the repository carries no real network name - but the
+        set, and the shape that makes two of them collide, is the one `nmcli` answered on the box."""
         aiming = (ROOT / "tests" / "test_network_page_aiming.py").read_text()
         block = aiming[aiming.index("LAB_SCAN = ["):]
         block = block[:block.index("]")]
-        for name in ("System76", "TestNetFront", "TestNet Rma 2.4", "TestNet Rma"):
-            assert f'"{name}"' in block, f"{name!r} is a name this lab really broadcasts and the scripted scan lacks it"
+        for name in ("TestNet", "TestNetFront", "TestNet Rma 2.4", "TestNet Rma"):
+            assert f'"{name}"' in block, (f"{name!r} is a name this lab's air was measured carrying, and the scripted "
+                                          "scan lacks it")

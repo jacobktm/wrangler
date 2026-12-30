@@ -1120,8 +1120,9 @@ def cmd_network_compare_key(payload_text: str = "") -> tuple[int, str]:
     Asked here rather than out there, for two reasons measured on 2026-12-30.  A system profile's secret is readable
     only to root - as the test user, nmcli answers the literal `<hidden>`, and a script that measured that string as a
     passphrase reported a false "8-character key" on a box whose stored password is the same 10-character one the hub
-    holds.  And a digest of a short password is not a safe thing to ship either: `7202269269` is ten digits, and any
-    digest of it can be searched.  So the values never leave this process in either direction: the caller's password
+    holds.  And a digest of a short password is not a safe thing to ship either: this lab's passphrase is ten
+    characters long, which is short enough that any digest of it can be searched back.  So the values never leave this
+    process in either direction: the caller's password
     arrives on stdin, the box's is read here, and the answer is a sentence about lengths.
 
     A refusal to answer is reported as unknown, which is not the same as a mismatch.

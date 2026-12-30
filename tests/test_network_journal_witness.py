@@ -4,10 +4,10 @@ The journal text in these pins is the real thing, taken from 10.17.91.235 (26.04
 opened by clicking the Wi-Fi card's `Disconnect`:
 
     2026-12-29T15:06:19-07:00 pop-os NetworkManager[1267]: <info>  [1798581979.9280] audit:
-        op="connection-deactivate" uuid="bb40a6c3-..." name="System76" pid=4282 uid=1000
+        op="connection-deactivate" uuid="bb40a6c3-..." name="TestNet" pid=4282 uid=1000
 
 twice, and nothing else in the fifteen seconds around it: no `deactivating device`, no state transition.  Meanwhile
-`nmcli device` reported `wlp192s0 connected System76` and a default route at every sample for over six seconds.  What
+`nmcli device` reported `wlp192s0 connected TestNet` and a default route at every sample for over six seconds.  What
 that means for the checklist item depends on the control (the same deactivate issued to an actor NetworkManager
 authorises), and both halves have to stay readable in the record, so the split is pinned here.
 
@@ -34,7 +34,7 @@ from __future__ import annotations
 from harness.cosmic import network
 
 REQUEST = ('2026-12-29T15:06:19-07:00 pop-os NetworkManager[1267]: <info>  [1798581979.9280] audit: '
-           'op="connection-deactivate" uuid="bb40a6c3-9edf-494c-b194-27fff9ce64a0" name="System76" pid=4282 uid=1000')
+           'op="connection-deactivate" uuid="bb40a6c3-9edf-494c-b194-27fff9ce64a0" name="TestNet" pid=4282 uid=1000')
 #: the real state-change lines, from the previous boot of 10.17.91.235 at 15:08:51 - the only deactivate in that
 #: boot that took the link down
 DEVICE_DOWN = ("2026-12-29T15:08:51-07:00 pop-os NetworkManager[1267]: <info>  [1798582131.2338] device "
@@ -42,14 +42,14 @@ DEVICE_DOWN = ("2026-12-29T15:08:51-07:00 pop-os NetworkManager[1267]: <info>  [
 DEVICE_OFF = ("2026-12-29T15:08:51-07:00 pop-os NetworkManager[1267]: <info>  [1798582131.3158] device "
               "(wlp192s0): state change: deactivating -> disconnected (reason 'user-requested')")
 BOOT_UP = ("2026-12-29T14:58:28-07:00 pop-os NetworkManager[1267]: <info>  [1798581508.7742] device (wlp192s0): "
-           "Activation: starting connection 'System76'")
+           "Activation: starting connection 'TestNet'")
 #: verbatim, the harness's own `Disconnect` click at 15:39:01: NetworkManager recorded the request and refused it
 REFUSED = ('2026-12-29T15:39:01-07:00 pop-os NetworkManager[1257]: <info>  [1798583941.5858] audit: '
-           'op="connection-deactivate" uuid="bb40a6c3-9edf-494c-b194-27fff9ce64a0" name="System76" pid=6048 '
+           'op="connection-deactivate" uuid="bb40a6c3-9edf-494c-b194-27fff9ce64a0" name="TestNet" pid=6048 '
            'uid=1000 result="fail" reason="Not authorized to deactivate connections"')
 #: verbatim, the person's own click at 15:40:59, which NetworkManager granted
 GRANTED = ('2026-12-29T15:40:59-07:00 pop-os NetworkManager[1257]: <info>  [1798584059.2210] audit: '
-           'op="connection-deactivate" uuid="bb40a6c3-9edf-494c-b194-27fff9ce64a0" name="System76" pid=6586 '
+           'op="connection-deactivate" uuid="bb40a6c3-9edf-494c-b194-27fff9ce64a0" name="TestNet" pid=6586 '
            'uid=1000 result="success"')
 
 
@@ -63,7 +63,7 @@ class TestTheSplit:
     def test_the_asking_process_is_kept_because_it_says_who_acted(self):
         parsed = network.parse_journal_deactivations(REQUEST)
         found = parsed["requested"][0]
-        assert found.get("name") == "System76" and found.get("pid") == "4282" and found.get("uid") == "1000", found
+        assert found.get("name") == "TestNet" and found.get("pid") == "4282" and found.get("uid") == "1000", found
         assert found.get("uid") == "1000", ("uid 1000 is the desktop session's COSMIC Settings: this proves the "
                                             "request came from the GUI, not from the harness's own commands")
 

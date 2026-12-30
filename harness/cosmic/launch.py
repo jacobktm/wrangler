@@ -4,7 +4,7 @@ Why this module exists at all, measured on 10.17.91.235 (26.04) on 2026-12-29: a
 Settings window with `setsid nohup cosmic-settings &` from an ssh command, clicked the Wi-Fi row's
 `Disconnect`, and the box kept its connection.  NetworkManager's own audit line said why:
 
-    audit: op="connection-deactivate" uuid="bb40..." name="System76" pid=6048 uid=1000 result="fail"
+    audit: op="connection-deactivate" uuid="bb40..." name="TestNet" pid=6048 uid=1000 result="fail"
            reason="Not authorized to deactivate connections"
 
 The same click by a window the person opened themselves, three minutes later, was granted:

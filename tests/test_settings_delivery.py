@@ -97,11 +97,11 @@ class TestThePushedFileIsPrivate:
         hubworker.subprocess.run = ran
         try:
             record = hubworker.push_dut_config("system76@10.17.90.120",
-                                               {"network": {"ssid": "System76", "psk": "supersecretkey"}})
+                                               {"network": {"ssid": "TestNet", "psk": "not-a-real-key-one"}})
         finally:
             hubworker.subprocess.run = real
         text = json.dumps(record, sort_keys=True)
-        assert "supersecretkey" not in text, "the record leaks the passphrase it was describing"
+        assert "not-a-real-key-one" not in text, "the record leaks the passphrase it was describing"
 
 
 class TestAnEmptySectionSaysWhoFailed:
@@ -111,7 +111,7 @@ class TestAnEmptySectionSaysWhoFailed:
 
         written = pathlib.Path("/tmp/opencode/pinned-box-config.json")
         written.parent.mkdir(parents=True, exist_ok=True)
-        written.write_text(json.dumps({"network": {"ssid": "System76", "psk": "hunter2hunter2"},
+        written.write_text(json.dumps({"network": {"ssid": "TestNet", "psk": "not-a-real-key-two"},
                                        "llm": {"provider": "ollama"}, "empty": {}}))
         written.chmod(0o600)
         real = dutconfig._config_path
@@ -123,7 +123,7 @@ class TestAnEmptySectionSaysWhoFailed:
         assert report["exists"] is True
         assert "network" in report["sections"] and "llm" in report["sections"], report
         assert report["mode"] == "0o600", report
-        assert "hunter2hunter2" not in json.dumps(report), "the provenance report carries a value"
+        assert "not-a-real-key-two" not in json.dumps(report), "the provenance report carries a value"
 
     def test_a_world_readable_settings_file_is_a_finding_on_its_own(self):
         from harness.config import config as dutconfig

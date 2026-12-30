@@ -49,7 +49,7 @@ settings were the box's, not the hub's.
   "screenshot_tool": "gnome-dotool",
   "network": {
     "ssid": "TestNet",
-    "psk": "at-least-8-characters",
+    "psk": "example-not-a-real-key",
     "interface": "wlp192s0"
   }
 }
@@ -58,6 +58,16 @@ settings were the box's, not the hub's.
 `screenshot_tool` is optional: omit it and the backend is chosen from
 `XDG_CURRENT_DESKTOP` - `cosmic-screenshot` for COSMIC, `gnome-dotool` for
 GNOME. The valid values are exactly those two.
+
+**`TestNet` and `example-not-a-real-key` above are placeholders, not this lab's network.**  A real name and a real key
+are typed once on the hub's Settings page, live only in the hub's 0600 store, and reach a box only inside the 0600 push
+this section describes.  Nothing in this repository holds either one, in code, fixtures, docs or a checklist: the
+synthetic spellings exist so the offline pins can still exercise the shapes that matter (a neighbour whose name starts
+with the named network, a name the page reads across two words, a name with an underscore, a hidden network with no
+name at all).  `scripts/check_staged_secrets.py` enforces it at commit time: it refuses a credential literal that does
+not say it is a fixture, a hex run shaped like a digest of one, a command that forces a radio scan, and any staged line
+carrying a value the hub currently holds - those values are fetched from the hub when the check runs and are never
+listed in this file, because a denylist of secrets is a copy of them.
 
 `network` is the network the Network & wireless checklist item is allowed to disconnect from, and the key for
 getting back onto it.  Normally you set it on the hub's Settings page - these are hub fields (`network.ssid`,

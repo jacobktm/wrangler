@@ -132,7 +132,7 @@ class TestTheRunPageTellsTheTruth:
                             "port": 8002, "model": "qwen3.6-35b", "note": "pushed"},
                 profile={"profile": "10.17.90.120", "host_overrides": ["llm.strata.model"]})
         html = run(store, "10.17.90.120", "r1")
-        assert "ab12cd34ef56ab12" in html and "llm.strata.model" in html
+        assert "ab12cd34ef56ab12" in html and "llm.strata.model" in html  # hygiene: allow - a made-up build id
         assert "universal defaults" in html
 
     def test_a_run_whose_record_cannot_be_read_so_says_so(self, store):
@@ -440,9 +440,9 @@ class TestTheSettingsModelIsVisible:
 class TestTheRestOfTheHub:
     def test_jobs_never_render_a_password(self, store):
         store.create_job({"id": "job-1", "host": "10.17.90.120", "suite": "cosmic-settings",
-                          "password": "hunter2", "state": "done"})
+                          "password": "not-a-real-key", "state": "done"})
         html = jobs(store)
-        assert "hunter2" not in html and "job-1" in html
+        assert "not-a-real-key" not in html and "job-1" in html
 
     def test_a_live_job_refreshes_and_a_finished_one_does_not(self, store):
         store.create_job({"id": "job-2", "host": "10.17.90.120", "state": "running"})

@@ -133,10 +133,10 @@ class TestHowTheJobAsksForRoot:
     def test_a_box_that_asks_for_a_passphrase_gets_it_on_stdin_not_in_the_command(self):
         command, stdin = worker._privileged_command(["immutable", "create", "@base", "@campaign"],
                                                     {"privileged": False, "root_access": {"mode": "x"}},
-                                                    {"GUI_TESTING_SSH_PASSWORD": "hunter2"})
-        assert command.startswith("sudo -S -p '' ") and "hunter2" not in command, \
+                                                    {"GUI_TESTING_SSH_PASSWORD": "not-a-real-key"})
+        assert command.startswith("sudo -S -p '' ") and "not-a-real-key" not in command, \
             "a passphrase in a command line sits in the box's process list for the whole plan"
-        assert stdin == "hunter2\n"
+        assert stdin == "not-a-real-key\n"
 
     def test_a_box_that_needs_a_passphrase_the_job_does_not_have_refuses(self):
         command, reason = worker._privileged_command(["immutable", "create", "@base", "@campaign"],

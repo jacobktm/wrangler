@@ -5,7 +5,7 @@ Measuring the uplinks NetworkManager has - not what the lab's cables looked like
     $ nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev
     lo:loopback:unavailable:
     enp193s0:ethernet:unavailable:
-    wlp192s0:wifi:connected:System76
+    wlp192s0:wifi:connected:TestNet
 
 One connected device, and it is the radio.  That is the whole reason the box went dark on 2026-12-29: the forget
 step succeeded, the join step did not, and there was no second route left for the hub to come back on.  The old
@@ -119,10 +119,10 @@ def credential_verdict(matches: bool, readable: bool, proven: bool | None, has_b
     password that was fine, once about a box whose profile disagrees and once about a box that could not answer:
 
     * ``proven`` - a connect with this password was **witnessed on this box**.  Nothing else matters.  Measured
-      2026-12-30 on 10.17.90.120: `nmcli --ask device wifi connect System76` answered
+      2026-12-30 on 10.17.90.120: `nmcli --ask device wifi connect TestNet` answered
       `Device 'wlp131s0f0' successfully activated with '83344eb9-…'`.
     * ``matches`` - this box's own saved profile holds the same characters.  Good supporting evidence: it was measured
-      true on both lab boxes once the secret was read as root (10 characters, sha256 `695b2aec2a32`).
+      true on both lab boxes once the secret was read as root (10 characters, sha256 `<digest not recorded here>`).
     * unreadable - the box could not say.  **Not** a mismatch: as a caller that may not read a system profile's
       secret, `nmcli` answers the literal `<hidden>`, eight characters, and measuring that produced a false note.
     * readable and different - the saved profile is stale or belongs to another access point with this name.  Worth

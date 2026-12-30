@@ -276,9 +276,12 @@ def page(title: str, body: str, *, subtitle: str = "", current: str = "",
     brand = '<a class=brand href="/" aria-current="page" >Dashboard</a>' if current == "/" else \
             '<a class=brand href="/">Dashboard</a>'
     head = f"<meta http-equiv=refresh content='{refresh}'>" if refresh else ""
+    #: The tab title carries no lab identity: this hub's own settings name a Wi-Fi network whose name is the same word
+    #: the vendor's products are called, and anything written into this repository - a page title included - has to be
+    #: safe to publish.  "GUI testing hub" says what the page is without repeating something that is also an SSID.
     return f"""<!doctype html>
 <html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
-<title>{esc(title)} · System76 GUI testing hub</title><style>{CSS}</style>{head}
+<title>{esc(title)} · GUI testing hub</title><style>{CSS}</style>{head}
 <body>
 <header class=top><div class=bar>
   {brand}<nav class=main>{"".join(groups)}</nav>

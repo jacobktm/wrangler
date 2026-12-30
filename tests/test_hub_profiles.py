@@ -73,17 +73,17 @@ class TestDefaultsAndDifferences:
         write one - which is how this item's per-box Wi-Fi interface got stuck.  Pins that only pass clean field
         names cannot see it, so this one passes the field the form actually posts.
         """
-        document = {"defaults": {"network": {"ssid": "System76", "psk": "abcdefghij"}}, "hosts": {}}
+        document = {"defaults": {"network": {"ssid": "TestNet", "psk": "not-a-real-key"}}, "hosts": {}}
         saved, errors = hubconfig.validate_host(document, "10.17.91.235",
-                                                {"host": "10.17.91.235", "network.ssid": "System76",
-                                                 "network.psk": "abcdefghij", "network.interface": "wlp192s0"})
+                                                {"host": "10.17.91.235", "network.ssid": "TestNet",
+                                                 "network.psk": "not-a-real-key", "network.interface": "wlp192s0"})
         assert not errors, errors
         assert hubconfig.overrides_for(saved, "10.17.91.235") == {"network": {"interface": "wlp192s0"}}, saved
 
     def test_a_key_that_is_not_a_setting_is_still_refused(self):
         """The fix drops the form's own carrier field, not the guard that catches a mistyped setting name."""
         document = {"defaults": {"llm": {"timeout": "300"}}, "hosts": {}}
-        _, errors = hubconfig.validate_host(document, "10.17.91.235", {"network.ssidn": "System76"})
+        _, errors = hubconfig.validate_host(document, "10.17.91.235", {"network.ssidn": "TestNet"})
         assert errors and "not a setting this hub knows" in errors[0], errors
 
     def test_an_override_removed_from_a_host_makes_it_follow_the_default_again(self):

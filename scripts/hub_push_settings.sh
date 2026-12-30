@@ -7,7 +7,7 @@
 # (`scripts/lab-run.sh`) deploys code, arms the box and starts the suite, and none of that delivers settings.  Measured
 # on 2026-12-30 on 10.17.90.120: the box still had the `config.json` `setup.sh` wrote on 2026-12-29, with no `network`
 # section, and checklist item 1 skipped with "this hub has not named a network for the item" - a sentence that blamed
-# the hub for a decision it had already made.  The hub had named `System76` and held its key; the box had never been
+# the hub for a decision it had already made.  The hub had named `TestNet` and held its key; the box had never been
 # told.
 #
 # Nothing here runs on the workstation that holds the values: the store lives on the hub (mode 0600) and the push runs

@@ -58,7 +58,7 @@ class Service:
                 "service_answer": "b false", "asked": True, "note": ""}
 
 
-def armed(monkeypatch, workflow: SpyWorkflow, service: Service, *, password: str = "hunter2") -> SpyWorkflow:
+def armed(monkeypatch, workflow: SpyWorkflow, service: Service, *, password: str = "not-a-real-key") -> SpyWorkflow:
     monkeypatch.setattr(module.keyring, "locked", service.locked)
     monkeypatch.setattr(module.keyring, "unlock", service.unlock)
     monkeypatch.setattr(module, "login_config", lambda: {"password": password} if password else {})
