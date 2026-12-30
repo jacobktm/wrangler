@@ -16,6 +16,8 @@ Nothing here touches a box: every `nmcli` answer is the text measured from one, 
 """
 from __future__ import annotations
 
+import ast
+
 from pathlib import Path
 
 from harness.cosmic import network as net
@@ -79,7 +81,8 @@ def answers(monkeypatch, devices: str = DEVICES, routes: str = ROUTE, permission
     """Replay the lab's read-only answers through `run_witness`, so the parsers get the real strings."""
     table = [("dev wifi list", SCAN), ("-f DEVICE,TYPE,STATE,CONNECTION dev", devices),
              ("connection show --active", ACTIVE), ("ip route show default", routes),
-             ("general permissions", permissions), ("-f NAME,TYPE connection show", PROFILES)]
+             ("general permissions", permissions), ("-f NAME,TYPE connection show", PROFILES),
+             ]
 
     def fake(command: str, *, timeout: float = 60.0) -> dict:
         for needle, stdout in table:
@@ -445,9 +448,9 @@ class TestTheRootGrantStaysNarrow:
 class TestTheSavedProfileIsTheLastWayHome:
     """The rejoin ladder's last rung is the profile copy - and only if one was taken.
 
-    Both other rungs need the hub to hold a key this access point accepts, and the lab's two boxes were measured
-    holding different keys for the same SSID.  A saved keyfile carries the network's own secret, so it works when the
-    hub's is wrong, and it needs nobody at a screen.  It is tried last, and never claimed when absent.
+    Both other rungs need the hub to hold a key this access point accepts, and nothing earlier proves it does.  A
+    saved copy carries the network's own secret, so it works when the hub's is wrong, and it needs nobody at a screen.
+    It is tried last, and never claimed when absent.
     """
 
     def _no_connect_anyway(self, monkeypatch):
@@ -494,3 +497,50 @@ class TestTheSavedProfileIsTheLastWayHome:
         report = net.rejoin()
         last = report["attempts"][-1]
         assert last["ok"] is False and "no backup of 'System76' was taken" in last["answer"], last
+
+
+class TestTheCopyIsTakenBeforeTheClickThatNeedsIt:
+    """A profile can only be copied while it still exists, so the copy has to be the first thing the run does.
+
+    The 2026-12-29 incident was survivable only because someone could walk to the box.  The rung that does not need
+    that - a copy of the profile, put back and brought up again - exists for one moment before a forget, and a test
+    that clicks `Forget` first has already thrown the way away.  Taking the copy was measured on 10.17.90.120 on
+    2026-12-30: that box has no profile **file** to copy (`/etc/NetworkManager/system-connections` is empty; the
+    profile lives in `/etc/netplan/90-NM-83344eb9-….yaml`), so the helper asks NetworkManager for its own settings and
+    writes them in keyfile form - 299 bytes at mode 0600, holding the network's 10-character passphrase.
+
+    These pins are about ordering in the item's own source, because the step itself needs a desktop and a live
+    NetworkManager, and an ordering rule that nothing checks is a rule that quietly stops holding.
+    """
+
+    def test_the_forget_test_copies_the_profile_before_it_opens_anything(self):
+        """Scoped to the one test that deletes anything: an ordering check across the whole file proves nothing.
+
+        The first draft of this pin searched the module for `open_row_menu(` and found the *other* test's call, so it
+        compared a position in one test against a position in another and passed whatever the code did.
+        """
+        module = ast.parse((REPO / "tests/cosmic-settings/test_network_disconnect_rejoin.py").read_text())
+        body = next(node for node in module.body
+                    if isinstance(node, ast.FunctionDef) and node.name == "test_forgetting_a_network_and_joining_again")
+        calls = [(node.lineno, ast.unparse(node.func)) for node in ast.walk(body) if isinstance(node, ast.Call)]
+        copy_line = [line for line, func in calls if func.endswith("network.back_up")]
+        assert copy_line, "the test that forgets a network never copies its profile"
+        first_click = min(line for line, func in calls
+                          if func.endswith(("open_row_menu", "press_row_item", "confirm_dialog")))
+        assert max(copy_line) < first_click, (f"the profile is copied on line {max(copy_line)}, after the first "
+                                              "click on an already-deletable profile")
+
+    def test_a_box_on_one_route_is_refused_when_the_copy_did_not_happen(self):
+        source = (REPO / "tests/cosmic-settings/test_network_disconnect_rejoin.py").read_text()
+        assert "wlan_only" in source and 'not saved["has"]' in source, \
+            "the copy's absence is assumed to be noticed, but nothing in the test looks at it"
+
+    def test_the_copy_is_recorded_where_a_person_can_see_it(self):
+        source = (REPO / "tests/cosmic-settings/test_network_disconnect_rejoin.py").read_text()
+        assert 'step="profile-backup"' in source, "a copy nobody recorded is a copy that did not happen"
+
+    def test_the_helper_writes_keyfile_text_rather_than_copying_whatever_it_finds(self):
+        """The profile's bytes are not portable: on Ubuntu the profile is a netplan file, not a keyfile."""
+        assert "_keyfile_text" in (REPO / "harness/reboot/helper.py").read_text()
+        assert "system-connections" in (REPO / "harness/reboot/helper.py").read_text(), \
+            "the keyfile directory is still tried first, which is where the other case lives"

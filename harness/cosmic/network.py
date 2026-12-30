@@ -32,6 +32,7 @@ test.  Root is the rescue, never the claim.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -41,11 +42,13 @@ from typing import Any
 
 from harness.config.config import network_config
 from harness.cosmic.launch import USER_MANAGER_PREFIX
-from harness.cosmic.reach import (ALLOW_WLAN_ONLY, may_cut_the_only_uplink,
+from harness.cosmic.reach import (ALLOW_WLAN_ONLY, PROVE_KEY, credential_verdict,
+                           may_cut_the_only_uplink,
                            single_route_needs_backup)
 from harness.cosmic.reach import reachability as reach_state
 from harness.cosmic.state import run_witness
 from harness.reboot.helper import (priv_network_backup, priv_network_backups, priv_network_check,
+                           priv_network_compare_key,
                            priv_network_rejoin, priv_network_restore)
 
 __all__ = ["configured_network", "visible", "device_states", "uplink", "saved_profiles", "permissions",
@@ -209,6 +212,84 @@ def backup_profile_name(ssid: str = "") -> str:
     return str(configured_network().get("profile") or ssid or "")
 
 
+#: What NetworkManager prints instead of a secret it will not hand to this caller.  Both spellings have been seen.
+HIDDEN_PLACEHOLDERS = ("<hidden>", "--", "")
+
+
+def credential_answer(profile: str, psk: str, *, timeout: float = 30.0) -> dict[str, Any]:
+    """Ask this box whether its own saved profile uses the password in the settings.
+
+    The question is asked of the root helper, for two reasons measured on 2026-12-30.  A system profile's secret is
+    readable only to root: as the test user, nmcli answers the literal `<hidden>`, and a script that measured that
+    eight-character word as a passphrase invented a key this lab never had.  And the answer is not something to carry
+    around: the helper compares the two passwords where both are readable and sends back a sentence about lengths, so
+    no secret and no digest of one reaches a hub, a bundle or a log.
+
+    Three answers, kept separate on purpose - `matches`, `differs`, `unknown`.  A profile that differs may simply be
+    stale, and a profile nobody can read says nothing at all; either way the settings' password has then not been
+    *proven*, which is a different claim from it being wrong.
+    """
+    if not profile or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$", profile):
+        return {"matches": False, "readable": False, "answer": "",
+                "note": f"{profile!r} is not a profile name this harness will ask about"}
+    rc, output = priv_network_compare_key(profile, psk)
+    answer = (output or "").strip()
+    if rc == 0:
+        return {"matches": True, "readable": True, "answer": answer[:300], "note": ""}
+    if rc == 3:
+        return {"matches": False, "readable": True, "answer": answer[:300], "note": ""}
+    return {"matches": False, "readable": False, "answer": answer[:300],
+            "note": answer[:300] or f"the helper answered rc={rc} and said nothing"}
+
+
+def prove_credentials(ssid: str = "", psk: str = "", device: str = "") -> dict[str, Any]:
+    """Prove the settings' password on this box the only way that means anything: try it.
+
+    Written after the opposite mistake.  Comparing the hub's password with the secret in a box's saved profile found
+    they differed, and that was treated as the password being wrong - on a box where the very same password had just
+    activated the interface.  A saved profile is not an oracle: it can be stale.  What settles the question is a
+    connect, and a connect is safe to attempt **while the box is already connected** to that network: a wrong key
+    fails and leaves the existing connection alone.  Measured 2026-12-30 on 10.17.90.120:
+
+        $ nmcli --ask device wifi connect System76      # the settings' password on stdin
+        Device 'wlp131s0f0' successfully activated with '83344eb9-…'.
+
+    The key goes to the helper as one stdin line, never as an argument, exactly as on the rejoin rungs.
+    """
+    settings = configured_network()
+    ssid = ssid or settings.get("ssid", "")
+    psk = psk or settings.get("psk", "")
+    device = device or settings.get("interface", "")
+    if not ssid or not psk:
+        return {"proven": False, "attempted": False,
+                "note": "the settings name no password (`network.psk`), so there is nothing to prove"}
+    before = wait_until_connected(device=device, timeout=5.0)
+    rc, output = priv_network_rejoin(ssid, psk, device=device)
+    after = wait_until_connected(device=device, timeout=25.0)
+    proven = rc == 0 and after["connected"]
+    return {"proven": proven, "attempted": True, "rc": rc, "answer": (output or "")[:200],
+            "was_connected": before["connected"], "connected_after": after["connected"],
+            "note": ("the access point took the settings' password" if proven else
+                     f"the connect with the settings' password failed (rc={rc}): the key is wrong for this access "
+                     "point, or the network is not reachable right now")}
+
+
+def credential_state(ssid: str = "", psk: str = "") -> dict[str, Any]:
+    """Can this box be rejoined with the password in the settings?  Asked of the box, before anything is deleted.
+
+    A wrong key is invisible until the join that needs it - by which time the profile that held the right one has been
+    forgotten - so the box is asked first.  Nothing about the product is claimed here: this is a statement about the
+    settings and this access point.
+    """
+    settings = configured_network()
+    ssid = ssid or settings.get("ssid", "")
+    psk = psk or settings.get("psk", "")
+    profile = backup_profile_name(ssid) or ssid
+    answer = credential_answer(profile, psk)
+    return {"profile": profile, "matches": answer["matches"], "readable": answer["readable"],
+            "answer": answer["answer"], "note": answer["note"], "held_length": len(psk)}
+
+
 def backup_state(profile: str = "") -> dict[str, Any]:
     """Whether the profile that a forget would delete is safely copied somewhere a forget cannot reach.
 
@@ -236,7 +317,10 @@ def back_up(profile: str) -> dict[str, Any]:
     """
     rc, output = priv_network_backup(profile)
     after = backup_state(profile)
-    return {"requested": rc == 0, "answer": (output or f"helper backup rc={rc}")[:300], **after}
+    #: The copy command's sentence and the listing's answer are different things, and the first is the one that names
+    #: where the copy came from - the profile's file, or NetworkManager's own settings.  Spreading `after` over a key
+    #: called `answer` erased it, which is how a run loses the line that explains what it saved.
+    return {"requested": rc == 0, "copy_answer": (output or f"helper backup rc={rc}")[:300], **after}
 
 
 def rejoin_paths() -> dict[str, Any]:
@@ -258,10 +342,14 @@ def rejoin_paths() -> dict[str, Any]:
     paths = [{"how": "nmcli as the test user", "ok": allowed, "evidence": why},
              {"how": "the harness helper, through the run's sudoers grant", "ok": helper_ok,
               "evidence": check_out or f"helper check rc={check_rc}"},
-             {"how": "a saved profile keyfile, loaded back with `nmcli connection load`", "ok": False,
+             {"how": "the saved profile copy: load it back, or rebuild the profile from it", "ok": False,
               "proven": False,
-              "evidence": f"backups on this box: {(backups[1] or '').strip()[:200] or 'none'}; this rung has never "
-                          "been measured end to end, so it is listed and never counted as a way back by itself"}]
+              "evidence": f"backups on this box: {(backups[1] or '').strip()[:200] or 'none'}; taking the copy and "
+                          "rebuilding a profile from it were both measured on 10.17.90.120 on 2026-12-30 (299 bytes "
+                          "written at 0600 from NetworkManager's own settings, because that box keeps no profile "
+                          "file - the profile lives in /etc/netplan/90-NM-83344eb9-….yaml - and a throwaway profile "
+                          "rebuilt from those settings activated successfully).  What has not been measured is using "
+                          "it after a real forget, so this rung is listed and never counted as a way back by itself"}]
     return {"ok": any(path["ok"] for path in paths), "paths": paths,
             "note": "" if any(path["ok"] for path in paths) else
             "no way back in on this box: the run is not armed (no sudoers grant), and NetworkManager refuses this "
@@ -295,6 +383,7 @@ def guard(ssid: str = "", psk: str = "", device: str = "", *, destructive: bool 
     psk = psk or settings.get("psk", "")
     device = device or settings.get("interface", "")
     reasons: list[str] = []
+    notes: list[str] = []
     if not ssid:
         reasons.append("this hub has not named a network for the item (`network.ssid` is empty), so nothing here "
                        "can be evidence about connecting to one")
@@ -318,13 +407,39 @@ def guard(ssid: str = "", psk: str = "", device: str = "", *, destructive: bool 
                                        destructive=destructive, allowed=allowed)
     if not may:
         reasons.append(why)
-    #: A single-route box may still be asked, but only with the profile saved aside first - the rung that does not
+    #: Is the password in the settings the one this access point takes?  A saved profile is not an oracle: the lab's
+    #: own notes about "different keys" were two mis-readings of `nmcli` text, and the same box's profile, read as
+    #: root, holds the same 10-character password as the hub's settings.  So the box is asked, a placeholder counts as
+    #: no answer, and what makes an unproven password survivable is the copy taken before the forget.
+    credentials = credential_state(ssid, psk)
+    if destructive and ssid and not credentials["matches"] and os.environ.get(PROVE_KEY, "") == "1":
+        #: Not known yet, so prove it the only way that means anything: try it, on a box already on that network,
+        #: where a wrong key can only fail.
+        proof = prove_credentials(ssid, psk, device)
+        credentials["proven"] = proof["proven"]
+        credentials["proof"] = proof
+    else:
+        credentials.setdefault("proven", None)
+    #: A single-route box may still be asked, but only with the profile saved aside first    #: A single-route box may still be asked, but only with the profile saved aside first - the rung that does not
     #: depend on ssh, on the desktop, or on the hub holding the right key.
     saved = backup_state(backup_profile_name(ssid))
     needed, why = single_route_needs_backup(allowed=allowed, wlan_only=reach.get("wlan_only", False),
                                             has_backup=saved["has"])
     if destructive and allowed and reach.get("wlan_only") and not needed:
         reasons.append(why)
+    #: The credential verdict is asked after the backup listing on purpose: whether an unproven password is a note or
+    #: a refusal depends on whether a way back exists that does not use that password.
+    level, key_why = credential_verdict(credentials["matches"], credentials["readable"], credentials.get("proven"),
+                                        saved["has"])
+    credentials["verdict"] = level
+    #: The box's own sentence travels with the verdict.  Every wrong thing said about this lab's network key came
+    #: from a person reading a tool's output instead of keeping the tool's answer, so the answer is carried verbatim
+    #: into the bundle next to the conclusion drawn from it.
+    said = f"  (the box said: {credentials['answer']})" if credentials.get("answer") else ""
+    if destructive and ssid and level == "refuse":
+        reasons.append(f"the settings' password cannot be relied on for {ssid!r} on this box: {key_why}{said}")
+    elif destructive and ssid and level == "note":
+        notes.append(f"{key_why}{said}")
     paths = rejoin_paths()
     if destructive and not paths["ok"]:
         reasons.append(paths["note"])
@@ -338,7 +453,7 @@ def guard(ssid: str = "", psk: str = "", device: str = "", *, destructive: bool 
                                                                                      else ""),
             "radios": radios, "scan": {row["ssid"]: row["signal"] for row in seen["networks"]},
             "active": active, "rejoin_paths": paths, "detached": detached(), "reach": reach,
-            "backup": saved}
+            "backup": saved, "credentials": credentials, "notes": notes}
 
 
 def _connect_attempt(ssid: str, psk: str, device: str) -> dict[str, Any]:
@@ -385,9 +500,9 @@ def rejoin(ssid: str = "", psk: str = "", device: str = "", *, budget_s: float =
         rc, output = priv_network_rejoin(ssid, psk, device=device)
         attempts.append({"how": "harness helper", "rc": rc, "ok": rc == 0, "answer": output[:300]})
     if not any(attempt["ok"] for attempt in attempts):
-        #: The connect paths need the hub to hold the right key.  It can be wrong - the lab's two boxes were measured
-        #: holding different keys for the same SSID - and when it is, the profile copy is the only thing left that
-        #: carries the real secret.  Last rung, and it only exists if a backup was taken first.
+        #: The connect paths need the hub to hold a key this access point accepts, and nothing earlier proves it does.
+        #: When it does not, the profile copy is the only thing left that carries the network's real secret.  Last rung,
+        #: and it only exists if a backup was taken first.
         profile = backup_profile_name(ssid)
         saved = backup_state(profile)
         if saved["has"]:

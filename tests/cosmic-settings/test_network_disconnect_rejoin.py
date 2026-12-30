@@ -174,6 +174,19 @@ def test_forgetting_a_network_and_joining_again(settings, artifacts):
     """
     ssid, psk, device = _ready(settings, artifacts, "network.forget_and_join_again")
     item_id = "network.forget_and_join_again"
+
+    #: **Before the first click**: a profile can only be copied while it still exists, and the copy is the one way
+    #: home that survives both a lost passphrase and a hub holding a key this access point will not take (measured
+    #: 2026-12-30: this box's saved profile holds different characters from the hub's settings, and the hub's key has
+    #: never been attempted here).  `guard()` already refuses a single-route box with no copy; on any box the copy is
+    #: taken anyway, because the item is the one that deletes the original.
+    profile = network.backup_profile_name(ssid)
+    saved = network.back_up(profile)
+    artifacts.save_detection(item_id, "detect", {"profile": profile, **saved}, step="profile-backup")
+    if not saved["has"] and network.reach_state()["wlan_only"]:
+        pytest.skip(f"{ssid!r}'s profile could not be copied aside and this box's only route is that network: "
+                    f"{saved['copy_answer']}")
+
     before = network.saved_profiles()
     if ssid not in before:
         pytest.skip(f"{ssid!r} has no saved profile (profiles: {before}), so there is nothing to forget and the "

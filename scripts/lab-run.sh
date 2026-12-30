@@ -204,6 +204,15 @@ if [[ "${RUN_DESTRUCTIVE_TESTS:-0}" == "1" && "${ARGS}" == *"test_network_discon
     echo "### item 1 will be REFUSED by the guard on a Wi-Fi-only box (no second route)."
     echo "### plug in a cable, or re-run with GUI_TESTING_ALLOW_WLAN_ONLY=1 and someone at the box."
   fi
+  #: Same discipline for the second opt-in: this script forwards only what the caller asked for.  "Attempt to prove
+  #: the network password" is an action on the network, not a reading of it, and a run that takes actions nobody
+  #: asked for is how a box ends up off the network for a reason no one can name.
+  if [[ "${GUI_TESTING_PROVE_NETWORK_KEY:-0}" == "1" ]]; then
+    EXTRA_ENV="${EXTRA_ENV} export GUI_TESTING_PROVE_NETWORK_KEY=1;"
+    echo "### the guard attempts a connect with the hub's password first, and refuses if that fails"
+  else
+    echo "### the hub's password is NOT attempted first: GUI_TESTING_PROVE_NETWORK_KEY=1 asks for that"
+  fi
 fi
 echo "### $HOST: starting ${ARGS} detached"
 # Two pytest processes on one desktop is not two runs, it is one wrecked run: measured 2026-12-28 with

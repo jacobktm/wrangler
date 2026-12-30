@@ -38,6 +38,7 @@ virtualenv.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import os
 import pwd
@@ -959,8 +960,12 @@ def cmd_network(action: str, payload_text: str = "") -> tuple[int, str]:
             return 1, "network check: this box has no nmcli, so no rejoin is possible\n"
         return 0, (f"network check: uid={os.getuid()} nmcli={nmcli}\n"
                    "would run: nmcli --ask device wifi connect <ssid> [ifname <device>], key on stdin\n")
+    if action == "inspect":
+        return cmd_network_inspect(payload_text)
+    if action == "compare-key":
+        return cmd_network_compare_key(payload_text)
     if action != "rejoin":
-        return 2, "network expects check|rejoin\n"
+        return 2, "network expects check|rejoin|inspect|compare-key\n"
     try:
         payload = json.loads(payload_text or "{}")
     except ValueError:
@@ -990,6 +995,167 @@ def cmd_network(action: str, payload_text: str = "") -> tuple[int, str]:
     body = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
     header = f"$ {' '.join(command)}   (the key went on stdin)\n"
     return (0, header + body + "\n") if result.returncode == 0 else (1, header + body + "\n")
+
+
+#: The settings this helper is willing to carry into a backup, and the order it writes them in.  Everything else
+#: NetworkManager reports is either runtime state (`connection.timestamp`, `802-11-wireless.seen-bssids`) or a
+#: default the daemon fills in again on its own, so copying it would only add ways to be subtly wrong.
+BACKUP_SETTINGS = (
+    "connection.id", "connection.uuid", "connection.type", "connection.interface-name", "connection.autoconnect",
+    "802-11-wireless.ssid", "802-11-wireless.mode",
+    "802-11-wireless-security.key-mgmt", "802-11-wireless-security.auth-alg", "802-11-wireless-security.psk",
+    "ipv4.method", "ipv6.method",
+)
+
+#: Fields whose value is a secret: their value is never written to an answer, only a length and a digest.  The
+#: digest is what lets the harness notice that the password in its settings is not the one this box already uses.
+SECRET_SETTINGS = ("802-11-wireless-security.psk", "802-11-wireless-security.leap-password",
+                   "802-1x.password", "802-1x.private-key-password")
+
+#: What NetworkManager prints instead of a secret this caller may not read.  `<hidden>` is eight characters, and
+#: measuring that string as a passphrase on 2026-12-30 produced a false "the box keeps a different key" note.
+HIDDEN_VALUES = ("<hidden>", "--", "")
+
+
+def _profile_fields(name: str) -> tuple[dict[str, str], str]:
+    """Ask NetworkManager, as root, for this profile's settings - and report a placeholder as unreadable.
+
+    `nmcli -t` answers `field:value`, and the field name is not part of the value: both of the false measurements
+    about this lab's network keys came from getting that split wrong (once counting the 28-character field name into
+    the length, once measuring `<hidden>` as if it were a passphrase).  So the split happens here, once, and a
+    placeholder is reported as "cannot read" rather than as a value.
+
+    The values stay in this process: nothing that calls this prints them, and a secret is described by its length and
+    digest instead.
+    """
+    if not PROFILE_ID_RE.match(name):
+        return {}, f"{name!r} is not a profile id this helper will accept"
+    nmcli = shutil.which("nmcli")
+    if not nmcli:
+        return {}, "this box has no nmcli"
+    wanted = ",".join(BACKUP_SETTINGS)
+    try:
+        result = subprocess.run([nmcli, "--show-secrets", "-t", "-f", wanted, "connection", "show", name],
+                                capture_output=True, text=True, timeout=30.0, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        return {}, f"nmcli connection show raised {type(error).__name__}: {error}"
+    if result.returncode != 0:
+        said = " ".join(((result.stderr or "") + " " + (result.stdout or "")).split())[:180]
+        return {}, f"nmcli connection show {name} rc={result.returncode}: {said or 'it said nothing'}"
+    fields: dict[str, str] = {}
+    for line in (result.stdout or "").splitlines():
+        field, found, value = line.partition(":")
+        if found:
+            fields[field.strip()] = value.strip()
+    if not fields:
+        return {}, f"nmcli printed no settings for {name!r}"
+    return fields, ""
+
+
+def _keyfile_text(name: str) -> tuple[str, str]:
+    """This profile's settings as keyfile text, which `nmcli connection load` reads back.
+
+    Why not copy the profile's file: on both lab boxes the profile **is not a file in
+    /etc/NetworkManager/system-connections** at all - that directory is empty and the profile lives in
+    `/etc/netplan/90-NM-<uuid>.yaml`, because Ubuntu's NetworkManager stores its settings in netplan.  Measured on
+    10.17.90.120 on 2026-12-30, where the file scan came back empty on a box with a healthy connection, and
+    `nmcli connection show --format KEYFILE` on that box's nmcli 1.46 answers "no such connection profile".  Asking
+    NetworkManager for its own settings and writing them in keyfile form works whichever backend the box uses, and
+    the text it writes is the documented nm-settings-keyfile(5) shape that `nmcli connection load` accepts.
+    """
+    fields, why = _profile_fields(name)
+    if not fields:
+        return "", why
+    if not fields.get("connection.id"):
+        return "", f"nmcli gave settings for {name!r} with no connection.id, so no keyfile was written"
+    sections: dict[str, list[str]] = {}
+    for setting in BACKUP_SETTINGS:
+        value = fields.get(setting, "")
+        if value in HIDDEN_VALUES:
+            continue
+        if value in ("yes", "no"):
+            #: `nmcli -t` prints booleans as yes/no; a keyfile wants true/false, and NM reads only the second.
+            value = "true" if value == "yes" else "false"
+        section, key = ("connection", setting.split(".", 1)[1]) if setting.startswith("connection.") \
+            else setting.split(".", 1)
+        sections.setdefault(section, []).append(f"{key}={value}")
+    body = "".join(f"[{section}]\n" + "\n".join(lines) + "\n\n" for section, lines in sections.items())
+    if "psk=" not in body:
+        return "", (f"wrote no keyfile for {name!r}: NetworkManager gave no readable psk, so the copy would hold "
+                    "nothing worth loading back")
+    return body, ""
+
+
+def _secret_digest(value: str) -> str:
+    """How a secret is described: enough to compare, not enough to use."""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+
+
+def cmd_network_compare_key(payload_text: str = "") -> tuple[int, str]:
+    """Is the password this caller holds the one this box's own saved profile already uses?
+
+    Asked here rather than out there, for two reasons measured on 2026-12-30.  A system profile's secret is readable
+    only to root - as the test user, nmcli answers the literal `<hidden>`, and a script that measured that string as a
+    passphrase reported a false "8-character key" on a box whose stored password is the same 10-character one the hub
+    holds.  And a digest of a short password is not a safe thing to ship either: `7202269269` is ten digits, and any
+    digest of it can be searched.  So the values never leave this process in either direction: the caller's password
+    arrives on stdin, the box's is read here, and the answer is a sentence about lengths.
+
+    A refusal to answer is reported as unknown, which is not the same as a mismatch.
+    """
+    try:
+        payload = json.loads(payload_text or "{}")
+    except ValueError:
+        return 2, "network compare-key: stdin is not JSON, nothing was compared\n"
+    if not isinstance(payload, dict):
+        return 2, "network compare-key: stdin is not an object, nothing was compared\n"
+    name = str(payload.get("profile") or "")
+    held = str(payload.get("psk") or "")
+    fields, why = _profile_fields(name)
+    if not fields:
+        return 1, f"network compare-key unknown: {why}\n"
+    stored = fields.get("802-11-wireless-security.psk", "")
+    if stored in HIDDEN_VALUES:
+        return 1, (f"network compare-key unknown: {name!r} answers {stored!r} where a password should be "
+                   f"(psk-flags {fields.get('802-11-wireless-security.psk-flags', '?')}), so whether the caller's "
+                   "password matches is unknown, not mismatched\n")
+    if not held:
+        return 1, "network compare-key unknown: the caller offered no password to compare\n"
+    if held == stored:
+        return 0, (f"network compare-key: the caller's password and the one {name!r} already uses are the same "
+                   f"characters (both {len(stored)} long)\n")
+    return 3, (f"network compare-key: they differ - {name!r} holds a {len(stored)}-character password and the caller "
+               f"offered a {len(held)}-character one.  That says the saved profile may be stale or for a different "
+               "access point: only a connect attempt shows whether the caller's password works\n")
+
+
+def cmd_network_inspect(payload_text: str = "") -> tuple[int, str]:
+    """What this box's own saved profile says about the network in the settings - secrets described, never shown.
+
+    This is the question the lab got wrong twice on 2026-12-30 by reading `nmcli` output by hand, and it is the
+    question worth asking **before** a profile is deleted: is the password in the hub's settings the one this access
+    point already uses here?  The helper answers with lengths and digests only, so a comparison can be made without
+    the secret travelling to a hub, a bundle, or a log.
+    """
+    try:
+        payload = json.loads(payload_text or "{}")
+    except ValueError:
+        return 2, "network inspect: stdin is not JSON, nothing was read\n"
+    name = str((payload or {}).get("profile") or "") if isinstance(payload, dict) else ""
+    fields, why = _profile_fields(name)
+    if not fields:
+        return 1, f"network inspect: {why}\n"
+    lines = [f"network inspect: profile={name} (secrets shown as length and digest only)"]
+    for setting in BACKUP_SETTINGS:
+        value = fields.get(setting, "")
+        if setting in SECRET_SETTINGS:
+            if value in HIDDEN_VALUES:
+                lines.append(f"  {setting}: not readable by this caller")
+            else:
+                lines.append(f"  {setting}: length={len(value)} sha256={_secret_digest(value)}")
+        elif value not in HIDDEN_VALUES:
+            lines.append(f"  {setting}={value}")
+    return 0, "\n".join(lines) + "\n"
 
 
 def _profile_source(name: str) -> tuple[Path | None, str]:
@@ -1025,9 +1191,14 @@ def cmd_network_profile(action: str, payload_text: str = "") -> tuple[int, str]:
     Why this exists at all, measured 2026-12-29 on 10.17.91.235: **forgetting a network deletes the profile that holds
     its passphrase**, and on a box whose only route is that network a failed join leaves the machine unreachable to the
     hub *and* to this helper - every existing way back needs ssh.  A rejoin also needs the suite to have been handed
-    the right key, which is a second thing that can be wrong (the lab's two boxes hold different keys for the same
-    SSID).  A saved keyfile answers both: `nmcli connection load` puts the profile back with its secret inside it, and
-    `nmcli connection up` then reconnects with a key the harness never had to hold.
+    the right key, which is a second thing that can be wrong.  A saved copy answers both: it carries the network's own
+    passphrase, and the restore puts the profile back and brings it up with a key the harness never had to hold.
+
+    Both halves were measured on 10.17.90.120 on 2026-12-30, and one assumption did not survive: that box keeps no
+    keyfile on disk (profiles live in ``/etc/netplan/90-NM-<uuid>.yaml``), so ``backup`` asks NetworkManager for the
+    profile's settings and writes them itself; and ``nmcli connection load`` on that text is refused with
+    ``settings: load: no settings plugin could load "…"`` - while nmcli itself answers rc=0 - so ``restore`` rebuilds the
+    profile with ``connection add`` and activates it with ``connection up … passwd-file``.
 
     Actions, all named by profile id, never by path:
 
@@ -1065,39 +1236,110 @@ def cmd_network_profile(action: str, payload_text: str = "") -> tuple[int, str]:
     name = str(payload.get("profile") or "") if isinstance(payload, dict) else ""
     source, why = _profile_source(name)
     if action == "backup":
+        body, why_export = ("", "")
+        if source is not None:
+            try:
+                body = source.read_text(encoding="utf-8", errors="replace")
+            except OSError as error:
+                source, body, why_export = None, "", f"cannot read {source}: {error}"
         if source is None:
-            return 1, f"network backup refused: {why}\n"
+            #: Not a missing profile: a profile this box does not keep as a file.  Ubuntu stores NetworkManager's
+            #: settings in netplan, so the directory scan above can come back empty on a box with a healthy
+            #: connection - measured on 10.17.90.120 on 2026-12-30.  Ask the service instead.
+            body, why_export = _keyfile_text(name)
+            if not body:
+                return 1, f"network backup refused: {why}; and asking NetworkManager for it: {why_export}\n"
+            from_where = f"nmcli settings for {name}"
+        else:
+            from_where = str(source)
         try:
             PROFILE_BACKUP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
             os.chmod(PROFILE_BACKUP_DIR, 0o700)
             saved = PROFILE_BACKUP_DIR / f"{name}.keyfile"
-            text = source.read_text(encoding="utf-8", errors="replace")
             os.umask(0o177)
-            saved.write_text(text, encoding="utf-8")
-            pass
+            saved.write_text(body, encoding="utf-8")
+            os.chmod(saved, 0o600)
         except OSError as error:
             return 1, f"network backup failed: {error}\n"
-        return 0, (f"network backup: {source} -> {saved} ({len(text)} bytes, mode 0600)\n"
+        written = saved.stat().st_size if saved.is_file() else -1
+        return 0, (f"network backup: from {from_where} -> {saved} ({written} bytes, mode 0600)\n"
                    "(contents not shown: a keyfile holds the passphrase in the clear)\n")
     saved = PROFILE_BACKUP_DIR / f"{name}.keyfile"
     if not saved.is_file():
         return 1, (f"network restore refused: no backup of {name!r} at {saved}; back it up **before** the profile is "
                    "deleted, which is the only moment it exists\n")
-    if source is None:
-        why = f"no live profile named {name!r} to bring up (the backup will still be loaded)"
-    else:
-        why = ""
-    outputs = []
-    for command in (["nmcli", "connection", "load", str(saved)], ["nmcli", "connection", "up", name]):
+    steps = []
+
+    def nmcli(*args: str, stdin_text: str | None = None) -> subprocess.CompletedProcess:
+        command = ["nmcli", *args]
         try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=90.0, check=False)
+            result = subprocess.run(command, input=stdin_text, capture_output=True, text=True, timeout=90.0,
+                                    check=False)
         except (OSError, subprocess.SubprocessError) as error:
-            return 1, f"network restore: {command[1]} {command[2]} raised {error}\n"
-        outputs.append(f"$ {' '.join(command)} -> rc={result.returncode} "
-                       f"{((result.stdout or '') + ' ' + (result.stderr or '')).strip()[:200]}")
-        if result.returncode != 0:
-            return 1, "\n".join(outputs) + "\n"
-    return 0, "\n".join(outputs) + (f"\n{why}\n" if why else "\n")
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr=f"{type(error).__name__}: {error}")
+        said = ((result.stdout or "") + " " + (result.stderr or "")).strip()
+        steps.append(f"$ {' '.join(command)} -> rc={result.returncode} {said[:200]}")
+        return result
+
+    def profile_listed() -> bool:
+        rc_out = nmcli("-t", "-f", "NAME", "connection", "show")
+        return any(line.strip() == name for line in (rc_out.stdout or "").splitlines())
+
+    if profile_listed():
+        #: Nothing was lost: the profile is still there, so this is a reconnect and its own secret is on the box.
+        result = nmcli("connection", "up", name)
+        return (0 if result.returncode == 0 else 1), "\n".join(steps) + "\n"
+
+    #: The profile is gone, which is the state a forget leaves behind.  First try loading the copy: on a box whose
+    #: NetworkManager uses the keyfile plugin that puts the profile back exactly as it was.  Measured on
+    #: 10.17.90.120 on 2026-12-30 that this **fails** on Ubuntu, which stores profiles through netplan and logs
+    #: `settings: load: no settings plugin could load "…"`.  Recorded, not treated as fatal.
+    nmcli("connection", "load", str(saved))
+    if profile_listed():
+        result = nmcli("connection", "up", name)
+        return (0 if result.returncode == 0 else 1), "\n".join(steps) + "\n"
+
+    #: So rebuild it from the copy's own settings - the way a person would, with NetworkManager deciding where the
+    #: profile lives on its own backend.  Measured end to end on that box with a throwaway profile: the interface
+    #: activated, the passphrase landed in the rebuilt profile, and a second `connection up` needed no file.
+    #:
+    #: The passphrase is deliberately not in argv: `nmcli --ask connection modify <id> 802-11-wireless-security.psk`
+    #: does not read a value from stdin on this nmcli (measured: `Error: value for … is missing`), so the value goes
+    #: into a 0600 file and NetworkManager reads it with `passwd-file`, which its own error message names.
+    settings = {}
+    for line in saved.read_text(encoding="utf-8", errors="replace").splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            settings[key.strip()] = value.strip()
+    ssid = settings.get("ssid", "")
+    psk = settings.get("psk", "")
+    device = settings.get("interface-name", "")
+    key_mgmt = settings.get("key-mgmt", "wpa-psk")
+    if not ssid or not psk:
+        return 1, ("\n".join(steps) + f"\nnetwork restore failed: the copy of {name!r} holds no ssid or no "
+                                      "password, so there is nothing to rebuild\n")
+    command = ["connection", "add", "type", "wifi", "con-name", name, "ssid", ssid,
+               "802-11-wireless-security.key-mgmt", key_mgmt, "802-11-wireless-security.psk", ""]
+    if device and DEVICE_RE.match(device):
+        command[4:4] = ["ifname", device]
+    result = nmcli(*command)
+    if result.returncode != 0:
+        return 1, "\n".join(steps) + "\nnetwork restore failed: NetworkManager would not create the profile\n"
+    holder = PROFILE_BACKUP_DIR / f".{name}.passwd"
+    try:
+        os.chmod(PROFILE_BACKUP_DIR, 0o700)
+        os.umask(0o177)
+        holder.write_text(f"802-11-wireless-security.psk={psk}\n", encoding="utf-8")
+        os.chmod(holder, 0o600)
+        result = nmcli("connection", "up", name, "passwd-file", str(holder))
+    except OSError as error:
+        return 1, f"\n".join(steps) + f"\nnetwork restore failed writing the secret file: {error}\n"
+    finally:
+        holder.unlink(missing_ok=True)
+    return (0 if result.returncode == 0 else 1), ("\n".join(steps)
+                                                 + "\nnetwork restore: the profile was rebuilt from the copy and "
+                                                   "activated with its own passphrase (`connection load` is refused "
+                                                   "on this box's NetworkManager)\n")
 
 
 def dispatch(action: str, args: Sequence[str], *, stdin_text: str | None = None) -> tuple[int, str]:
@@ -1211,6 +1453,27 @@ def priv_network_rejoin(ssid: str, psk: str, *, device: str = "",
     """Rejoin a network through the helper, with the key on stdin and never in an argument."""
     payload = json.dumps({"ssid": ssid, "psk": psk, "device": device})
     return _invoke_status(["network", "rejoin"], stdin_text=payload, timeout=timeout)
+
+
+def priv_network_compare_key(profile: str, psk: str, *, timeout: float = 30.0) -> tuple[int, str]:
+    """Ask the box whether its own saved profile uses this password.  rc 0 same, 3 different, 1 cannot tell.
+
+    The password travels to the helper on stdin, as it does for `rejoin`, and nothing comes back but a sentence about
+    lengths: neither box's secret, and no digest of one.
+    """
+    payload = json.dumps({"profile": profile, "psk": psk})
+    return _invoke_status(["network", "compare-key"], stdin_text=payload, timeout=timeout)
+
+
+def priv_network_inspect(profile: str, *, timeout: float = 30.0) -> tuple[int, str]:
+    """Ask the helper what this box's own saved profile holds - lengths and digests, never the secret.
+
+    Only root can read a system profile's secret: as the test user nmcli answers `<hidden>`, which is eight
+    characters and was once measured as a passphrase.  So this comparison runs where the secret is readable and comes
+    back described, not carried.
+    """
+    payload = json.dumps({"profile": profile})
+    return _invoke_status(["network", "inspect"], stdin_text=payload, timeout=timeout)
 
 
 def priv_network_backup(profile: str, *, timeout: float = 30.0) -> tuple[int, str]:

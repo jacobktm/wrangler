@@ -22,6 +22,11 @@ from typing import Any
 #: run's environment (`GUI_TESTING_ALLOW_WLAN_ONLY_FORGET=1`) with someone able to reach the box's screen.
 ALLOW_WLAN_ONLY = "GUI_TESTING_ALLOW_WLAN_ONLY_FORGET"
 
+#: Ask the guard to prove the settings' password by attempting a connect on the box before a destructive
+#: network item.  Opt-in because it is an action, not a reading - and the action is harmless on a box that is
+#: already connected to the network in question: a wrong key fails and leaves the connection alone.
+PROVE_KEY = "GUI_TESTING_PROVE_NETWORK_KEY"
+
 
 def carrier_devices(*, timeout: float = 15.0) -> list[dict[str, Any]]:
     """Interfaces with a link, from `ip -br link`, which is the answer that does not depend on NetworkManager."""
@@ -94,6 +99,45 @@ def may_cut_the_only_uplink(active: list[str], others: list[str], *, destructive
                    "second default route - so if the join step fails the box is unreachable to the hub **and** to "
                    "its own rejoin ladder, and only someone at its screen can bring it back.  Run it with a cable "
                    f"or a second route, or set {ALLOW_WLAN_ONLY}=1 to accept that risk knowingly")
+
+
+def credential_verdict(matches: bool, readable: bool, proven: bool | None, has_backup: bool) -> tuple[str, str]:
+    """Whether a destructive network item may rely on the password in the settings: `ok`, `note` or `refuse`.
+
+    Four answers, and they are not interchangeable - mixing them up is what made this rule twice shout about a
+    password that was fine, once about a box whose profile disagrees and once about a box that could not answer:
+
+    * ``proven`` - a connect with this password was **witnessed on this box**.  Nothing else matters.  Measured
+      2026-12-30 on 10.17.90.120: `nmcli --ask device wifi connect System76` answered
+      `Device 'wlp131s0f0' successfully activated with '83344eb9-…'`.
+    * ``matches`` - this box's own saved profile holds the same characters.  Good supporting evidence: it was measured
+      true on both lab boxes once the secret was read as root (10 characters, sha256 `695b2aec2a32`).
+    * unreadable - the box could not say.  **Not** a mismatch: as a caller that may not read a system profile's
+      secret, `nmcli` answers the literal `<hidden>`, eight characters, and measuring that produced a false note.
+    * readable and different - the saved profile is stale or belongs to another access point with this name.  Worth
+      saying out loud, and survivable, because the profile copied aside *before* the forget carries a way back.
+
+    So only the last case without a saved copy is a refusal: with a copy, a join that fails is a failed test, and
+    without one it is a machine nobody can reach.
+    """
+    if proven:
+        return "ok", ("a connect with the settings' password has been witnessed on this box, so the key is proven "
+                      "good for this access point")
+    if matches:
+        return "ok", "the settings' password hashes the same as the one this box's own profile already uses"
+    if not readable:
+        return "note", ("this box could not say what its own saved profile holds, so the settings' password is "
+                        "unproven here - unknown, not wrong"
+                        + ("" if has_backup else "; the profile copy taken first is what makes that survivable"))
+    if has_backup:
+        return "note", ("this box's saved profile holds different characters from the settings' password, so the "
+                        "profile is not evidence about it - and the join after a forget will use the settings' "
+                        "password, which has not been proven on this access point.  A copy of the profile is saved "
+                        "aside, so a join that fails ends with the box brought back, not stranded")
+    return "refuse", ("the settings' password is not proven on this box and its saved profile holds different "
+                      "characters, with no copy of that profile to load back: prove the password first "
+                      "(GUI_TESTING_PROVE_NETWORK_KEY=1 attempts a connect, which cannot strand a box that is "
+                      "already connected) or take the copy the guard asks for")
 
 
 def single_route_needs_backup(allowed: bool, wlan_only: bool, has_backup: bool) -> tuple[bool, str]:

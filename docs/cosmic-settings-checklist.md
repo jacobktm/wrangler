@@ -127,20 +127,48 @@ which the interface is known to offer `Connect` and to need the key is after a *
 item's one-way door - the profile is what held the key - which is why `network.guard()` refuses the whole item unless
 the hub holds the password and a rejoin path is proven.
 
-### Before a second box runs this item: the password has to be *that box's*
+### Asking the box whether the settings' password is its own
 
-`network.guard()` proves a way back exists - the named network, a held password, a working rejoin rung - but it cannot
-know whether the held password is the one this box's access point wants.  Measured on 2026-12-29:
+`network.guard()` proves a way back exists - the named network, a held password, a working rejoin rung - but whether
+the held password is the one this access point wants is a question for the box, and asking it badly produced two false
+answers on 2026-12-30.  Both are on the record here because both were caused by reading a tool's output instead of
+keeping the tool's answer:
 
-| box | where its own `System76` secret lives | length | sha256 (first 12) |
+* `nmcli -t` answers `field:value`.  A script that measured the whole line reported a **37-character key**, which was
+  really `802-11-wireless-security.psk:` (28 characters) plus the value.
+* A caller that is not allowed to read a system profile's secret is answered with the literal `<hidden>` - **eight
+  characters**, sha256 `954b6d7598e6`, verifiable with
+  `python3 -c "import hashlib; print(hashlib.sha256(b'<hidden>').hexdigest()[:12])"`.  Measuring that placeholder as a
+  passphrase produced a confident note that 10.17.90.120 "keeps a different key".  It does not.
+
+What the boxes actually hold, read where a secret is readable - as root, and through the helper's `network
+compare-key` verb, which answers in sentences and never forwards a value or a digest:
+
+| box | its own `System76` secret | length | sha256 (first 12) |
 | --- | --- | --- | --- |
-| 10.17.91.235 (26.04) | `/etc/netplan/90-NM-bb40a6c3-…yaml` | 10 | `695b2aec2a32` - the hub's `defaults.network.psk` |
-| 10.17.90.120 (24.04) | profile `System76`, read back with `nmcli … 802-11-wireless-security.psk` | 37 | `6a112367e018` - **not** the hub's default |
+| 10.17.91.235 (26.04) | `/etc/netplan/90-NM-bb40a6c3-…yaml` | 10 | `695b2aec2a32` |
+| 10.17.90.120 (24.04) | `network compare-key`, and the same netplan file | 10 | `695b2aec2a32` |
 
-So the hub has to carry `hosts."10.17.90.120".network.psk` before item 1 runs on that box.  Otherwise the forget step
-is a one-way door there: the join would fail with the default key, and only a root `nmcli` - or a reboot into an
-overlay that still carries the netplan file - would bring the box home.  Read the value off the box itself, deliver it
-through the hub's settings, and keep it out of every bundle and report: the digests above are what this document keeps.
+Both are the hub's `defaults.network.psk`, so no per-host password is needed for either box, and the answer the box
+gives is the one the harness now uses:
+
+```
+$ printf '{"profile": "System76", "psk": <the settings' password>}\\n' \\
+    | sudo -n /usr/local/libexec/gui-testing-privileged network compare-key
+network compare-key: the caller's password and the one 'System76' already uses are the same characters (both 10 long)
+```
+
+Three answers are kept apart, because collapsing them is what caused the trouble (`credential_verdict` in
+`harness/cosmic/reach.py`): the password is **proven** (a connect with it was witnessed on this box), it **matches**
+this box's saved profile, or it is **unproven** - which includes the box being unable to say, and is never reported as
+a mismatch.  Unproven is a note when a copy of the profile has been taken aside, and a refusal only when it has not:
+the copy, not the diagnosis, is what makes a wrong key survivable.  To turn unproven into proven, run with
+`GUI_TESTING_PROVE_NETWORK_KEY=1`: the guard attempts a connect first, which cannot strand a box that is already
+connected to that network.
+
+A saved profile answering `psk-flags: 0 (none)` says only that the secret lives in the profile's own file.  It says
+nothing about whether the settings' password is right, and a profile can be stale or saved for a different access
+point wearing the same name: only a connect attempt settles that.
 
 **Nothing in this repository holds a network's key.**  The name, the password and which profile to back up are the
 hub's `network.ssid` / `network.psk` / `network.profile` settings - a person enters them once on the settings page and
@@ -235,23 +263,60 @@ not an obstacle to route around: item 1 stays un-runnable until a box is cabled 
 ### The way back that needs nobody: the profile is copied before it is deleted
 
 Every rescue written so far - ssh, the helper's `network rejoin`, this harness itself - needs the network that the
-forget just broke.  There is one that does not.  A NetworkManager system profile in keyfile form holds the connection
-**and its passphrase**, so a copy of it, loaded back with `nmcli connection load`, restores exactly what the delete
-removed, and `nmcli connection up` then reconnects using a key the harness never had to hold.
+forget just broke.  There is one that does not: a copy of the connection **and its passphrase**, taken while the
+profile still exists, and a way to put the profile back that needs nobody at a screen.  It also answers the other way a
+rejoin fails - a hub holding a password this access point does not want - because the copy carries the network's own
+secret rather than the one in the settings.
 
-That also answers the *other* way a rejoin fails, which was measured on this same evening: the lab's two boxes hold
-**different** keys for the SSID `System76` (10 characters on one, 37 on the other), so a hub holding the wrong key is
-a second one-way door.  A keyfile copy carries the network's own secret and is immune to that.
+Measured on 10.17.90.120 on 2026-12-30, on a box whose profile was **not** lost, and then with a throwaway profile that
+was created, activated and deleted:
 
 ```
 sudo -n /usr/local/libexec/gui-testing-privileged network backup    # stdin: {"profile": "System76"}
-  -> /var/lib/gui-testing/profile-backups/System76.keyfile  (mode 0600, contents never printed)
-sudo -n /usr/local/libexec/gui-testing-privileged network restore   # stdin: {"profile": "System76"}
-  -> $ nmcli connection load /var/lib/gui-testing/profile-backups/System76.keyfile -> rc=0
-     $ nmcli connection up System76 -> rc=0
+  -> network backup: from nmcli settings for System76 ->
+     /var/lib/gui-testing/profile-backups/System76.keyfile (299 bytes, mode 0600)
 sudo -n /usr/local/libexec/gui-testing-privileged network show
-  -> System76.keyfile 412 bytes mode=0600 mtime=…          # names and sizes, never contents
+  -> System76.keyfile 299 bytes mode=0600 mtime=…          # names and sizes, never contents
+sudo -n /usr/local/libexec/gui-testing-privileged network restore  # stdin: {"profile": "System76"}
+  -> $ nmcli -t -f NAME connection show -> rc=0 System76 …
+     $ nmcli connection up System76 -> rc=0 Connection successfully activated
 ```
+
+**The copy is synthesized, not copied off disk.**  Those boxes keep no keyfile to read: their profile lives in
+`/etc/netplan/90-NM-<uuid>.yaml`, `/etc/NetworkManager/system-connections` is empty, and nmcli 1.46 has no
+`connection show --format KEYFILE` (it answers `Error: --format - no such connection profile`).  So the helper asks
+NetworkManager for the profile's own settings (`nmcli --show-secrets -t -f …`) and writes them in keyfile shape.  The
+first version of the verb refused because the keyfile directory was empty, which is the same mistake as concluding a
+network is not in a list that has not finished rendering.
+
+**`nmcli connection load` does not work there, and says it does.**  Measured:
+
+```
+$ nmcli connection load /tmp/gui-testing-probe.keyfile
+Could not load file '/tmp/gui-testing-probe.keyfile'      # and nmcli's exit status is 0
+<warn> settings: load: no settings plugin could load "/tmp/gui-testing-probe.keyfile"
+```
+
+That NetworkManager stores profiles through netplan, so nothing on it reads keyfile text back.  A rescue that trusted
+the exit status would have reported a restore that never happened, so the helper asks NetworkManager whether the
+profile exists after the load, and where it does not, **rebuilds** it the way a person would:
+
+```
+$ nmcli connection add type wifi con-name gui-testing-probe ifname wlp131s0f0 ssid System76 \
+      802-11-wireless-security.key-mgmt wpa-psk 802-11-wireless-security.psk ""
+Connection 'gui-testing-probe' (d7df6ac1-…) successfully added.
+$ nmcli connection up gui-testing-probe passwd-file /var/lib/gui-testing/profile-backups/.probe-passwd
+Connection successfully activated (D-Bus active path: …/ActiveConnection/8)
+# then, as root: the rebuilt profile held a 10-character password, the same characters as the copy
+# and a second `nmcli connection up` needed no file at all
+```
+
+The empty psk on the create and the `passwd-file` on the bring-up are one decision: the passphrase must not appear in
+argv, where any local process can read it for the life of the command.  `nmcli --ask` looked like the cleaner route and
+does not cover this case - `nmcli --ask connection modify <id> 802-11-wireless-security.psk` answers `Error: value for
+'802-11-wireless-security.psk' is missing` - so the value goes into a `0600` file that NetworkManager reads itself and
+the helper deletes in a `finally`.  The probe used its own id and uuid: a measurement that can replace the profile a box
+is connected with is not a measurement worth taking.
 
 Three things about those verbs are deliberate:
 
@@ -261,20 +326,24 @@ Three things about those verbs are deliberate:
 * The name is validated twice and identically (`hub/config.py:_PROFILE_ID_RE` and
   `harness/reboot/helper.py:PROFILE_ID_RE`, pinned against each other) because on the box it builds a **filename**
   inside root-owned code: `/`, `..`, spaces and metacharacters are refused, and the caller never chooses a path.
-  A profile's file is named by uuid, so the id is read out of the files in `/etc/NetworkManager/system-connections`
-  rather than used as a filename.
+  A profile's file on disk is named by uuid, so the helper asks NetworkManager which profiles exist and which settings
+  they hold rather than building a path from the id.
 * The copy lives in `/var/lib/gui-testing/profile-backups`, `0700`, files `0600`, and nothing - not a frame, not a
   detection record, not this document - ever carries its contents.
 
 `network.rejoin()` walks this as its **last** rung (test user, then the sudoers helper, then the saved profile), and a
 single-route box is refused the destructive half unless a backup is already listed: the opt-in
-`GUI_TESTING_ALLOW_WLAN_ONLY=1` says "someone could walk to this box"; a saved keyfile says the box can walk itself
-home.  A profile can only be copied while it still exists, which is why the copy is the *first* thing an armed run does.
+`GUI_TESTING_ALLOW_WLAN_ONLY=1` says "someone could walk to this box"; a saved profile says the box can walk itself
+home.  A profile can only be copied while it still exists, which is why the copy is the *first* thing the forget test
+does - before its first click, recorded as its own artifact step, with the run skipped on a single-route box if the
+copy did not happen.
 
-**Not yet measured.**  No box has been rescued this way: the only single-route boxes are the dark one and the
-uncabled one, so the ladder's restore rung is written, pinned offline (`tests/test_reboot_ladder.py`,
-`tests/test_network_item.py`, `tests/test_reachability.py`) and reported by its own `nmcli` return codes - and it
-stays unproven until it runs on a box that actually needs it.
+**Partly measured.**  Taking the copy, and rebuilding a working profile from it with NetworkManager accepting the
+activation, were both measured on 10.17.90.120 on 2026-12-30.  What has **not** been measured is using it after a real
+forget, because no box has needed it yet: the only single-route boxes are the dark one and the one this runs on.  The
+restore ladder is pinned offline (`tests/test_reboot_ladder.py`, `tests/test_network_item.py`,
+`tests/test_reachability.py`) - including that a load answering zero while loading nothing is a rebuild, not a success -
+and stays marked unproven until it rescues a box.
 
 
 
