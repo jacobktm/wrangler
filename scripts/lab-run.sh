@@ -130,7 +130,7 @@ echo "### $HOST: arm (passphrase on stdin; its reboot cuts the ssh, rc=255 is ex
 # It defaults to the lab password so hand use is unchanged; nothing here ever prints it.
 SSH_PASSWORD="${GUI_TESTING_SSH_PASSWORD:-system76}"
 printf '%s\n' "$SSH_PASSWORD" | timeout 600 "${QUIET[@]}" "$HOST" \
-  'cd ~/gui-testing && bash scripts/arm_gui_session.sh > ~/logs/arm.log 2>&1; echo "arm rc=$?"; tail -3 ~/logs/arm.log'
+  'mkdir -p ~/logs && cd ~/gui-testing && bash scripts/arm_gui_session.sh > ~/logs/arm.log 2>&1; echo "arm rc=$?"; tail -3 ~/logs/arm.log'
 echo "ssh rc=$?"
 
 for i in $(seq 1 16); do
@@ -190,6 +190,21 @@ if [[ "${RUN_DESTRUCTIVE_TESTS:-0}" == "1" ]]; then
   EXTRA_ENV="export RUN_DESTRUCTIVE_TESTS=1;"
   echo "### destructive/reboot tests: ON (this box will reboot during the run)"
 fi
+
+# Checklist item 1 deletes the Wi-Fi profile of the network the box is sitting on.  `network.guard()` refuses that on a
+# box whose only route is that network, and it is right to: measured 2026-12-29 on 10.17.91.235, the forget succeeded,
+# the join did not, and the box was left unreachable to the hub and to its own rejoin ladder - someone had to walk to
+# its screen.  So the opt-in is spelled out here rather than turned on quietly, and it names the condition that makes
+# it survivable.
+if [[ "${RUN_DESTRUCTIVE_TESTS:-0}" == "1" && "${ARGS}" == *"test_network_disconnect_rejoin"* ]]; then
+  if [[ "${GUI_TESTING_ALLOW_WLAN_ONLY:-0}" == "1" ]]; then
+    EXTRA_ENV="${EXTRA_ENV} export GUI_TESTING_ALLOW_WLAN_ONLY=1;"
+    echo "### item 1 on this box's ONLY route: ALLOWED, on the understanding that someone can reach its screen"
+  else
+    echo "### item 1 will be REFUSED by the guard on a Wi-Fi-only box (no second route)."
+    echo "### plug in a cable, or re-run with GUI_TESTING_ALLOW_WLAN_ONLY=1 and someone at the box."
+  fi
+fi
 echo "### $HOST: starting ${ARGS} detached"
 # Two pytest processes on one desktop is not two runs, it is one wrecked run: measured 2026-12-28 with
 # bundles `9eb06e`/`9dfefd` - a resume-chain re-run (final3's armed unit, re-armed because its cleanup
@@ -225,7 +240,11 @@ for try in 1 2 3 4 5 6 7 8; do
       sleep 30
       continue
     fi
-    timeout 200 "${QUIET[@]}" "$HOST" "cd ~/gui-testing && nohup setsid bash -c '$EXTRA_ENV ./pytest.sh $ARGS > ~/logs/$LOG 2>&1' \
+    #: `mkdir -p ~/logs` is not decoration.  Measured on 10.17.91.235 on 2026-12-30, on a box that had just been
+    #: reprovisioned onto a fresh overlay: the overlay has no `~/logs`, so the arm's redirect and the run's redirect
+    #: both died with "No such file or directory" - `arm rc=1`, and the suite never started while the driver reported
+    #: `started` and reached the watcher.  A directory that a box may legitimately not have yet has to be made here.
+    timeout 200 "${QUIET[@]}" "$HOST" "mkdir -p ~/logs && cd ~/gui-testing && nohup setsid bash -c '$EXTRA_ENV ./pytest.sh $ARGS > ~/logs/$LOG 2>&1' \
       > /dev/null 2>&1 < /dev/null & echo started; sleep 3; c=\$(pgrep -fc '[b]in/pytest' 2>/dev/null); [ -n \"\$c\" ] || c=0; echo \"\$c\""
     lrc=$?
     if [[ $lrc -eq 0 ]]; then launched=1; break; fi

@@ -36,6 +36,18 @@ Four questions, because a test written without them would be a guess:
 4. **Is the row below the fold?**  With eleven BSSIDs the list may not fit, so the target is hunted with
    the harness's own scroll loop (`reveal_word`) and the scroll count is printed.  Scrolling is a wheel
    event: it moves the view, not the box's state, and the config diff at the end of this probe proves it.
+5. **The networks are one level deeper than the sidebar page, and a keyring dialog sits on them.**
+   Measured on 10.17.91.235 (26.04) on 2026-12-30: `go_to_page("network")` reaches
+   `active_page='network-and-wireless'`, whose rows are `Wi-Fi Connected >`, `Wired Cable unplugged >` and
+   `VPN`; clicking the `Wi-Fi` row takes `active_page` to `wifi` and draws the access points
+   (`@ TestNetFront Connect`, `TestNet Rma 2.4 Connect`, and `7 & system76 Connected e` for the in-use
+   one).  A first run of this probe stopped at the sidebar page and reported **0 of 21 SSIDs matched** - the
+   honest reading of that is "the harness was not looking at the list", not "the network is not in the list".
+   On a box armed for autologin the keyring is locked, so the card also opens with
+   `Authentication required / The login keyring did not get unlocked when you logged into your computer` and a
+   `Password:` field; the probe cancels it (Escape, the dialog's own Cancel - no password is ever typed) and
+   says that it did, because a GUI join has to answer what happens to a network secret while the keyring is
+   locked.
 
 What is never clicked: a row whose words match the SSID that is `IN-USE` in the box's own scan.  On a
 box whose only uplink is that radio, clicking the uplink's row is the run that needs the detached-runner
@@ -67,12 +79,13 @@ from pathlib import Path  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from harness.artifacts import RunArtifacts  # noqa: E402
+from harness.cosmic import network  # noqa: E402
 from harness.cosmic.displays import positions  # noqa: E402
 from harness.cosmic.rows import content_box, control_aim  # noqa: E402
 from harness.cosmic.state import CONFIG_ROOT, STATE_ROOT, run_witness, snapshot_config_contents  # noqa: E402
 from harness.dotool import key  # noqa: E402
 from harness.gui.ocr import OcrUnavailable, find_phrase, words_in_region  # noqa: E402
-from workflows.cosmic_settings import CosmicSettingsWorkflow  # noqa: E402
+from workflows.cosmic_settings import CosmicSettingsWorkflow, network_page  # noqa: E402
 
 ITEM = "network.wifi_rows"
 #: the field list for a machine-readable scan.  `IN-USE` is the column that says "this is the uplink",
@@ -88,6 +101,17 @@ CONTROL_PATH_COMMANDS = ("ip route show default",
 DRIFT_INTERVAL_S = 1.0
 #: words that mean this row is a section, not a network: navigation is allowed on these, never on a network.
 SECTION_WORDS = ("connections", "profiles", "hidden", "hotspot", "vpn", "settings")
+#: The row inside the `Network & wireless` page that holds the access-point list.  Measured on
+#: 10.17.91.235 (26.04) on 2026-12-30: the sidebar page shows `Wi-Fi Connected >`, `Wired Cable unplugged >`
+#: and `VPN`, and clicking `Wi-Fi` takes `active_page` from `network-and-wireless` to `wifi`, where the
+#: networks are.  A first run of this probe stopped at the sidebar page and matched **0 of 21** scanned
+#: SSIDs - the page it read had no networks on it at all, which is the difference between "the network is
+#: not in the list" and "this harness was not looking at the list".
+#: the control words the Wi-Fi card draws on its rows, measured on the same box: `Connect` on a network the
+#: box is not on, `Connected` on the one it is.  A test that wants to forget or disconnect needs to find the
+#: word that is actually drawn, and `Forget` was **not** seen anywhere on this card - so that step is still
+#: unmeasured, and saying so is the point of listing what was.
+CONTROL_WORDS = ("connect", "connected", "disconnect", "forget", "cancel", "unlock")
 
 
 def restore(root: Path, contents: dict[str, bytes]) -> dict:
@@ -194,23 +218,24 @@ def rows_of(words, *, tolerance: int = 12) -> list[dict]:
 def match_rows(rows: list[dict], ssids: list[str]) -> dict[str, list[dict]]:
     """Which screen rows read as which SSID, and how sure that reading is.
 
-    `word` means one OCR word flattens to the whole SSID - the strong case; `row` means the SSID appears
-    in the joined row text, which is what happens when the name is drawn in pieces.  A row matching two
-    SSIDs is reported under both, because on this lab `System76` flattened is inside `TestNetFront`
-    and an ambiguous address is the failure this probe exists to catch.
+    `word` means one OCR word flattens to the whole SSID - the strong case; `tokens` means a run of adjacent words
+    concatenates to it, which is what happens when OCR breaks a hyphenated name apart.  Both come from
+    :func:`harness.cosmic.network.row_match_kind`, so the probe and the eventual test answer with the same rule:
+    the earlier version of this function used plain containment, and on 2026-12-29 it reported the lab's own
+    `System76` as matching six rows on this card, which is an artefact of the rule, not a fact about the page.
+    A row matching two SSIDs is still reported under both, because that is real ambiguity.
     """
     out: dict[str, list[dict]] = {}
     for ssid in ssids:
-        target = flat(ssid)
         for line in rows:
-            exact = any(flat(entry.word) == target for entry in line["words"])
-            joined = target in flat(line["text"])
-            if not (exact or joined):
+            kind = network.row_match_kind(line["text"], ssid)
+            if not kind:
                 continue
+            target = flat(ssid)
             first = next((entry for entry in line["words"] if target in flat(entry.word)), line["words"][0])
             out.setdefault(ssid, []).append({
                 "y": line["y"], "x": first.box[0], "text": line["text"],
-                "matched_by": "word" if exact else "row",
+                "matched_by": kind,
                 "aim": list(control_aim(first.box)),
             })
     return out
@@ -277,6 +302,15 @@ def hunt(workflow, ssid: str) -> dict:
     if hasattr(workflow, "reveal_word"):
         return workflow.reveal_word(hunt_words, item_id=f"{ITEM}.hunt")
     return {"found": False, "word": hunt_words, "note": "this checkout has no reveal_word"}
+
+
+def row_control(line: dict) -> str:
+    """Which control word this row draws, measured from the row's own words."""
+    words = [entry.word.lower() for entry in line["words"]]
+    for control in CONTROL_WORDS:
+        if control in words:
+            return control
+    return ""
 
 
 #: the read-only commands that say what this caller may do to NetworkManager.  `nmcli general permissions`
@@ -434,7 +468,11 @@ def main() -> int:
     if args.probe_privileges:
         probe_privileges()
     networks = scan()
-    targets = args.ssid or [row["ssid"] for row in networks]
+    #: One target per **name**, not per BSS.  Measured on 10.17.91.235 on 2026-12-30: the scan lists `System76`
+    #: three times (signal 97, 92, and 71 marked `*`) while the card draws it once, so passing the scan's
+    #: 21 BSSIDs at the page would ask the same question three times and report one row as several matches -
+    #: which the ambiguity check below would then call an ambiguous aim.
+    targets = list(args.ssid) or list(dict.fromkeys(row["ssid"] for row in networks))
     in_use = {row["ssid"] for row in networks if row["in_use"]}
 
     tree_before = snapshot_config_contents(CONFIG_ROOT)
@@ -446,9 +484,12 @@ def main() -> int:
         print("VERDICT: page not reached - Settings did not open", flush=True)
         artifacts.finalize(status="unknown")
         return 1
-    nav = workflow.go_to_page("network", item_id=ITEM)
-    print(f"page network: {nav.success} {nav.summary}", flush=True)
-    if not nav.success:
+    walked = network_page.open_wifi_page(workflow, item_id=ITEM)
+    print(f"wifi card: {walked.summary}"
+          f"{'  (keyring dialog cancelled)' if (walked.data or {}).get('keyring_dialog_dismissed') else ''}",
+          flush=True)
+    if not walked.success:
+        print(f"VERDICT: page not reached - {(walked.data or {}).get('stage')}: {walked.summary}", flush=True)
         workflow.close_settings(item_id=ITEM)
         artifacts.finalize(status="unknown")
         return 1
@@ -462,9 +503,13 @@ def main() -> int:
     print(f"read 1: capture={first['capture_ms']}ms ocr={first['ocr_ms']}ms "
           f"locate={first['locate_ms']}ms age_at_aim={first['age_ms']}ms words={len(first['words'])}",
           flush=True)
-    print(f"rows on the Network page ({len(first['rows'])}):", flush=True)
+    print(f"rows on the Wi-Fi card ({len(first['rows'])}):", flush=True)
     for line in first["rows"]:
-        print(f"    y={line['y']:<5} {line['text']!r}", flush=True)
+        control = row_control(line)
+        print(f"    y={line['y']:<5} {line['text']!r}"
+              f"{f'  [{control}]' if control else ''}", flush=True)
+    print("  (the card draws one row per SSID; the scan's duplicate BSSIDs are not duplicate rows - measured "
+          "2026-12-30: `System76` appears 3 times in `nmcli dev wifi list` and once on this card)", flush=True)
     first_matches = match_rows(first["rows"], targets)
     print("rows matched to scan SSIDs (first read):", flush=True)
     print_matches(first_matches)

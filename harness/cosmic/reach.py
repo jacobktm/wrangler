@@ -1,0 +1,112 @@
+"""Cost of cutting this box's Wi-Fi, in reachability terms, read from the box itself.
+
+Measuring the uplinks NetworkManager has - not what the lab's cables looked like yesterday:
+
+    $ nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev
+    lo:loopback:unavailable:
+    enp193s0:ethernet:unavailable:
+    wlp192s0:wifi:connected:System76
+
+One connected device, and it is the radio.  That is the whole reason the box went dark on 2026-12-29: the forget
+step succeeded, the join step did not, and there was no second route left for the hub to come back on.  The old
+precondition asked whether the **process** would survive losing Wi-Fi (`detached()`), and the driver was detached,
+so it passed - while the box itself had nowhere to be reached.  A detached process dying with the machine is exactly
+as unreachable as one holding a tty.
+"""
+from __future__ import annotations
+
+import subprocess
+from typing import Any
+
+#: Opt-in, deliberate, and named: running item 1 on a box whose only route is the network being broken.  Set in the
+#: run's environment (`GUI_TESTING_ALLOW_WLAN_ONLY_FORGET=1`) with someone able to reach the box's screen.
+ALLOW_WLAN_ONLY = "GUI_TESTING_ALLOW_WLAN_ONLY_FORGET"
+
+
+def carrier_devices(*, timeout: float = 15.0) -> list[dict[str, Any]]:
+    """Interfaces with a link, from `ip -br link`, which is the answer that does not depend on NetworkManager."""
+    done = subprocess.run(["ip", "-br", "link"], capture_output=True, text=True, timeout=timeout, check=False)
+    rows = []
+    for line in (done.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            rows.append({"device": parts[0], "state": parts[1].lower(),
+                         "mac": parts[2] if len(parts) > 2 and ":" in parts[2] else ""})
+    return rows
+
+
+def addressed_interfaces(*, timeout: float = 15.0) -> list[dict[str, str]]:
+    """Interfaces with an IPv4 address, from `ip -br addr` - what an ssh session actually needs.
+
+    This is the load-bearing part.  NetworkManager can call a device `connected` while nothing can reach it: no
+    carrier, no lease, no route.  The box that went dark had `enp193s0` present and unaddressed, and any rule that
+    counted a port because it existed would have called that a way back.
+    """
+    done = subprocess.run(["ip", "-br", "addr"], capture_output=True, text=True, timeout=timeout, check=False)
+    rows = []
+    for line in (done.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            rows.append({"device": parts[0], "state": parts[1].lower(),
+                         "address": next((field for field in parts[2:] if "." in field and "/" in field), "")})
+    return rows
+
+
+def other_uplinks(devices: list[dict[str, str]], routes: list[str], carriers: list[dict[str, Any]],
+                  addresses: list[dict[str, str]] | None = None) -> list[str]:
+    """Interfaces that could carry the hub's ssh if the Wi-Fi went: not a radio, and able to answer.
+
+    A device counts when NetworkManager holds it connected **and** it has an IPv4 address **and** it is either a
+    default route or has a carrier.  A wired port that is `unavailable` - no cable, no carrier, no lease - is **not**
+    counted, and that is the whole difference between a box with a second route and a box with a socket.  A tunnel
+    counts only if it carries a default route, because a VPN needs the network it would be rescued by: a `/32` of its
+    own is not a way back.
+    """
+    candidates: list[str] = []
+    for row in devices:
+        if row["type"] in ("wifi", "loopback"):
+            continue
+        if row["state"] == "connected" or row["device"] in routes:
+            candidates.append(row["device"])
+    addressed = {row["device"] for row in (addresses or []) if row["address"] and row["state"] != "down"}
+    up = {row["device"] for row in carriers if row["state"] in ("up", "lowerlayerup")}
+    return [device for device in candidates
+            if device in addressed and (device in routes or device in up)]
+
+
+def may_cut_the_only_uplink(active: list[str], others: list[str], *, destructive: bool,
+                            allowed: bool) -> tuple[bool, str]:
+    """Whether a destructive network action may go ahead, and the sentence that says why.
+
+    This is the precondition the first attempt at item 1 lacked.  `guard()` already asked whether the *process* would
+    survive; this asks whether the *box* would.  The answer is not a formality: on 10.17.91.235 the forget
+    worked, the GUI join did not, and with the radio as the only route the box became unreachable to the hub and to
+    its own rejoin ladder, needing someone at its screen.
+    """
+    if not destructive or not active:
+        return True, ""
+    if others:
+        return True, f"{', '.join(others)} can still carry the session"
+    if allowed:
+        return True, (f"the Wi-Fi is this box's only route and the run says otherwise with {ALLOW_WLAN_ONLY}=1, so "
+                      "this is being attempted with someone able to reach the box's screen")
+    return False, (f"{', '.join(active)} is this box's only route - no wired device has a carrier and there is no "
+                   "second default route - so if the join step fails the box is unreachable to the hub **and** to "
+                   "its own rejoin ladder, and only someone at its screen can bring it back.  Run it with a cable "
+                   f"or a second route, or set {ALLOW_WLAN_ONLY}=1 to accept that risk knowingly")
+
+
+def reachability(*, timeout: float = 20.0) -> dict[str, Any]:
+    """What would still reach this box if its Wi-Fi went away, measured now."""
+    from .network import device_states, uplink
+
+    devices = device_states(timeout=timeout)
+    routes = uplink(timeout=timeout)["interfaces"]
+    carriers = carrier_devices(timeout=timeout)
+    addresses = addressed_interfaces(timeout=timeout)
+    others = other_uplinks(devices, routes, carriers, addresses)
+    return {"others": others, "routes": routes, "devices": devices,
+            "carriers": {row["device"]: row["state"] for row in carriers},
+            "addresses": {row["device"]: row["address"] for row in addresses},
+            "wlan_only": bool([row for row in devices if row["type"] == "wifi" and row["state"] == "connected"])
+                         and not others}

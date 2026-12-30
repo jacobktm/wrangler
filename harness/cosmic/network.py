@@ -40,11 +40,17 @@ import time
 from typing import Any
 
 from harness.config.config import network_config
+from harness.cosmic.launch import USER_MANAGER_PREFIX
+from harness.cosmic.reach import ALLOW_WLAN_ONLY, may_cut_the_only_uplink
+from harness.cosmic.reach import reachability as reach_state
 from harness.cosmic.state import run_witness
 from harness.reboot.helper import priv_network_check, priv_network_rejoin
 
 __all__ = ["configured_network", "visible", "device_states", "uplink", "saved_profiles", "permissions",
-           "rejoin_paths", "detached", "guard", "rejoin", "wait_until_connected", "state_witnesses"]
+           "caller_permissions", "parse_permissions", "DEACTIVATE_PERMISSION",
+           "rejoin_paths", "detached", "guard", "rejoin", "wait_until_connected", "state_witnesses",
+           "same_name", "row_match_kind", "row_reads_as", "split_scan_line", "parse_default_route",
+           "deactivation_events", "parse_journal_deactivations", "DEACTIVATION_REQUEST", "REQUEST_REFUSED"]
 
 #: The scan, machine-readable.  `-t` separates fields with `:` and an SSID may contain one, so a line with the
 #: wrong number of fields is reported as unnameable rather than guessed at: a network this harness cannot name is
@@ -215,6 +221,12 @@ def rejoin_paths() -> dict[str, Any]:
             "caller's writes, so the network item must be refused before anything is disconnected"}
 
 
+def active_now(ssid: str = "") -> list[str]:
+    """The connection(s) holding a connected Wi-Fi device right now."""
+    active = [row["connection"] for row in device_states() if row["state"] == "connected" and row["type"] == "wifi"]
+    return [name for name in active if not ssid or name == ssid] or active
+
+
 def guard(ssid: str = "", psk: str = "", device: str = "", *, destructive: bool = True) -> dict[str, Any]:
     """Refuse first: everything that must be true before this box may be disconnected from anything.
 
@@ -227,6 +239,8 @@ def guard(ssid: str = "", psk: str = "", device: str = "", *, destructive: bool 
       current state, not as a fault;
     * the target is the active uplink **and** this process can be killed by losing it: the run would end halfway
       through, with the box unreachable;
+    * the radio is the box's **only** route: a process that survives losing Wi-Fi is still a process on a machine
+      nobody can reach.  Measured 2026-12-29 on 10.17.91.235, which went dark exactly this way;
     * no rejoin path: the hardest one, and the reason this function is called before the first click.
     """
     settings = configured_network()
@@ -251,6 +265,12 @@ def guard(ssid: str = "", psk: str = "", device: str = "", *, destructive: bool 
     if ssid and ssid not in [row["ssid"] for row in seen["networks"]]:
         reasons.append(f"{ssid!r} is not in this box's scan at this moment, so there is nothing to connect to; "
                        f"the scan sees {', '.join(row['ssid'] for row in seen['networks']) or 'nothing'}")
+    reach = reach_state()
+    allowed = os.environ.get(ALLOW_WLAN_ONLY, "").strip().lower() in ("1", "true", "yes")
+    may, why = may_cut_the_only_uplink(active=active_now(ssid), others=reach["others"],
+                                       destructive=destructive, allowed=allowed)
+    if not may:
+        reasons.append(why)
     paths = rejoin_paths()
     if destructive and not paths["ok"]:
         reasons.append(paths["note"])
@@ -263,7 +283,7 @@ def guard(ssid: str = "", psk: str = "", device: str = "", *, destructive: bool 
     return {"ok": not reasons, "reasons": reasons, "ssid": ssid, "device": device or (radios[0] if len(radios) == 1
                                                                                      else ""),
             "radios": radios, "scan": {row["ssid"]: row["signal"] for row in seen["networks"]},
-            "active": active, "rejoin_paths": paths, "detached": detached()}
+            "active": active, "rejoin_paths": paths, "detached": detached(), "reach": reach}
 
 
 def _connect_attempt(ssid: str, psk: str, device: str) -> dict[str, Any]:
@@ -344,6 +364,154 @@ def wait_until_connected(*, device: str = "", timeout: float = REJOIN_BUDGET_S) 
     return final
 
 
+#: NetworkManager's two different words for what a person calls "disconnecting": the **request** it audits from
+#: whichever client asked, and the **device** actually coming down.  They are not the same event and on 26.04 they
+#: were not the same outcome.
+DEACTIVATION_REQUEST = "connection-deactivate"
+#: The wording is measured, not assumed.  NetworkManager 1.54.0 on 10.17.91.235 wrote, for the one deactivate that
+#: actually took the link down (15:08:51, issued as root):
+#:   device (wlp192s0): state change: activated -> deactivating (reason 'user-requested', sys_ifindex ...)
+#:   device (wlp192s0): state change: deactivating -> disconnected (reason 'user-requested')
+#: The first version of this parser looked for `deactivating device`, which this NetworkManager never writes, so a
+#: real disconnect would have been reported as "asked for, never done" - the exact mistake this split exists to avoid.
+DEVICE_DEACTIVATION = ("state change: activated -> deactivating", "deactivating -> disconnected",
+                       "deactivating device")
+
+
+def parse_journal_deactivations(text: str) -> dict[str, Any]:
+    """Split journal lines into what was *asked* and what NetworkManager *did*.
+
+    Measured on 10.17.91.235 (26.04) on 2026-12-29: clicking COSMIC's `Disconnect` wrote two
+    `audit: op="connection-deactivate" ... name="System76" pid=4282 uid=1000` lines - COSMIC's own request - and
+    nothing else in that window: no `deactivating device`, no state transition, while `nmcli device` stayed
+    `connected` for over six seconds.  Reading the two apart is the whole point: a request that changed nothing is a
+    different finding from a disconnect that was undone by autoconnect, and only the journal can tell them apart when
+    the gap is shorter than any polling loop.
+    """
+    requested: list[dict[str, str]] = []
+    device: list[dict[str, str]] = []
+    for line in (text or "").splitlines():
+        lowered = line.lower()
+        if DEACTIVATION_REQUEST in lowered:
+            found = {"line": line.strip()[:200]}
+            #: `uid=` is a substring of `uuid=`, so a split on it lands inside the uuid and yields nothing - which
+            #: is how the first version of this parser raised IndexError on the lab's own journal line.  Anchored
+            #: patterns are the fix: `\buid=` cannot match inside `uuid=`.
+            for key, pattern in (("name", r'name="([^"]*)"'), ("uuid", r'uuid="([^"]*)"'),
+                                 ("pid", r"\bpid=(\d+)"), ("uid", r"\buid=(\d+)"),
+                                 #: The verdict NetworkManager attaches to its own audit.  These two fields are the
+                                 #: difference between a product that ignores a control and a caller that was never
+                                 #: allowed to use it, and the first version of this parser dropped them - which is
+                                 #: how a testing artefact nearly became a product finding (see `REQUEST_REFUSED`).
+                                 ("result", r'result="([^"]*)"'), ("reason", r'reason="([^"]*)"')):
+                match = re.search(pattern, line)
+                if match:
+                    found[key] = match.group(1)
+            requested.append(found)
+        elif any(mark in lowered for mark in DEVICE_DEACTIVATION):
+            device.append({"line": line.strip()[:200]})
+    refused = [entry for entry in requested if _refused(entry)]
+    return {"requested": requested, "device": device, "refused": refused}
+
+
+def _refused(entry: dict[str, str]) -> bool:
+    """Whether one audited request was answered with a refusal."""
+    return (entry.get("result") or "").lower() in {"fail", "failed", "no", "auth"}
+
+
+#: Measured on 10.17.91.235 (26.04) on 2026-12-29, three times: a `Disconnect` click in COSMIC Settings produced
+#: `audit: op="connection-deactivate" ... pid=6048 uid=1000 result="fail" reason="Not authorized to deactivate
+#: connections"` and no state change, while the same click three minutes later from a window the person had
+#: launched themselves logged `result="success"` and the device went `activated -> deactivating`.  The caller had
+#: changed, not the product: the app the harness started from an ssh session sits in that ssh session's cgroup, and
+#: polkit answers NetworkManager's `allow_active` rule differently there - `nmcli general permissions` said
+#: `network-control:auth` from the ssh session and `network-control:yes` from the user's own manager.  So a request
+#: NetworkManager refused is a question about **how the test ran the app**, and must never be recorded as the
+#: control being broken.
+REQUEST_REFUSED = "not authorized"
+
+
+def deactivation_events(*, since: str, unit: str = "NetworkManager", timeout: float = 30.0) -> dict[str, Any]:
+    """What NetworkManager's own journal says about disconnections since a wall-clock time (`HH:MM:SS`).
+
+    The item needs this because `nmcli device` is a *sampling* witness: on 2026-12-29 nine samples across six seconds
+    showed `connected` throughout, and each sample costs about 0.65 s of subprocess, so a fast deactivate-and-
+    autoconnect could hide between two of them.  The journal is not sampled; it is the record.
+
+    `readable: False` is not "nothing happened".  Reading the system journal needs membership of `adm` (true of the
+    lab accounts on these boxes) and a caller must treat an unreadable journal as no evidence at all.
+    """
+    answer = run_witness(f"journalctl -u {unit} --no-pager -o short-iso --since {since!r}", timeout=timeout)
+    text = answer.get("stdout") or ""
+    stderr = (answer.get("stderr") or "").strip()
+    #: whether journalctl *itself* failed is a question about journalctl: its return code and its stderr.  The first
+    #: version of this also scanned stdout for words like `not authorized`, and NetworkManager writes exactly that
+    #: phrase in its own audit lines - measured on 10.17.91.235 on 2026-12-29, where the witness answered
+    #: `readable=False` for a journal that had answered fine (rc=0, 8 lines).  Reading a tool's output as if it were
+    #: the tool's error is the same mistake this harness keeps naming.
+    failed = any(mark in stderr.lower() for mark in ("no space", "permission denied", "access denied",
+                                                     "cannot access the journal", "not authorized",
+                                                     "failed to open"))
+    readable = answer.get("returncode") == 0 and not failed
+    parsed = parse_journal_deactivations(text)
+    note = ""
+    if not readable:
+        note = (f"the journal could not be read (rc={answer.get('returncode')}), which says nothing about "
+                f"whether anything was disconnected: {stderr[:120] or 'journalctl said nothing'}")
+    elif parsed["refused"]:
+        #: Said first, because it changes what the other numbers mean: with a refusal in the record, "the device
+        #: never came down" describes a caller NetworkManager would not listen to, not a control that does nothing.
+        note = (f"{len(parsed['refused'])} of the {len(parsed['requested'])} deactivation requests were refused by "
+                f"NetworkManager ({(parsed['refused'][0].get('reason') or 'no reason given')}): the app was not "
+                f"running where NetworkManager grants that operation, so this run says nothing about the control")
+    elif not parsed["requested"] and not parsed["device"]:
+        note = f"no deactivation request and no device deactivation in the journal since {since}"
+    return {"readable": readable, "since": since, "unit": unit, "returncode": answer.get("returncode"),
+            "stderr": stderr[:160], "lines": len(text.splitlines()) if text else 0, **parsed, "note": note}
+
+
+#: The permission NetworkManager asks polkit about before it will take a connection down.
+DEACTIVATE_PERMISSION = "org.freedesktop.NetworkManager.network-control"
+
+
+def parse_permissions(text: str) -> dict[str, str]:
+    """`nmcli -t general permissions` output as a mapping, action -> `yes`/`no`/`auth`."""
+    found: dict[str, str] = {}
+    for line in (text or "").splitlines():
+        action, _, answer = line.strip().partition(":")
+        if action and answer:
+            found[action] = answer
+    return found
+
+
+def caller_permissions(*, via_user_manager: bool = True, timeout: float = 20.0) -> dict[str, Any]:
+    """What NetworkManager will let **an app started this way** do, asked of the daemon itself.
+
+    `permissions()` above answers about the harness process, which is not the process that clicks.  This one asks in
+    the context the app is started in, because that is the context polkit judged.
+
+    Not a question about the app, and not answerable by running nmcli wherever the harness happens to sit: the
+    answer belongs to the caller's login session, and the two contexts measured on 2026-12-29 differ
+    (`network-control:auth` from an ssh session, `:yes` from the user's own manager).  So by default the question is
+    asked through `systemd-run --user`, the same tree :mod:`harness.cosmic.launch` starts the app in, which makes the
+    answer about the context the test actually uses.
+
+    `auth` means NetworkManager would ask for an authorisation this session does not have.  Treated here as *not
+    allowed*, because a GUI control that needs an approval nobody is going to give does not work in a test run.
+    """
+    command = "nmcli -t general permissions"
+    if via_user_manager:
+        command = " ".join(USER_MANAGER_PREFIX) + " --pipe --wait " + command
+    answer = run_witness(command, timeout=timeout)
+    actions = parse_permissions(answer.get("stdout") or "")
+    allowed = actions.get(DEACTIVATE_PERMISSION, "")
+    return {"readable": bool(actions) and answer.get("returncode") == 0, "actions": actions,
+            "deactivate": allowed or None, "allowed": allowed == "yes", "via_user_manager": via_user_manager,
+            "note": ("" if actions else
+                     f"no permissions answered (rc={answer.get('returncode')}): "
+                     f"{(answer.get('stderr') or '').strip()[:140] or 'nmcli said nothing'}")}
+
+
 def state_witnesses() -> dict[str, dict[str, Any]]:
     """The three read-only answers a networking item records around each of its actions."""
     return {command: run_witness(command) for command in STATE_WITNESSES}
@@ -386,17 +554,65 @@ def same_name(left: str, right: str) -> bool:
     return bool(_flat(left)) and _flat(left) == _flat(right)
 
 
-def row_reads_as(row_text: str, ssid: str) -> bool:
-    """Whether a screen row reads as this network name - deliberately weaker than :func:`same_name`.
+def row_match_kind(row_text: str, ssid: str) -> str:
+    """How strongly this row reads as this network: `word`, `tokens`, or nothing at all.
 
-    A row carries more than the name: signal bars OCR reads as `I|l|.`, the word `Connected`, sometimes the
-    security.  So the flattened name has to appear somewhere in the flattened row.  The weakness is the point of
-    stating it: a row for `TestNetFront` also reads as `System76`, so a caller that gets more than one row back
-    must treat the aim as ambiguous and re-read the page, which is what `probes/network_rows.py` reports as
-    `AMBIGUOUS` rather than picking one.
+    A row carries more than the name - signal bars OCR reads as `7a` or `.`, the word `Connected`, sometimes
+    the security - so the comparison cannot be on the whole row.  The rule is that **the name must span whole
+    OCR tokens**: one token equal to the flattened name is `word`, and a run of adjacent tokens that
+    concatenates to it is `tokens` (measured 2026-12-29: `TestNetFront-2.4G` arrives as the two tokens
+    `TestNetFront-2` and `4G`, because OCR breaks the name at the hyphen and the dot).
+
+    The old rule was "the flattened name appears somewhere in the flattened row", and measured on the Wi-Fi
+    card of 10.17.91.235 on 2026-12-29 that made the lab's own network read as **six** rows: `& system76
+    Connected .`, `7a TestNetFront Connect`, `TestNetFront-2.4G Connect`, `7a NeighbourT20 Connect`,
+    `7a TestNet Connect`, `7a TestNet Rma 2.4 Connect`.  A caller that gets six rows back refuses to click,
+    so the loose rule did not merely report ambiguity - it made the item unwinnable, and it would have let a
+    click aimed at `System76` land on a different network.  Token spans are looser than exact equality where
+    looseness is measured (a hyphenated name split by OCR) and as tight as `same_name` where it matters.
+
+    `fused` covers one more measured OCR artifact: the icon in front of a row's name can fuse into the word.
+    Measured on the same card on 2026-12-29 (run `20261230T005922Z-c9e4da`, frame
+    `items/network.forget_and_join_again.hunt/debug/001-failed-call_skipped-scratch.png`), the connected row read
+    `& sSystem76 Connected e e` - an `s` from the signal bars welded onto `System76` - and the token rule answered
+    "0 rows read as 'System76'", which skipped the connect half of checklist item 1.  The tolerance is exactly
+    **one** character at one end of one token, and nothing looser: dropping the leading `s` from `sSystem76` gives
+    the name, while `TestNetFront` and `TestNet` - both on that same page, both wrong targets - stay
+    unmatched, because deleting one character from them cannot produce `System76`.
     """
     name = _flat(ssid)
-    return bool(name) and name in _flat(row_text)
+    if not name:
+        return ""
+    tokens = [_flat(token) for token in str(row_text).split()]
+    tokens = [token for token in tokens if token]
+    if name in tokens:
+        return "word"
+    for start in range(len(tokens)):
+        joined = ""
+        for end in range(start, len(tokens)):
+            joined += tokens[end]
+            if joined == name and end > start:
+                return "tokens"
+            if len(joined) >= len(name):
+                break
+    for token in tokens:
+        #: One icon character fused onto the **front** of the name - the measured `sSystem76` above.  One character
+        #: only, and only in front, because the icon sits in front of the row's word and a trailing tolerance has
+        #: never been measured: on this lab's air, `System76x` is exactly the shape of a real neighbour (`NeighbourT20`,
+        #: `TestNet`), so a suffix tolerance is how the wrong network gets disconnected.
+        if len(token) == len(name) + 1 and token[1:] == name:
+            return "fused"
+    return ""
+
+
+def row_reads_as(row_text: str, ssid: str) -> bool:
+    """Whether a screen row reads as this network name.  See :func:`row_match_kind` for how sure that is.
+
+    A caller that gets more than one row back must still treat the aim as ambiguous and re-read the page -
+    `probes/network_rows.py` reports that as `AMBIGUOUS` rather than picking one - but it is now ambiguity the
+    page actually has, not an artefact of a prefix matching inside a longer name.
+    """
+    return bool(row_match_kind(row_text, ssid))
 
 
 def _flat(value: str) -> str:

@@ -1,0 +1,217 @@
+"""Checklist item 1: "Able to disconnect from and connect to a network."
+
+    Able to disconnect from and connect to a network.
+
+This line carried the note "the Wi-Fi connect/disconnect item would take the hub's own network away mid-run: no
+runner that survives its own network being switched off" for a year, and two things had to be measured before the
+checkbox could be honest:
+
+* **the runner does survive it.**  `scripts/lab-run.sh` starts the driver with `nohup setsid` and every witness runs
+  on the box, so a lost uplink costs the hub's watcher, not the run.  `network.detached()` asks that rather than
+  assuming it, and `network.guard()` refuses the item if the answer is no.
+* **the way back exists before the button is pressed.**  Measured on 10.17.91.235 (26.04) on 2026-12-29: a
+  user-requested deactivate is sticky (zero reconnection attempts until a reboot after one that worked), and
+  forgetting a network deletes the profile that held its key.  So `guard()` demands a named network **and** its
+  password, plus a proven rejoin path, and the ladder in `rejoin()` runs in every `finally:`.
+
+What settles the verdict is the box's own record, never a screenshot:
+
+* `network.deactivation_events()` - NetworkManager's audit of the request (`result=`), whether it **refused** that
+  caller (`reason="Not authorized to deactivate connections"`), and the device lines that show the connection
+  actually came down (`state change: activated -> deactivating`);
+* `nmcli connection show` - the saved profiles, which is how "forgotten" is witnessed;
+* `network.wait_until_connected()` - the radio's answer, device state plus a default route.
+
+The launch context is part of this item, not an implementation detail.  Measured the same day on this same card:
+three GUI `Disconnect` clicks logged `result="fail"` with no state change, while the same click in a window the
+person had opened themselves logged `result="success"` and took the link down.  The app started from an ssh command
+ran in that ssh session's cgroup, where polkit answers `auth`; the same user's app started through the user manager
+is granted (`harness/cosmic/launch.py`).  So both tests ask NetworkManager what the launched app may do, and skip -
+they do not report a product fault for a rig condition.
+
+The connect half is deliberately driven through the **forget** path, because that is the only moment at which the
+interface is *known* to offer `Connect` and to need the key.  What a GUI `Disconnect` alone is worth was measured on
+10.17.91.235 on 2026-12-29 (run `20261230T004238Z-f6e5bf`): the click produced
+`audit: op="connection-deactivate" name="System76" pid=4644 uid=1000 result="success"` and
+`device (wlp192s0): state change: activated -> deactivating (reason 'user-requested')`, the device was still
+`disconnected` with no default route 90.7 s later, and the box was answering `connected System76` again 4 min 44 s
+after the click while every join rung the harness had was refused or empty - so NetworkManager put it back, and that
+delay is an upper bound, not a measured reconnect timer.  Waiting on a daemon that may or may not rejoin a saved
+profile would make the daemon, not the interface, the thing being tested.
+"""
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from harness.cosmic import network
+from harness.cosmic.keyring import locked as keyring_locked
+from workflows.cosmic_settings import network_page
+
+#: Which upstream checkbox these tests are evidence for, written as the upstream text verbatim.  The join is a
+#: quotation, never a row position (`scripts/checklist_join.py`).
+CHECKLIST = {
+    "Able to disconnect from and connect to a network.": ["network.disconnect_is_witnessed",
+                                                          "network.forget_and_join_again"],
+}
+
+CHECKLIST_OBSERVED = {}
+
+pytestmark = [pytest.mark.cosmic_settings, pytest.mark.destructive]
+
+#: How long a rejoin gets.  Measured: association plus DHCP on the lab's access point settles in a few seconds;
+#: the 90 s in `network.REJOIN_BUDGET_S` is the harness's own ladder budget.
+RECONNECT_BUDGET_S = 90.0
+
+#: The row menu item that removes the profile.  Measured on 2026-12-29: the menu reads `Disconnect`, `Settings`,
+#: `Share network`, `Forget this network`, and only a click on an empty part of the card closes it.
+FORGET_ITEM = "Forget this network"
+
+
+def _ready(settings, artifacts, item_id: str) -> tuple[str, str, str]:
+    """Everything that must be true before a click, and a skip that names whatever was missing.
+
+    Returns `(ssid, psk, device)`.  Nothing here asserts about the product: a missing setting, an unreadable
+    service or a caller NetworkManager will not obey are all harness conditions, and each is a skip whose text
+    could be re-checked by the person reading the run.
+    """
+    #: The `settings` fixture owns the session's one window and already opened it, so this does not open a second:
+    #: one window per session is this suite's rule (`tests/cosmic-settings/conftest.py`).
+    if not getattr(settings, "window", None):
+        pytest.skip("the session has no COSMIC Settings window to click in")
+
+    #: Which session the app landed in, because that is what polkit judged.  Read back from /proc, not inferred.
+    launches = list(getattr(settings, "launches", []) or [])
+    permission = network.caller_permissions()
+    artifacts.save_detection(item_id, "detect", {"launches": launches, "permissions": permission},
+                             step="launch-context")
+    if not permission["readable"]:
+        pytest.skip(f"NetworkManager would not say what a launched app may do: {permission['note']}")
+    if not permission["allowed"]:
+        pytest.skip(f"NetworkManager answers {permission['deactivate']!r} for {network.DEACTIVATE_PERMISSION} in "
+                    f"the tree an app is started in, so a `Disconnect` here would measure our launch context and "
+                    f"not the control (app scopes this run started: {[entry.get('scope') for entry in launches]})")
+
+    key = keyring_locked()
+    artifacts.save_detection(item_id, "detect", key, step="keyring-locked")
+    if key["locked"] is None:
+        pytest.skip(f"the secrets service would not say whether the login keyring is locked: {key['note']}")
+
+    allow = network.guard(destructive=True)
+    artifacts.save_detection(item_id, "detect", allow, step="guard")
+    if not allow["ok"]:
+        pytest.skip("this box may not be disconnected from anything: " + "; ".join(allow["reasons"]))
+
+    on_card = network_page.open_wifi_page(settings, item_id=item_id)
+    if not on_card.success:
+        pytest.skip(f"the Wi-Fi card is not showing: {on_card.summary}")
+
+    connected = network.wait_until_connected(device=allow["device"], timeout=10.0)
+    if not connected["connected"]:
+        pytest.skip(f"the box is not connected to anything to disconnect from: {connected['devices']}")
+    settings_document = network.configured_network()
+    return allow["ssid"], settings_document.get("psk", ""), allow["device"]
+
+
+def _leave_connected(artifacts, item_id: str, ssid: str, psk: str, device: str) -> None:
+    """The part of this item that protects the box: it is never left off the network."""
+    if not network.wait_until_connected(device=device, timeout=5.0)["connected"]:
+        ladder = network.rejoin(ssid=ssid, psk=psk, device=device)
+        artifacts.save_detection(item_id, "cleanup", ladder, step="rejoin-ladder")
+    final = network.wait_until_connected(device=device, timeout=RECONNECT_BUDGET_S)
+    artifacts.save_detection(item_id, "cleanup", final, step="final-state")
+    assert final["connected"], (f"the box is left UNCONNECTED ({final['devices']}): this item's guard required a "
+                                "proven way back before anything was clicked, so a run that ends down is a harness "
+                                "failure and this box needs the console")
+
+
+def test_disconnect_is_witnessed_by_networkmanager(settings, artifacts):
+    """COSMIC's own `Disconnect`, judged by NetworkManager's record of the request and of what it did."""
+    ssid, psk, device = _ready(settings, artifacts, "network.disconnect_is_witnessed")
+    started = time.strftime("%H:%M:%S")
+    try:
+        menu = network_page.open_row_menu(settings, ssid, item_id="network.disconnect_is_witnessed")
+        if not menu.success:
+            pytest.skip(f"the row menu for {ssid!r} did not open: {menu.summary}")
+        pressed = network_page.press_row_item(settings, "Disconnect", item_id="network.disconnect_is_witnessed")
+        assert pressed.success, pressed.summary
+
+        events = network.deactivation_events(since=started)
+        #: Sampling is recorded here and asserted on nothing.  Measured on 2026-12-29: nine `nmcli device` samples
+        #: across six seconds showed `connected` throughout a deactivate that NetworkManager undid by itself, so a
+        #: sample can miss the event entirely - the journal is the witness, and the samples are context.
+        samples = network.device_states()
+        artifacts.save_detection("network.disconnect_is_witnessed", "verify",
+                                 {"events": events, "device_samples": samples}, step="disconnect-witness")
+
+        assert events["readable"], (f"NetworkManager's journal was unreadable, so nothing about this click can be "
+                                    f"concluded: {events['note']}")
+        assert events["requested"], (f"NetworkManager recorded no deactivation request for a `Disconnect` on "
+                                     f"{ssid!r} since {started}")
+        if events["refused"]:
+            pytest.skip(f"NetworkManager refused our request ({events['refused'][0].get('reason', 'no reason')}): "
+                        "the app was not running where that operation is granted, so this run says nothing about "
+                        "the control")
+        took_effect = any("activated -> deactivating" in entry["line"] for entry in events["device"])
+        assert took_effect, (f"NetworkManager accepted the request and its own record shows no device state change: "
+                             f"requests={[entry.get('result') for entry in events['requested']]}, "
+                             f"device lines={[entry['line'] for entry in events['device']][:4]}")
+    finally:
+        _leave_connected(artifacts, "network.disconnect_is_witnessed", ssid, psk, device)
+
+
+def test_forgetting_a_network_and_joining_again(settings, artifacts):
+    """`Forget this network` deletes the profile, and the GUI's own `Connect` brings it back with the held key.
+
+    This is the half that makes the checkbox mean what it says, and it is three controls, not one: the row's kebab,
+    its `Forget this network`, and the `Forget` button of the dialog that follows.  After a GUI `Disconnect` the saved profile is still
+    there, and NetworkManager put this box back on its own (measured: still `disconnected` at 90.7 s, connected
+    again by 4 min 44 s, with every harness join rung refused or empty), so waiting for a `Connect` row would test
+    the daemon rather than the interface.  Forgetting removes the profile, which is the state in which the row has
+    to offer `Connect` and ask for the key.  It is also the item's one-way door: the profile is what held the key,
+    which is why `guard()` refuses this item without `network.psk`.
+    """
+    ssid, psk, device = _ready(settings, artifacts, "network.forget_and_join_again")
+    item_id = "network.forget_and_join_again"
+    before = network.saved_profiles()
+    if ssid not in before:
+        pytest.skip(f"{ssid!r} has no saved profile (profiles: {before}), so there is nothing to forget and the "
+                    "join would not be evidence of a GUI connect")
+    started = time.strftime("%H:%M:%S")
+    try:
+        menu = network_page.open_row_menu(settings, ssid, item_id=item_id)
+        if not menu.success:
+            pytest.skip(f"the row menu for {ssid!r} did not open: {menu.summary}")
+        pressed = network_page.press_row_item(settings, FORGET_ITEM, item_id=item_id)
+        assert pressed.success, pressed.summary
+
+        #: The menu item is half the action.  Measured on 10.17.91.235 on 2026-12-29, driving the box by hand:
+        #: `Forget this network` raises `Forget this Wi-Fi network?` ("You'll need to enter a password again to use
+        #: this Wi-Fi network in the future."), and until its own `Forget` button is pressed NetworkManager logs no
+        #: `settings-delete`, the profile is still listed and the link stays up.  Pressing Enter does nothing either.
+        #: The first attempt at this item stopped at the menu item and read the profile still being there as a broken
+        #: control; it was the tool stopping halfway.
+        confirm = network_page.confirm_dialog(settings, item=FORGET_ITEM, item_id=item_id)
+        assert confirm["clicked"], (f"nothing answered the confirmation `{FORGET_ITEM}` raised: {confirm['note']}; "
+                                    "with the dialog unanswered nothing is deleted, so the profile checks below "
+                                    "would witness nothing")
+
+        gone = network.saved_profiles()
+        assert ssid not in gone, f"NetworkManager still lists a profile for {ssid!r} after `Forget`: {gone}"
+
+        joined = network_page.reconnect_row(settings, ssid, psk, item_id=item_id)
+        assert joined["clicked"], f"no `Connect` could be aimed at {ssid!r}'s own row: {joined.get('note')}"
+        back = network.wait_until_connected(device=device, timeout=RECONNECT_BUDGET_S)
+        events = network.deactivation_events(since=started)
+        artifacts.save_detection(item_id, "verify", {"profiles_before": before, "profiles_after_forget": gone,
+                                                     "back": back, "journal": events,
+                                                     "profiles_after_join": network.saved_profiles()},
+                                 step="forget-and-join")
+        assert back["connected"], f"the GUI rejoin did not bring the link back: {back['devices']}"
+        #: A box that rejoined but kept no profile will not come home after a reboot, which is the failure this
+        #: item is allowed to cause and is not allowed to leave.
+        assert ssid in network.saved_profiles(), (f"the box rejoined {ssid!r} with no saved profile: it would not "
+                                                 "reconnect on its own after a reboot")
+    finally:
+        _leave_connected(artifacts, item_id, ssid, psk, device)

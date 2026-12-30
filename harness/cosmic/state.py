@@ -75,14 +75,47 @@ def active_page() -> str | None:
         return None
 
 
-def settings_running(*, timeout: float = 5.0) -> bool:
-    """Whether a COSMIC Settings process is alive.
+#: What a COSMIC Settings *window* process looks like, as a `pgrep -f` pattern.  Kept as a name so the command
+#: lines it has to tell apart can be pinned without running pgrep.
+#:
+#: The leading `(?:^|/)` is not decoration.  Measured on 10.17.91.235 (26.04) on 2026-12-30, a window started
+#: through the user manager (`harness.cosmic.launch.start_app`) has argv[0] `/usr/bin/cosmic-settings`, because
+#: systemd-run resolves the name through PATH, and `^cosmic-settings` matched **nothing** while that window was
+#: open: `settings_running()` answered "no window" about a desktop that had one.  A path boundary is what makes the
+#: launcher-started form (`cosmic-settings`) and the manager-started form (`/usr/bin/cosmic-settings`) the same
+#: thing, while `cosmic-settings-daemon` - which has no window - still cannot match, because a `-` is neither a
+#: space nor the end of the line.
+#:
+#: The group is a plain `(^|/)`, not `(?:^|/)`.  Measured on the same box ten minutes after that fix: `pgrep -f` is
+#: POSIX extended regex, and it **refused** the non-capturing form - `pgrep: regex error: Invalid preceding regular
+#: expression` - so `settings_running()` answered False for a window that was on screen, which is the same wrong
+#: answer in a different direction.  Python's `re` accepts both, so no amount of reasoning about the pattern here
+#: would have found it: it is pinned against the flavors `pgrep` actually speaks.
+SETTINGS_PROCESS_PATTERN = r"(^|/)cosmic-settings( .*)?$"
 
-    `pgrep -x`, not `pgrep -f`: matching the full command line matched the harness's own ssh command
+
+def settings_running(*, timeout: float = 5.0) -> bool:
+    """Whether the COSMIC Settings **window** process is alive.
+
+    `pgrep -x`, not a bare `pgrep -f`: matching the full command line matched the harness's own ssh command
     line, which made a dead window look alive and a liveness witness useless.
+
+    The anchor is not decoration.  Measured on 10.17.91.235 (26.04) on 2026-12-29: the session also runs
+    `cosmic-settings-daemon`, and Linux truncates `/proc/<pid>/comm` to 15 characters, which spells exactly
+    `cosmic-settings` - so `pgrep -x cosmic-settings` matched the daemon too, `pgrep` counted 2, and this function
+    answered "settings is alive" on a desktop with no Settings window at all.  Every caller of `close_window` then
+    pressed Alt+F4 into whatever did have focus, and the harness's own `pkill -x cosmic-settings` killed the daemon.
+    The anchored full-command-line pattern is what separates them: the window's args are `cosmic-settings`, the
+    daemon's are `cosmic-settings-daemon`, and `^cosmic-settings( .*)?$` cannot match the latter.
     """
-    done = subprocess.run(["pgrep", "-x", "cosmic-settings"], capture_output=True, text=True,
+    done = subprocess.run(["pgrep", "-f", SETTINGS_PROCESS_PATTERN], capture_output=True, text=True,
                           timeout=timeout)
+    if (done.stderr or "").strip():
+        #: `pgrep` answers a bad pattern on stderr and exits nonzero - the same shape as "no such process".  Saying
+        #: nothing would let this function report "no window" for a bug in this file, which is how the 15-character
+        #: `comm` truncation was first misread as a desktop fact.
+        print(f"[cosmic] settings_running: pgrep refused its pattern ({done.stderr.strip()[:120]}); the answer "
+              f"below says nothing about whether a window exists", flush=True)
     return done.returncode == 0
 
 

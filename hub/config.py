@@ -101,6 +101,20 @@ FIELDS: tuple[dict[str, Any], ...] = (
      "help": "blank means the device NetworkManager itself calls `wifi`.  Set it when a box has more than one "
              "radio, because the item refuses to act on a device it cannot name"},
 
+    # Measured 2026-12-29 on 10.17.91.235: with the login keyring locked, COSMIC answers the Wi-Fi card with a
+    # modal `Unlock Login Keyring / Authentication required` prompt that sits over the page every networking item
+    # reads.  The keyring password is the account password on these boxes - `/etc/pam.d/common-password` carries
+    # `password optional pam_gnome_keyring.so`, which keeps them in step - and autologin supplies no password at
+    # login, which is why the keyring is locked in the first place.  There is no CLI way into a running daemon's
+    # locked collection (measured: a second `--unlock` instance says `another secret service is running`, and
+    # killing the session's daemon leaves the service with no owner), so the prompt has to be answered the way a
+    # person answers it, and that needs the value.
+    {"path": "login.password", "label": "Account password (also unlocks the login keyring)", "kind": "secret",
+     "pattern": "password", "default": "",
+     "help": "the same password the lab uses to log in, sudo and open the login keyring on these boxes.  Used to "
+             "answer COSMIC's keyring prompt before a networking item reads the Wi-Fi page; typed as keystrokes, "
+             "never logged, and never written into a run record or a bundle"},
+
     # Written 2026-12-28, when the hub gained a second physical network.  It has a lab link, a QA link and a
     # Wi-Fi link, all of which can reach a lab box, so "which wire carried this run's evidence" is no longer
     # answerable from the kernel's route table - measured directly: with the Wi-Fi and the copper both holding an
@@ -246,7 +260,9 @@ _SSID_BAD = tuple(character for character in _BAD_VALUE if character != " ")
 _PSK_RE = re.compile(r"^[\x21-\x7e ]{8,63}$")
 #: `pattern` names on field specs, so a secret can be validated without becoming a second kind - and
 #: `SECRET_PATHS` keeps being derived from `kind == "secret"`, which is what redaction is driven by.
-_PATTERNS = {"psk": (_PSK_RE, "a WPA passphrase is 8-63 printable characters, with no newline")}
+_PATTERNS = {"psk": (_PSK_RE, "a WPA passphrase is 8-63 printable characters, with no newline"),
+             "password": (re.compile(r"^[ -~]{1,256}$"),
+                          "a password is printable characters, with no newline and no leading or trailing space")}
 
 #: A dotted path into the document, one segment or more: `screenshot_tool` and `llm.ollama.model` are both
 #: real keys (the harness reads `config["screenshot_tool"]` at the top level), so a submission that looks like
@@ -700,6 +716,11 @@ def validate_host(document: dict[str, Any], host: str,
     if not HOST_SHAPE_RE.match(host or ""):
         return document, [f"{host!r} is not a usable host name or address"]
     base = defaults_of(document)
+    #: The form carries the box it is editing as a field named `host`, and that name is not one of the box's
+    #: settings.  Measured on 2026-12-29 by posting the form's own shape: with the name passed through, the
+    #: unknown-key scan reported it and **every** per-box save was refused with "not a setting this hub knows:
+    #: host".  A page that could open a box's profile could never save it.
+    submitted = {key: value for key, value in (submitted or {}).items() if key != "host"}
     updated, errors = apply_fields(effective(document, host), submitted, per_host=True)
     if not errors:
         errors = cross_field_errors(updated)

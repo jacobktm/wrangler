@@ -486,3 +486,108 @@ class TestBootLog:
         rc = cli_main(["boot-log", "previous"])
         assert rc == 0, f"helper CLI refused boot-log: {capsys.readouterr().err!r}"
         assert any("journalctl" in " ".join(cmd) for cmd in recorder)
+
+
+class TestThePrivilegedCliCarriesItsPayload:
+    """The entry point has to pass stdin to the dispatcher, or a payload verb arrives empty.
+
+    Measured on 10.17.91.235 on 2026-12-29, during the first real run of checklist item 1.  The GUI `Disconnect`
+    worked - NetworkManager logged `op="connection-deactivate" … result="success"` and the device went
+    `activated -> deactivating` - and then the rung whose entire job is bringing the box back answered:
+
+        network rejoin refused: ssid must be 1-32 printable characters; psk must be 8-63 printable characters
+
+    for a request that named both.  `harness/reboot/__main__.py` called `helper.dispatch(action, extra)` with no
+    `stdin_text`, and `cmd_network` reads its payload from that argument (`stdin_text or ""`), so the JSON never
+    arrived.  `cmd_write` reads stdin itself when the argument is missing, which is why every write test passed and
+    this stayed hidden.  The box was off Wi-Fi for four and a half minutes and came back on its own, by
+    NetworkManager's autoconnect, not by the harness.
+    """
+
+    def test_a_piped_payload_reaches_the_dispatcher(self, monkeypatch):
+        import importlib  # `from harness.reboot import __main__` is not a bound name in the package
+
+        cli = importlib.import_module("harness.reboot.__main__")
+        from harness.reboot import helper
+
+        payload = json.dumps({"ssid": "System76", "psk": "0123456789", "device": "wlp192s0"})
+        seen = {}
+
+        def fake_dispatch(action, args, *, stdin_text=None):
+            seen["action"] = action
+            seen["args"] = list(args)
+            seen["stdin_text"] = stdin_text
+            return 0, ""
+
+        class Piped:
+            isatty = lambda self: False
+            read = lambda self: payload
+
+        monkeypatch.setattr("sys.stdin", Piped())
+        monkeypatch.setattr(helper, "dispatch", fake_dispatch)
+
+        assert cli.main(["network", "rejoin"]) == 0
+        assert seen["action"] == "network" and seen["args"] == ["rejoin"], seen
+        assert json.loads(seen["stdin_text"]) == json.loads(payload), (
+            "the payload went nowhere, and `network rejoin` answers that no ssid or psk was given")
+
+    def test_an_interactive_call_does_not_wait_for_stdin(self, monkeypatch):
+        """Reading a terminal would hang `sudo gui-testing-privileged status` at a keyboard."""
+        import importlib  # `from harness.reboot import __main__` is not a bound name in the package
+
+        cli = importlib.import_module("harness.reboot.__main__")
+        from harness.reboot import helper
+
+        seen = {}
+
+        def fake_dispatch(action, args, *, stdin_text=None):
+            seen["stdin_text"] = stdin_text
+            return 0, ""
+
+        class Terminal:
+            def isatty(self):
+                return True
+
+            def read(self):
+                raise AssertionError("a tty must not be read: the call would block until someone types")
+
+        monkeypatch.setattr("sys.stdin", Terminal())
+        monkeypatch.setattr(helper, "dispatch", fake_dispatch)
+
+        assert cli.main(["network", "check"]) == 0
+        assert seen["stdin_text"] is None
+
+    def test_an_empty_payload_is_refused_by_name_rather_than_run(self):
+        """The refusal itself has to name the fields, because that message is the only clue a bundle leaves."""
+        from harness.reboot import helper
+
+        rc, output = helper.cmd_network("rejoin", "")
+        assert rc == 2, output
+        assert "ssid must be" in output and "psk must be" in output, output
+        assert "nothing was run" in output or "refused" in output, output
+
+
+class TestTheTeardownRebootUsesTheLadder:
+    """The reboot at the end of a run is asked for by the pinned ladder, not by a list of commands.
+
+    Measured on 10.17.91.235 on 2026-12-29 (runs `20261230T005922Z-c9e4da` and `20261230T011311Z-317c45`): the
+    teardown asked `systemctl reboot` first, polkit refused it for a process in an ssh session
+    ("Access denied as the requested operation requires interactive authentication"), and every later rung in the same
+    hand-written list failed the same way.  The box was left with a dead desktop - four sessions in `loginctl`, no
+    `wayland-N` socket in `/run/user/1000` - and the next attempt to drive it found no session to click in.
+    `harness.reboot.system.reboot()` opens with the privileged helper, which the sudoers grant still in place at that
+    moment allows, and it is the ladder this file pins.
+    """
+
+    def test_the_run_end_reboot_goes_through_the_harness_ladder(self):
+        conftest = (Path(__file__).resolve().parents[1] / "conftest.py").read_text()
+        marker = "CLEANUP: triggering final reboot"
+        assert marker in conftest, "the teardown reboot has moved and this pin no longer describes it"
+        section = conftest[conftest.index(marker):conftest.index("# Clean up passwordless sudoers rule")]
+        assert "require_session=False" in section, (
+            "the teardown reboot must not gate on autologin: it is the reboot that ends the run, after autologin "
+            "has already been restored")
+        assert "from harness.reboot.system import reboot" in section, section[:400]
+        assert '["systemctl", "reboot"]' not in section, (
+            "a bare `systemctl reboot` is the rung polkit refuses from an ssh session, and it was the reason a box "
+            "was left without a desktop session")

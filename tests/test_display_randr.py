@@ -510,3 +510,102 @@ class TestADisabledDisplayIsNamedAsDisabled:
                                                  "not a cable problem")
         assert "only one output is detected at all" in text, ("the unplugged claim is still available - "
                                                               "when it is the truth")
+
+
+class TestPlacementSpendsOneLaunch:
+    """A window on the wrong output is moved, not re-opened.
+
+    Measured on 10.17.91.235 on 2026-12-29 (run `20261230T005922Z-c9e4da`): `open_settings` launched COSMIC Settings
+    three times because the window opened on HDMI-A-1, got `[755, 194, 1090, 788]` back each time - and then one
+    `MoveToOutput` press moved it to `[3058, 141, 1054, 798]` on eDP-1, which is the outcome the loop was chasing.
+    This file already documents why re-launching cannot work (COSMIC restores the placement of an app it has opened
+    before: three launches, the same box to the pixel, bundle `20261226T053021Z-9d8523`), yet the loop still spent
+    the launches.  They are not free: each one is a chance to lose the app's start, and one of those three lost its
+    MainPID race and fell back to launcher keystrokes - a start in an unmeasured cgroup, which is the condition the
+    network items refuse to test under.
+    """
+
+    @staticmethod
+    def _outputs():
+        from harness.display.randr import Output
+
+        # verbatim from `items/cosmic_settings.session/detect/001-layout.json` in that run
+        return [Output(name="eDP-1", enabled=True, position=(2560, 0), scale=1.5,
+                       mode=(2560, 1600, 300.0), xwayland_primary=False),
+                Output(name="HDMI-A-1", enabled=True, position=(0, 0), scale=1.0,
+                       mode=(2560, 1440, 59.951), xwayland_primary=True)]
+
+    def _drive(self, monkeypatch, box):
+        from types import SimpleNamespace
+
+        from workflows.cosmic_settings import settings as settings_module
+        from workflows.cosmic_settings.settings import CosmicSettingsWorkflow
+
+        workflow = CosmicSettingsWorkflow(artifacts=None)
+        workflow.outputs = self._outputs()
+        shot = SimpleNamespace(width=4267, height=1440)
+        workflow._shoot = lambda item_id, phase, step, **kw: (object(), shot)
+        workflow.dismiss_blocking_dialogs = lambda *, item_id: {"dismissed": []}
+        workflow._layout = lambda item_id: None
+        workflow.close_window = lambda: closed.append("closed")
+        closed: list[str] = []
+
+        launched: list[int] = []
+
+        def fake_launch(item_id, *, attempt):
+            launched.append(attempt)
+            return {"ok": True, "unit": f"u-{attempt}", "pid": 4000 + attempt, "scope": "/user.slice/app.slice"}
+
+        workflow._launch_settings = fake_launch
+
+        moved: list[str] = []
+
+        def fake_move(wanted, *, item_id):
+            moved.append(wanted.name)
+            return {"reached": True, "presses": [{"chord": "leftmeta+leftshift+leftalt+left",
+                                                  "window": [3058, 141, 1054, 798], "on": "eDP-1",
+                                                  "moved": True}]}
+
+        workflow.move_window_to_output = fake_move
+
+        # False at the start (no leftover window to close), True at the end (the app this launch started is up).
+        running = {"n": 0}
+
+        def alive(**kw):
+            running["n"] += 1
+            return running["n"] > 1
+
+        monkeypatch.setattr(settings_module, "settings_running", alive)
+        monkeypatch.setattr(settings_module, "changed", lambda before, after: (253367, [list(box)]))
+        return workflow, launched, moved, closed
+
+    def test_a_window_on_the_unreadable_output_is_moved_after_a_single_launch(self, monkeypatch):
+        workflow, launched, moved, closed = self._drive(monkeypatch, [755, 194, 1090, 788])
+
+        result = workflow.open_settings(item_id="placement")
+        assert launched == [1], f"placement cost {launched}; the chord, not a re-roll, is the lever"
+        assert moved == ["eDP-1"], "the window was never moved"
+        assert closed == [], "placing the window must not close the app it just started"
+        assert result.success, result.summary
+        assert workflow.window == [3058, 141, 1054, 798], workflow.window
+        assert "MoveToOutput" in result.summary, result.summary
+
+    def test_a_launch_that_produces_no_window_is_still_retried(self, monkeypatch):
+        """The retries are for "nothing opened", which is the only thing a second launch can fix."""
+        workflow, launched, moved, closed = self._drive(monkeypatch, [755, 194, 1090, 788])
+        reads = {"n": 0}
+        real_changed = None
+
+        def empty_then_window(before, after):
+            reads["n"] += 1
+            if reads["n"] <= 2:
+                return (0, [])
+            return (253367, [[755, 194, 1090, 788]])
+
+        from workflows.cosmic_settings import settings as settings_module
+        monkeypatch.setattr(settings_module, "changed", empty_then_window)
+
+        result = workflow.open_settings(item_id="placement")
+        assert len(launched) >= 2, f"a launch that produced nothing was not retried: {launched}"
+        assert result.success, result.summary
+        assert real_changed is None

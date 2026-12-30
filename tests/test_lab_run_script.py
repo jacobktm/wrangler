@@ -25,6 +25,21 @@ def _code_lines(text: str) -> list[str]:
     return [line.strip() for line in text.splitlines() if not line.strip().startswith("#")]
 
 
+def test_the_run_and_arm_logs_have_a_directory_to_be_written_into():
+    """Measured on 2026-12-30: on a freshly reprovisioned box the driver printed `started` and no run happened.
+
+    The overlay's home directory has no `~/logs`, so the redirects to `~/logs/arm.log` and `~/logs/<run>.log` both
+    died with "No such file or directory": `arm rc=1`, and the suite never started.  The driver still said
+    `started`, because ssh did launch the command - it was the redirect inside it that failed, and the watcher then
+    went looking for a bundle that was never written.  A box that has just been reprovisioned is exactly the box a
+    run gets submitted for, so the driver makes the directory at the point it needs it.
+    """
+    lines = _code_lines(_text(DRIVER))
+    for marker in ("~/logs/arm.log", "~/logs/$LOG"):
+        line = next(row for row in lines if marker in row)
+        assert "mkdir -p ~/logs" in line, (marker, line)
+
+
 class TestTheCollectorNeverBundlesSomeoneElsesResult:
     def test_it_reads_the_pointer_rather_than_the_newest_directory(self):
         text = _text(DRIVER, WATCHER)

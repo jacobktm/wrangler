@@ -5,7 +5,10 @@ from pathlib import Path
 __all__ = [
     "llm_config",
     "llm_timeout",
+    "login_config",
+    "network_config",
     "ollama_config",
+    "section",
     "strata_config",
     "get_screenshot_tool",
     "debug_artifacts",
@@ -32,6 +35,22 @@ def section(name: str) -> dict:
         return {}
     value = config.get(name)
     return value if isinstance(value, dict) else {}
+
+
+def login_config() -> dict:
+    """The account credential this hub supplied: `password`, which on these boxes is also the keyring's.
+
+    Needed because COSMIC's Wi-Fi page is gated by a modal `Unlock Login Keyring` prompt while the login keyring
+    is locked, and the only way into a running secrets service's locked collection is to answer that prompt the way
+    a person does (measured 2026-12-29, and the reasons a CLI route does not exist are in
+    `harness/cosmic/keyring.py`).  Autologin is the reason it is locked at all: `pam_gnome_keyring auto_start` has
+    no password to work with when nobody types one.
+
+    `{}` when nothing is set, and a caller must then refuse the networking item rather than drive a page it has
+    not earned the right to read.  The value is never logged or archived.
+    """
+    password = str(section("login").get("password") or "")
+    return {"password": password} if password else {}
 
 
 def network_config() -> dict:

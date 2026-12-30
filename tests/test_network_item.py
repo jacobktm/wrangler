@@ -65,7 +65,17 @@ org.freedesktop.NetworkManager.wifi.scan                          auth
 """
 
 
-def answers(monkeypatch, devices: str = DEVICES, routes: str = ROUTE, permissions: str = PERMISSIONS):
+#: What else could carry the session, scripted for `harness.cosmic.reach.reachability`.  The default says a wired
+#: port is up and routed, because most of these pins are about other preconditions; the wlan-only case is its own pin
+#: below, and REACH_WLAN_ONLY is what the incident box actually answered: nothing.
+REACH_CABLED = {"others": ["enp193s0"], "routes": ["wlp192s0", "enp193s0"], "wlan_only": False,
+                "devices": [], "carriers": {}, "addresses": {}}
+REACH_WLAN_ONLY = {"others": [], "routes": ["wlp192s0"], "wlan_only": True, "devices": [], "carriers": {},
+                   "addresses": {}}
+
+
+def answers(monkeypatch, devices: str = DEVICES, routes: str = ROUTE, permissions: str = PERMISSIONS,
+            reach: dict | None = None):
     """Replay the lab's read-only answers through `run_witness`, so the parsers get the real strings."""
     table = [("dev wifi list", SCAN), ("-f DEVICE,TYPE,STATE,CONNECTION dev", devices),
              ("connection show --active", ACTIVE), ("ip route show default", routes),
@@ -78,6 +88,10 @@ def answers(monkeypatch, devices: str = DEVICES, routes: str = ROUTE, permission
         raise AssertionError(f"the guard asked a question nothing was measured for: {command!r}")
 
     monkeypatch.setattr(net, "run_witness", fake)
+    #: `reach.reachability` asks `ip -br link`/`ip -br addr` itself rather than through `run_witness`, so replaying
+    #: the nmcli answers does not script it - and an unscripted answer would make these pins read this machine's own
+    #: cables.
+    monkeypatch.setattr(net, "reach_state", lambda **kwargs: dict(reach if reach is not None else REACH_CABLED))
 
 
 class TestTheSettingsNameANetworkAndAWayBackIn:
@@ -199,6 +213,24 @@ class TestTheGuardRefusesBeforeAnythingIsCut:
                                                       "session_leader": True, "how": "no tty"})
         assert net.guard()["ok"], "`nohup setsid` is why this item is automatable at all"
 
+    def test_a_box_whose_only_route_is_the_target_is_refused_even_when_armed(self, monkeypatch):
+        """The 2026-12-29 incident, pinned: armed, detached, in scan, named, keyed - and still a one-way door.
+
+        Measured on 10.17.91.235: the forget succeeded, the join did not, and with `wlp192s0` the only connected
+        device the box became unreachable to the hub *and* to its own rejoin ladder.  `detached()` was true, which is
+        why the older precondition let it through: it asked about the process, not about the machine.
+        """
+        answers(monkeypatch, reach=REACH_WLAN_ONLY)
+        self._settings(monkeypatch, {"ssid": "System76", "psk": "a-test-key-8"})
+        monkeypatch.setattr(net, "priv_network_check", lambda **k: (0, "grant works"))
+        monkeypatch.setattr(net, "detached", lambda: {"detached": True, "controlling_terminal": False,
+                                                      "session_leader": True, "how": "nohup setsid"})
+        report = net.guard()
+        assert not report["ok"], report
+        assert "only route" in " ".join(report["reasons"]), report["reasons"]
+        assert report["reach"]["wlan_only"] is True, "the bundle has to record that the route was single"
+        assert net.guard(destructive=False)["ok"], "reading is still fine: the refusal is about cutting the link"
+
     def test_a_second_default_route_is_recorded_as_a_second_path(self, monkeypatch):
         answers(monkeypatch, routes=ROUTES_TWO)
         assert net.uplink()["interfaces"] == ["wlp192s0", "enp193s0"]
@@ -286,10 +318,30 @@ class TestTheScanAndNameParsers:
         assert net.same_name("TestNetFront-2.4G", "TestNetFront-2 4G"), "OCR splits the separators"
         assert not net.same_name("", "")
 
-    def test_a_row_reads_as_a_name_loosely_and_that_is_stated(self):
-        assert net.row_reads_as("System76 ▂▄▆█ Connected", "System76")
-        assert net.row_reads_as("TestNetFront 100 Connected", "System76"), \
-            "containment is deliberate; more than one row back means the aim is ambiguous, which is a refusal"
+    def test_a_row_matches_only_at_its_own_word_boundaries(self):
+        """The Wi-Fi card's rows, matched the way the page is actually read.
+
+        This pin used to assert the opposite: `row_reads_as("TestNetFront 100 Connected", "System76")` was
+        "deliberate containment".  Measured on the card of 10.17.91.235 on 2026-12-29, that rule made the lab's
+        own network read as six rows - `& system76 Connected .`, `7a TestNetFront Connect`,
+        `TestNetFront-2.4G Connect`, `7a NeighbourT20 Connect`, `7a TestNet Connect`,
+        `7a TestNet Rma 2.4 Connect` - and a caller with six rows back refuses to click.  So the old pin did not
+        describe a safety property, it described the reason the item could not be run.
+        """
+        assert net.row_match_kind("System76 ▂▄▆█ Connected", "System76") == "word"
+        assert net.row_match_kind("& system76 Connected .", "System76") == "word", \
+            "the signal bars OCR reads as `&` and `.` do not break the match"
+        for neighbour in ("7a TestNetFront Connect", "TestNetFront-2.4G Connect", "7a NeighbourT20 Connect",
+                          "7a TestNet Connect", "7a TestNet Rma 2.4 Connect"):
+            assert net.row_match_kind(neighbour, "System76") == "", \
+                f"{neighbour!r} is a different network; a prefix inside a longer name is not a match"
+        assert net.row_reads_as("& system76 Connected .", "System76")
+
+    def test_a_name_ocr_broke_across_words_still_matches(self):
+        """`TestNetFront-2.4G` arrives as two words, so token equality alone would lose it."""
+        assert net.row_match_kind("7a TestNetFront-2 . 4G Connect", "TestNetFront-2.4G") == "tokens"
+        assert net.row_match_kind("7a TestNetFront-2 . 4G Connect", "TestNetFront") == "", \
+            "and a span that stops inside the name is still not the name"
 
 
 class TestTheRootGrantStaysNarrow:

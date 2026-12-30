@@ -212,3 +212,106 @@ def test_words_carry_their_boxes_into_the_evidence():
     assert word.as_dict() == {"word": "power", "box": [10, 20, 30, 14], "conf": 96.0,
                               "reading": "normal"}
     assert word.center == (25, 27)
+
+class TestTheSettingsWindowProcessPattern:
+
+
+    """`cosmic-settings` and `cosmic-settings-daemon` are different things and liveness must know which it saw.
+
+    Measured on 10.17.91.235 (26.04) on 2026-12-29: the daemon's `/proc/<pid>/comm` is truncated to 15 characters,
+    which is exactly `cosmic-settings`, so `pgrep -x cosmic-settings` matched it (2 pids) and `settings_running()`
+    reported a window on a desktop with none.  The anchored pattern below is what separates them; the pin runs the
+    pattern rather than pgrep, because the distinction is in the pattern.
+    """
+
+    def test_the_window_command_line_matches(self):
+        import re
+
+        from harness.cosmic.state import SETTINGS_PROCESS_PATTERN
+
+        assert re.search(SETTINGS_PROCESS_PATTERN, "cosmic-settings"), "the window is what must be found"
+
+    def test_a_window_started_through_the_user_manager_matches(self):
+        """Measured on 10.17.91.235 (26.04) on 2026-12-30: the old pattern matched nothing while this window was open.
+
+        `harness.cosmic.launch.start_app` starts the app with `systemd-run --user`, which resolves the name through
+        PATH, so the live process reads `/usr/bin/cosmic-settings` in `/proc/<pid>/cmdline`.  `^cosmic-settings`
+        could not match it, so `settings_running()` reported "no window" on a desktop that had one - and the suite's
+        `settings` fixture would then relaunch a window that was already there.  The pattern is now anchored at a
+        path boundary, not at the start of the line.
+        """
+        import re
+
+        from harness.cosmic.state import SETTINGS_PROCESS_PATTERN
+
+        assert re.search(SETTINGS_PROCESS_PATTERN, "/usr/bin/cosmic-settings"), (
+            "the manager-started window is the same window: `settings_running()` has to see it")
+
+    def test_the_daemon_started_by_absolute_path_does_not_match(self):
+        import re
+
+        from harness.cosmic.state import SETTINGS_PROCESS_PATTERN
+
+        assert not re.search(SETTINGS_PROCESS_PATTERN, "/usr/bin/cosmic-settings-daemon"), (
+            "a path boundary must not turn the daemon back into a window")
+
+    def test_arguments_after_the_window_still_match(self):
+        import re
+
+        from harness.cosmic.state import SETTINGS_PROCESS_PATTERN
+
+        assert re.search(SETTINGS_PROCESS_PATTERN, "cosmic-settings --page network")
+
+    def test_the_pattern_is_one_pgrep_can_compile(self):
+        """Measured on 10.17.91.235 (26.04) on 2026-12-30: `pgrep -f` refused the pattern outright.
+
+        The fix for the absolute-path case was first written as `(?:^|/)cosmic-settings( .*)?$`, and pgrep - which
+        speaks POSIX extended regex, not PCRE - answered `pgrep: regex error: Invalid preceding regular expression`
+        and exited nonzero.  `settings_running()` then reported "no window" for a window that was on screen.  Python's
+        `re` accepts both spellings, so this pin is the only thing between a PCRE habit and a silent witness.
+        """
+        from harness.cosmic.state import SETTINGS_PROCESS_PATTERN
+
+        for pcre_only in ("(?:", "(?=", "(?!", "(?<", "(?>"):
+            assert pcre_only not in SETTINGS_PROCESS_PATTERN, (
+                f"{pcre_only!r} is not extended regex: pgrep refuses the pattern and settings_running() then "
+                f"answers 'no window' about a desktop that has one")
+
+    def test_the_daemon_does_not_match(self):
+        import re
+
+        from harness.cosmic.state import SETTINGS_PROCESS_PATTERN
+
+        assert not re.search(SETTINGS_PROCESS_PATTERN, "cosmic-settings-daemon"), (
+            "the daemon has no window: counting it as the settings process made Alt+F4 go to whatever else had "
+            "focus and made `pkill -x cosmic-settings` kill the session's daemon")
+
+    def test_the_harnesss_own_shell_does_not_match(self):
+        import re
+
+        from harness.cosmic.state import SETTINGS_PROCESS_PATTERN
+
+        assert not re.search(SETTINGS_PROCESS_PATTERN,
+                             "bash -c cd gui-testing; setsid nohup cosmic-settings >/dev/null &")
+def test_a_refused_pattern_is_stated_rather_than_reported_as_no_window(monkeypatch):
+    """A witness that cannot ask its question has to say so, not return False.
+
+    `pgrep` reports a bad pattern on stderr and exits nonzero - indistinguishable, by exit status alone, from "no
+    such process".  Measured on 2026-12-30 with the PCRE-group pattern: the box printed the regex error and the
+    harness printed nothing, so a broken pattern in this file became a claim about the desktop.
+    """
+    import io
+    import subprocess as real_subprocess
+
+    from harness.cosmic import state
+
+    def refusing(argv, **kwargs):
+        return real_subprocess.CompletedProcess(argv, 2, "", "pgrep: regex error: Invalid preceding regular expression")
+
+    monkeypatch.setattr("harness.cosmic.state.subprocess.run", refusing)
+    captured = io.StringIO()
+    monkeypatch.setattr("sys.stdout", captured)
+    assert state.settings_running() is False
+    text = captured.getvalue()
+    assert "pgrep refused its pattern" in text, text
+    assert "regex error" in text, text

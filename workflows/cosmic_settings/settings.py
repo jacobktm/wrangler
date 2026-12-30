@@ -21,12 +21,14 @@ changed).
 """
 from __future__ import annotations
 
+import os
 import re
 import time
 from pathlib import Path
 from typing import Any, Sequence
 
 from harness.cleanup import register_cleanup
+from harness.cosmic import keyring, launch
 from harness.cosmic.rows import (classify_dock_answer, content_box, control_aim, crop_box,
                                  effect_summary, looks_like_hover)
 from harness.cosmic.state import (
@@ -41,7 +43,7 @@ from harness.cosmic.state import (
     snapshot_config,
     witness_changes,
 )
-from harness.config import debug_artifacts
+from harness.config import debug_artifacts, login_config
 from harness.cosmic.displays import detected_states, set_enabled
 from harness.display.randr import Output, cosmic_randr, frame_size, layout_report, output_at, to_norm
 from harness.dotool import (click, drag_and_drop, key, mouseto, send_keys, type_text,
@@ -221,6 +223,14 @@ class CosmicSettingsWorkflow(Workflow):
         self._working: dict[str, list] = {}
         self.frame: tuple[int, int] | None = None
         self._closed = False
+        #: whether the login keyring is known to be unlocked.  None means "not asked yet"; once it is True,
+        #: `_keyring_watch` stops looking at the screen at all (see its docstring for why the check hangs off
+        #: the click verb rather than one item).
+        self.keyring_unlocked: bool | None = None
+        #: how the settings app was started, one entry per launch attempt: the transient unit, the pid and the
+        #: cgroup read back afterwards.  Recorded because polkit judges an app by its session, so a run has to be
+        #: able to show which session its clicks came from (see `_launch_settings`).
+        self.launches: list[dict[str, Any]] = []
 
     # ------------------------------------------------------------------ plumbing
 
@@ -339,14 +349,21 @@ class CosmicSettingsWorkflow(Workflow):
         click("left", delay=0.05)
         time.sleep(settle)
         record["commands"] = [f"mouseto {norm_x:.6f} {norm_y:.6f}", "click left"]
+        #: a click is what raises COSMIC's auth prompts, so this is where the keyring is watched - see
+        #: `_keyring_watch` for what it costs (nothing, once the keyring is unlocked)
+        watched = self._keyring_watch(item_id or "cosmic_settings.click")
+        if watched.get("prompt_seen") or watched.get("unlocked") is False:
+            record["keyring"] = watched
         if self.artifacts is not None and item_id:
             self.artifacts.save_detection(item_id, "action", record, step="aim")
         return record
 
     # ---------------------------------------------------------------- open/close
 
-    #: How many windows `open_settings` will open looking for one on a usable output.  Three, because the
-    #: evidence is one good launch and one bad one and a re-roll costs about twenty seconds each.
+    #: How many times `open_settings` will **launch** COSMIC Settings looking for a window at all.  Three, because a
+    #: launch that produces no window is a real failure worth retrying.  This is not the answer to "the window is on
+    #: the wrong output": re-launching cannot move it (measured, three launches, the same box to the pixel), and
+    #: `move_window_to_output` can, so placement is not allowed to spend launches any more.
     PLACEMENT_ATTEMPTS = 3
 
     def _readable_output(self) -> Output | None:
@@ -372,6 +389,46 @@ class CosmicSettingsWorkflow(Workflow):
         if len(live) < 2:
             return None
         return max(live, key=lambda out: (out.scale, out.logical[0] * out.logical[1]))
+
+    def _launch_settings(self, item_id: str, *, attempt: int) -> dict[str, Any]:
+        """Start COSMIC Settings where a person's app starts, and record the context it landed in.
+
+        Why this is a method and not a line.  On 2026-12-29 a trial on 10.17.91.235 started the window with
+        `setsid nohup cosmic-settings &` from an ssh command, clicked the Wi-Fi row's `Disconnect`, and the box
+        kept its connection.  NetworkManager's audit said why:
+
+            audit: op="connection-deactivate" ... pid=6048 uid=1000 result="fail"
+                   reason="Not authorized to deactivate connections"
+
+        while the same click, minutes later, in a window the person had opened themselves was granted
+        (`result="success"`, then `state change: activated -> deactivating`).  Same uid, same binary, same card:
+        the difference was the **login session** the process ran in, which is what polkit's `allow_active` rule
+        reads.  `nmcli general permissions` puts the same fact in one line per context - `network-control:auth`
+        for a process in the ssh session's cgroup, `network-control:yes` for the same user's process started
+        through the user manager (`harness.cosmic.launch` carries both readings).
+
+        So the harness starts the app through the user manager, which is the tree the desktop's own launcher
+        starts it in too, and keeps the record: `scope` is read back from `/proc/<pid>/cgroup` after the start,
+        because the command line proves nothing.  If `systemd-run` cannot be used at all, the launcher keystrokes
+        remain as the fallback - also inside the user's tree - and the record says which path ran.
+        """
+        env = {name: os.environ.get(name, "") for name in launch.PASSTHROUGH_ENV}
+        unit = f"{launch.UNIT_BASE}-{int(time.time())}-{attempt}"
+        started = launch.start_app(["cosmic-settings"], unit=unit, env=env)
+        if not started["ok"]:
+            print(f"  [cosmic] the user manager could not start the app ({started['note']}); falling back to "
+                  f"the desktop's launcher", flush=True)
+            key("leftmeta")
+            time.sleep(SETTLE["launcher"])
+            type_text("cosmic settings", delay=0.09)
+            time.sleep(SETTLE["type"])
+            key("enter")
+            started["fallback"] = "launcher keystrokes"
+        if started.get("scope"):
+            print(f"  [cosmic] settings started as {started.get('unit')} in {started['scope']}", flush=True)
+        if self.artifacts is not None:
+            self.artifacts.save_detection(item_id, "setup", started, step=f"02-launch-{attempt}")
+        return started
 
     def open_settings(self, *, item_id: str = "cosmic_settings.session") -> WorkflowResult:
         """Launch COSMIC Settings from the launcher and measure the window it produced.
@@ -416,51 +473,49 @@ class CosmicSettingsWorkflow(Workflow):
         attempts: list[dict[str, Any]] = []
         typed = None
         restored_placement = False
-        for launch in range(1, self.PLACEMENT_ATTEMPTS + 1):
-            key("leftmeta")
-            time.sleep(SETTLE["launcher"])
-            type_text("cosmic settings", delay=0.09)
-            time.sleep(SETTLE["type"])
-            typed, _ = self._shoot(item_id, "setup", f"02-typed-{launch}")
-            key("enter")
+        for attempt in range(1, self.PLACEMENT_ATTEMPTS + 1):
+            started = self._launch_settings(item_id, attempt=attempt)
+            self.launches.append(started)
             time.sleep(SETTLE["enter"])
-            opened, _ = self._shoot(item_id, "setup", f"03-opened-{launch}")
+            opened, _ = self._shoot(item_id, "setup", f"03-opened-{attempt}")
             if opened is None:
                 return WorkflowResult(False, item_id, "no frame after launching COSMIC Settings")
             total, boxes = changed(self.baseline, opened)
             adopted, why = self._window_from_boxes(boxes)
             if adopted is None and why:
-                print(f"  [cosmic] launch {launch}: {why}", flush=True)
+                # `{attempt}`, not `{launch}`: `launch` is the `harness.cosmic.launch` module imported at the top of
+                # this file, so this line used to print `<module 'harness.cosmic.launch' from ...>` where a reader
+                # needs to know which launch attempt found nothing window-shaped.
+                print(f"  [cosmic] launch {attempt}: {why}", flush=True)
             self.window = adopted
             landed = None
             if self.window:
                 here = output_at(self.outputs, self.window[0] + self.window[2] // 2,
                                  self.window[1] + self.window[3] // 2)
                 landed = here.name if here else None
-            attempts.append({"launch": launch, "window": self.window, "on": landed,
-                             "changed_pixels": total})
+            attempts.append({"launch": attempt, "window": self.window, "on": landed,
+                             "changed_pixels": total, "app_scope": started.get("scope"),
+                             "app_unit": started.get("unit")})
             if wanted is None or landed == wanted.name:
                 break
-            # Measured on 24.04 (bundle `20261226T053021Z-9d8523`), three launches in a row:
-            #
-            #     launch 1  [2353, 131, 1057, 797]  on HDMI-A-1   197240 px changed
-            #     launch 2  [2353, 131, 1057, 797]  on HDMI-A-1   197262 px changed
-            #     launch 3  [2353, 131, 1057, 797]  on HDMI-A-1   197401 px changed
-            #
-            # The window is the same box to the pixel.  COSMIC restores the placement of an app it has opened
-            # before, so asking again cannot work: that box is not a roll, it is a memory.  Two identical boxes
-            # are therefore the end of this loop, not its midpoint - a third launch costs ~20 s and buys a third
-            # copy of the same number.  What could change the placement is a different lever (the state key that
-            # stores it, or moving the window), and those are named here rather than attempted blind.
-            if len(attempts) >= 2 and attempts[-2]["window"] == attempts[-1]["window"]:
+            if self.window:
+                #: There is a window; only its output is wrong.  Re-opening it cannot fix that, and this file already
+                #: knows why - measured on 24.04 (bundle `20261226T053021Z-9d8523`), three launches in a row produced
+                #: `[2353, 131, 1057, 797]` on HDMI-A-1 **to the pixel**, because COSMIC restores the placement of an
+                #: app it has opened before.  Measured again on 10.17.91.235 on 2026-12-29
+                #: (run `20261230T005922Z-c9e4da`): the loop did exactly that - three launches, HDMI-A-1 every time,
+                #: ~70 s spent - and the one thing that worked was the single `MoveToOutput` press that came after it.
+                #: One of those wasted relaunches also lost its MainPID race and fell back to launcher keystrokes,
+                #: which is the fallback this harness has to avoid on the items whose whole answer depends on the
+                #: cgroup the app started in.  So a window on the wrong output goes straight to the compositor's chord.
                 restored_placement = True
-                print(f"  [cosmic] {self.window} on {landed} again, to the pixel: COSMIC restores where it put "
-                      f"this window, so re-opening it cannot move it.  Stopping at {launch} launches",
+                print(f"  [cosmic] the settings window opened on {landed} at {self.window}; {wanted.name} draws the "
+                      f"same controls at scale {wanted.scale}, where the text is legible and the clicks are "
+                      f"reachable.  Re-opening cannot move it, so the compositor's MoveToOutput chord is next",
                       flush=True)
                 break
-            print(f"  [cosmic] the settings window opened on {landed} at {self.window}; {wanted.name} draws "
-                  f"the same controls at scale {wanted.scale}, where the text is legible and the clicks are "
-                  f"reachable.  Closing and opening again ({launch}/{self.PLACEMENT_ATTEMPTS})", flush=True)
+            print(f"  [cosmic] launch {attempt} produced no window to place: opening it again "
+                  f"({attempt}/{self.PLACEMENT_ATTEMPTS})", flush=True)
             self._closed = False
             self.close_window()
             time.sleep(SETTLE["close"])
@@ -506,6 +561,9 @@ class CosmicSettingsWorkflow(Workflow):
             "layout_frame": list(frame_size(self.outputs)),
             "frame_matches_layout": list(self.frame or ()) == list(frame_size(self.outputs)),
             "focused_assumed": focused.name if focused else None,
+            "launches": [{"unit": entry.get("unit"), "pid": entry.get("pid"),
+                         "scope": entry.get("scope"), "fallback": entry.get("fallback")}
+                         for entry in self.launches],
             "placement": {"wanted": wanted.name if wanted else None,
                           "wanted_scale": wanted.scale if wanted else None,
                           "landed": focused.name if focused else None,
@@ -569,6 +627,87 @@ class CosmicSettingsWorkflow(Workflow):
     #: clears it, by reading (the words are the witness) and pressing the dialog's own cancel key.
     DIALOG_MARKERS = ("keyring", "unlock", "authentication", "passphrase", "password required")
 
+    #: One word is the prompt.  Measured on 10.17.91.235 (26.04) on 2026-12-29: this dialog is the only thing on
+    #: the desktop that says `Keyring` - it is in the title (`Unlock Login Keyring`) and in the body (`The login
+    #: keyring did not get unlocked when you logged into your computer`), and OCR reads it every time.  Nothing
+    #: else is required, and requiring more is what stalled the first unlock attempts: `Password:` is never read
+    #: by tesseract on this dialog, so a guard waiting for it typed nothing into a dialog in plain sight.
+    KEYRING_PROMPT_WORD = "keyring"
+
+    def _keyring_watch(self, item_id: str) -> dict[str, Any]:
+        """After any click, answer COSMIC's keyring prompt if one is up.  Cheap until it succeeds.
+
+        Why this hangs off the click verb instead of one networking step: the prompt is raised by whatever the page
+        touches, and which page that is depends on where COSMIC Settings reopened and which card was clicked.
+        Measured on 10.17.91.235 on 2026-12-29, opening the Wi-Fi card raised it twice in one walk; a check only at
+        the end of the walk would read the page with the dialog in front of it, and a check only in the networking
+        item would leave every other item blocked by a modal it never notices.
+
+        The cost is deliberately near zero once the keyring is unlocked: one property read on the secrets service,
+        no screenshot and no OCR.  While it is locked, a frame is read for the prompt's own words, and only if two
+        of them appear is a password typed - never into a desktop that did not ask for one.
+        """
+        if self.keyring_unlocked:
+            return {"checked": False, "note": "already unlocked this session: no service call, no frame read"}
+        state = keyring.locked()
+        if state["locked"] is False:
+            self.keyring_unlocked = True
+            return {"checked": True, "unlocked": True, "note": "the service says the login keyring is unlocked"}
+        if state["locked"] is None:
+            return {"checked": True, "unlocked": None, "note": state.get("note", "")}
+        #: unlocked, or the service could not be asked: either way, no frame is read and no key is sent
+
+        seen = self._keyring_prompt_words(item_id)
+        if seen.get("note") or not seen["found"]:
+            #: the frame is the point here.  COSMIC Settings re-opens on whatever page it was last on, so "the
+            #: keyring is locked and nothing asked for its password" is only believable with the page next to it -
+            #: otherwise the log says the prompt was absent without showing what was present instead
+            archived, _ = self._shoot(item_id, "verify", "keyring-no-prompt", evidence=True)
+            return {"checked": True, "unlocked": None, "prompt_seen": False,
+                    "prompt_words": seen.get("words", []), "frame_archived": archived is not None,
+                    "note": seen.get("note") or "locked, and nothing on the desktop says `Keyring`: this click "
+                                                "did not raise a prompt, and the frame shows what was on screen"}
+        password = login_config().get("password", "")
+        if not password:
+            #: Escape is the prompt's own Cancel: it leaves the keyring locked and submits nothing.  Sent here
+            #: rather than through `dismiss_blocking_dialogs`, because that verb calls this watch.
+            send_keys(["key esc"])
+            time.sleep(SETTLE["close"])
+            archived, _ = self._shoot(item_id, "verify", "keyring-cancelled", evidence=True)
+            return {"checked": True, "unlocked": None, "prompt_seen": True, "cancelled": True,
+                    "frame_archived": archived is not None,
+                    "note": "the prompt is up and this hub stores no `login.password`: it was cancelled, because "
+                            "a modal dialog left up blocks every later page read"}
+        answer = keyring.unlock(password)
+        self.keyring_unlocked = answer["unlocked"] is True
+        #: one frame afterwards, archived as evidence: the answer to "did the prompt go away, and what page am I
+        #: looking at now" is the picture, while the answer to "is it unlocked" stays the service's property
+        archived, _ = self._shoot(item_id, "verify", "after-keyring", evidence=True)
+        record = {"keyring": answer, "prompt_words": seen["words"], "unlocked": answer["unlocked"],
+                  "frame_archived": archived is not None}
+        if self.artifacts is not None:
+            self.artifacts.save_detection(item_id, "setup", record, step="keyring-watch")
+        print(f"  [keyring] prompt was up after a click; answered it: "
+              f"{'unlocked' if answer['unlocked'] else answer['note']}", flush=True)
+        return {"checked": True, "unlocked": answer["unlocked"], "prompt_seen": True, "answered": True,
+                "frame_archived": archived is not None, "note": answer["note"]}
+
+    def _keyring_prompt_words(self, item_id: str) -> dict[str, Any]:
+        """The keyring prompt's words, read from the **whole desktop**, not from `self.window`.
+
+        Reading the Settings window is the mistake this guards against: the prompt is a separate window that opens
+        over Settings, and a read limited to the Settings box reported "no prompt" about a dialog in plain sight.
+        """
+        frame, _ = self._shoot(item_id, "detect", "keyring-desktop")
+        if frame is None:
+            return {"words": [], "note": "no frame: the desktop was not read"}
+        try:
+            found = read_words(frame)
+        except OcrUnavailable as error:
+            return {"words": [], "note": f"cannot read the desktop: {error}"}
+        hits = sorted({entry.word for entry in found if self.KEYRING_PROMPT_WORD in entry.word.lower()})
+        return {"found": bool(hits), "words": hits, "note": ""}
+
     def dismiss_blocking_dialogs(self, *, item_id: str) -> dict[str, Any]:
         """Close a desktop-blocking auth dialog, if the frame says one is up.
 
@@ -579,6 +718,9 @@ class CosmicSettingsWorkflow(Workflow):
         If OCR is unavailable this says so and presses nothing - no blind keys.
         """
         report: dict[str, Any] = {"dismissed": [], "keys": []}
+        #: answer a keyring prompt rather than cancel it: Escape leaves the collection locked, and the next page
+        #: that touches a secret raises the same dialog again (measured: the same walk raised it twice)
+        self._keyring_watch(item_id)
         for attempt in range(3):
             frame_img, _shot = self._shoot(item_id, "setup", f"0-dialog-{attempt}")
             if frame_img is None:

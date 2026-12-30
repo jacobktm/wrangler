@@ -91,6 +91,26 @@ def marks(store: Store, suite: str = SUITE) -> dict[int, tuple[str, str, str]]:
     return qareport.decide(export_rows(store, suite))
 
 
+def uncovered(store: Store, suite: str = SUITE) -> list[tuple[int, str]]:
+    """Upstream lines nobody has written a test for, as `(n, checkbox)`.
+
+    Asked by property rather than by number.  A pin that named `marks(store)[1]` broke the day coverage was added
+    to that line, because the number belongs to the checklist and not to the pin: the rule under test is about
+    **uncovered** lines, so the pin asks for one.  Anchoring on the upstream wording - the same rule
+    `scripts/checklist_join.py` uses, "a join is a quotation, never a position" - is what keeps a coverage change
+    on one line from rewriting an unrelated pin.
+    """
+    gaps = []
+    for row in export_rows(store, suite):
+        # Four kinds of absence and this is the strongest one: no test id joined to the line, nothing that merely
+        # looked at the area, and not a line a person decided stays manual.  The other three each get their own
+        # sentence, and a pin that picked a line by number once coverage moved has already been measured.
+        if row.get("item_ids") or row.get("observed") or row.get("mode") == "manual":
+            continue
+        gaps.append((row["n"], row.get("checkbox") or ""))
+    return gaps
+
+
 def export(store: Store, suite: str = SUITE, base: str = BASE) -> str:
     return qareport.export(store, suite, committed_manifest(suite), base=base)
 
@@ -156,8 +176,30 @@ class TestTheMarkingRule:
     def test_a_line_no_test_covers_says_no_test_covers_this_line(self, tmp_path):
         """Not the same fact as "no verdict": nobody wrote the test, so nothing could be recorded."""
         store = make_store(tmp_path, {})
-        mark, note, rule = marks(store)[1]        # "Able to disconnect from and connect to a network."
-        assert mark == " " and note == "no test covers this line" and rule == "no coverage", (mark, note, rule)
+        gaps = uncovered(store)
+        assert gaps, "every upstream line is covered, so this pin has nothing to report on and must go"
+        number, checkbox = gaps[0]
+        mark, note, rule = marks(store)[number]
+        assert mark == " " and note == "no test covers this line" and rule == "no coverage", (number, checkbox,
+                                                                                             mark, note, rule)
+
+    def test_a_line_that_gained_a_test_stops_being_reported_as_uncovered(self, tmp_path):
+        """Coverage is read from the committed manifest, so the export moves when a test module joins a line.
+
+        Item 1 - "Able to disconnect from and connect to a network." - sat in `join_gaps` for a year with a
+        parking note.  `tests/cosmic-settings/test_network_disconnect_rejoin.py` joins it by quotation, and this
+        pin is the export half of that: the line must stop saying "no test covers this line" and must name the id
+        that covers it, so a reviewer sees the evidence rather than the old excuse.
+        """
+        both = {"network.disconnect_is_witnessed": ("passed", "passed"),
+                "network.forget_and_join_again": ("passed", "passed")}
+        store = make_store(tmp_path, both)
+        line = next(row for row in export_rows(store)
+                    if "Able to disconnect from and connect to a network" in (row.get("checkbox") or ""))
+        assert set(line["item_ids"]) == set(both), line
+        mark, note, rule = marks(store)[line["n"]]
+        assert mark == "x" and rule == "pair rule", (mark, note, rule)
+        assert "no test covers this line" not in note, note
 
     def test_coverage_that_only_observed_the_area_says_it_settled_nothing(self, tmp_path):
         """An affordance being present is not a device reconnecting: those ids ran, and they prove nothing here."""

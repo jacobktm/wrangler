@@ -142,7 +142,16 @@ def main(argv: list[str] | None = None) -> int:
         if action not in ("reboot", "reboot-graceful") and not extra:
             print(f"{action} requires an argument", file=sys.stderr, flush=True)
             return 2
-        rc, output = helper.dispatch(action, extra)
+        #: Payload-carrying verbs (`write`, `network rejoin`) get their payload on **stdin**, so this entry point has
+        #: to hand stdin to the dispatcher.  Measured on 10.17.91.235 on 2026-12-29: it did not, so `network rejoin`
+        #: arrived with an empty payload and answered "ssid must be 1-32 printable characters; psk must be 8-63
+        #: printable characters" for a request that named both.  That verb is the rung whose whole job is keeping a
+        #: lab box reachable after a destructive network test - the box went off Wi-Fi and came back only because
+        #: NetworkManager autoconnected it ~5 minutes later, not because the harness put it back.  `cmd_write`
+        #: happened to read stdin itself, which is why the bug survived every write test.  A tty is not read, so an
+        #: interactive call cannot block.
+        payload = None if sys.stdin.isatty() else sys.stdin.read()
+        rc, output = helper.dispatch(action, extra, stdin_text=payload)
         if output:
             print(output, end="" if output.endswith("\n") else "\n", flush=True)
         return rc

@@ -71,7 +71,189 @@ produce; **blocked** = needs hardware or a device this box does not have.
 
 | checkbox | action | witness | verdict |
 | --- | --- | --- | --- |
-| disconnect from and connect to a network | network page -> `Wi-Fi connections and connection profiles` -> the connected network -> Disconnect, then Connect | `nmcli -t -f DEVICE,STATE device`, `iw ctl link`, then re-connect and re-check | **automatable, but only with a disconnected runner**: this box's only link is Wi-Fi (`wlp131s0f0` connected, both ethernet adapters `unavailable` per `nmcli device`), so the test cuts its own ssh. Must be run detached (`systemd-run`) and collected afterwards. |
+| disconnect from and connect to a network | Wi-Fi card -> the network's row kebab -> `Disconnect`; then the kebab -> `Forget this network` -> the dialog's own `Forget`; then the row's own `Connect` and the password the hub holds | NetworkManager's own journal: `audit: op="connection-deactivate" … result= reason=` plus the device line `state change: activated -> deactivating`; `nmcli -t -f NAME,TYPE connection show` for "the profile is gone"; `nmcli device` state **and** a default route for "the box is back" | **automated** on 26.04 (`tests/cosmic-settings/test_network_disconnect_rejoin.py`), with preconditions the harness asks about first - see below |
+
+The forget is **three controls**, and finding that out took a measured failure.  Pressing the row menu's
+`Forget this network` deletes nothing: a dialog follows - `Forget this Wi-Fi network?`, "You'll need to enter a
+password again to use this Wi-Fi network in the future." - with `Cancel` at `[3536,570,42,11]` and `Forget` at
+`[3620,569,40,14]`.  The first attempt at this item stopped at the menu item, found the profile still listed and the
+journal empty, and reported a working control as a broken one.  Two more measurements matter for the tooling:
+
+* pressing **Enter** does not answer that dialog (no audit line, profile still there);
+* a page-sized OCR read returns the title and `cance`, and **misses the positive button entirely**.  The same frame
+  with its button row cropped and read at scale 4 or 6, normal and inverted, returns `Cancel`, `Forget`, and
+  `Connect` at `[3796,568]` - the last one belonging to the network list drawn *behind* the dialog.  So the harness
+  reads the button row, and only presses a candidate that is the sole match, on the negative's row and within 200 px of
+  it (`workflows/cosmic_settings/network_page.py:confirm_dialog`).
+
+One more thing that measurement settled, though not in the way anyone wanted: that dialog's `Forget` **is** live and
+it **is** destructive.  The by-hand pass on 10.17.91.235 answered it at about 18:31, and from then on the hub could
+not reach that box at all - it had no profile left to reconnect with and no second route to be reached on.  The
+delete is therefore not the unproven half of this item any more; the **join** is, and the item cannot be marked green
+until a join is witnessed with the box still reachable afterwards.  What that costs is written up under "The night the
+box went off the network" below, and it is now a precondition rather than a lesson.
+
+
+
+Two things had to be measured before that cell could say **automated**, and both were wrong guesses until they were measured:
+
+1. **"no runner survives its own network being switched off" was false.**  Both lab boxes reach the hub over
+   Wi-Fi (`ip route get 10.17.89.81` -> `dev wlp131s0f0` on 10.17.90.120, `dev wlp192s0` on 10.17.91.235) and
+   both have ethernet `unavailable`, so the item does cut the hub's watcher - but `scripts/lab-run.sh` starts the
+   driver with `nohup setsid` on the box, every witness runs there, and the hub re-reads the box afterwards.  The
+   harness asks this instead of assuming it: `harness/cosmic/network.py:detached()` opens `/dev/tty` and checks
+   whether it is a session leader.
+2. **the app has to be a caller NetworkManager will obey.**  Measured on 10.17.91.235 on 2026-12-29: three GUI
+   `Disconnect` clicks logged
+   `audit: op="connection-deactivate" … uid=1000 result="fail" reason="Not authorized to deactivate connections"`
+   and changed nothing, while the same click in a window the person had opened themselves logged `result="success"`
+   and the device went `activated -> deactivating`.  Same user, same binary, same card.  The difference is the
+   login session the process runs in, because polkit answers `allow_active` from it and NetworkManager asks polkit:
+   `nmcli general permissions` says `network-control:auth` for a process in an ssh session's cgroup and
+   `network-control:yes` for the same user's process started through the user manager.  So
+   `harness/cosmic/launch.py` starts COSMIC Settings with `systemd-run --user` and records the cgroup it landed in
+   (`/proc/<pid>/cgroup`, read back), and both tests ask `caller_permissions()` and **skip** when the answer is not
+   `yes` - a refusal there is a fact about the rig, and reporting it as a broken control is the mistake this
+   measures.  `probes/network_caller_context.py` answers all of it on a box before anything destructive runs.
+
+The connect half is driven through the **forget** path on purpose.  What a GUI `Disconnect` alone is worth was
+measured on 10.17.91.235 on 2026-12-29 (run `20261230T004238Z-f6e5bf`): the click logged
+`audit: op="connection-deactivate" name="System76" pid=4644 uid=1000 result="success"` and
+`device (wlp192s0): state change: activated -> deactivating (reason 'user-requested')`, the device was still
+`disconnected` with no default route 90.7 s later, and the box answered `connected System76` again 4 min 44 s after
+the click while every join rung the harness had was refused or empty - NetworkManager put it back, and that delay is
+an upper bound rather than a measured timer.  A saved profile may therefore reappear on its own, so the only state in
+which the interface is known to offer `Connect` and to need the key is after a **forget**.  Forgetting is also the
+item's one-way door - the profile is what held the key - which is why `network.guard()` refuses the whole item unless
+the hub holds the password and a rejoin path is proven.
+
+### Before a second box runs this item: the password has to be *that box's*
+
+`network.guard()` proves a way back exists - the named network, a held password, a working rejoin rung - but it cannot
+know whether the held password is the one this box's access point wants.  Measured on 2026-12-29:
+
+| box | where its own `System76` secret lives | length | sha256 (first 12) |
+| --- | --- | --- | --- |
+| 10.17.91.235 (26.04) | `/etc/netplan/90-NM-bb40a6c3-…yaml` | 10 | `695b2aec2a32` - the hub's `defaults.network.psk` |
+| 10.17.90.120 (24.04) | profile `System76`, read back with `nmcli … 802-11-wireless-security.psk` | 37 | `6a112367e018` - **not** the hub's default |
+
+So the hub has to carry `hosts."10.17.90.120".network.psk` before item 1 runs on that box.  Otherwise the forget step
+is a one-way door there: the join would fail with the default key, and only a root `nmcli` - or a reboot into an
+overlay that still carries the netplan file - would bring the box home.  Read the value off the box itself, deliver it
+through the hub's settings, and keep it out of every bundle and report: the digests above are what this document keeps.
+
+### The night the box went off the network and stayed off
+
+This is written because it happened, on the box this item was being developed on, and because the harness let it
+happen.  Timeline, from the driver's own output and the hub:
+
+| when (box local) | what is known |
+| --- | --- |
+| 18:23 | `scripts/wait_for_session.sh` reports a usable session; the by-hand pass (`/tmp/forgetandjoin.py`) starts |
+| 18:31 | the driver reports the confirmation dialog's buttons, then the forget step runs |
+| after that | the hub cannot reach the box: `ssh: connect to host 10.17.91.235 port 22: No route to host`, `ping` 100% loss |
+| 19:1x | a sweep of every lab subnet from the hub (all of `10.17.88.0/22`) never answers ARP for the box's MAC `20:bd:1d:75:4e:d7`; its last entry is `STALE` on the hub's **Wi-Fi** |
+
+What the box's own answer had said all along, read earlier that evening:
+
+```
+$ nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev
+lo:loopback:unavailable:
+enp193s0:ethernet:unavailable:
+wlp192s0:wifi:connected:System76
+```
+
+one connected device, and it is the radio the test breaks.  The wired port exists and has no cable, no carrier and no
+lease - `ip -br addr` gives it no address.
+
+The precondition that existed asked the wrong question.  It asked whether the **process** would survive losing Wi-Fi
+(`harness/cosmic/network.py:detached`), and `scripts/lab-run.sh` starts the driver with `nohup setsid`, so the answer
+was "yes, detached".  A detached process on a machine nobody can reach is exactly as stuck as one holding a tty.  The
+right question is whether the **box** keeps a way to be reached, and that had never been asked.
+
+Two facts made it permanent rather than temporary.  The forget had succeeded - the profile holding the key was gone -
+and the join half had not completed, so NetworkManager had nothing to reconnect to.  And the harness's own way back,
+`network.rejoin()` through the privileged helper, runs **on the box over ssh**: when ssh is the thing that broke, the
+ladder is out of reach too.  That is not a bug in the ladder; it is the definition of the situation the ladder cannot
+cover.
+
+So item 1 now carries a hard precondition, measured at ask time (`harness/cosmic/reach.py`):
+
+* `other_uplinks()` counts a second route only when the interface is held connected by NetworkManager, **has an IPv4
+  address**, and either carries a default route or has a carrier.  A socket is not a cable, and NetworkManager
+  believing in a port without a lease is not a way back - both of those distinctions are pinned
+  (`tests/test_reachability.py`, mutation-checked: drop the address rule or the refusal and their own pins fail).
+* `guard()` refuses the destructive half when the target is the active uplink and nothing else could carry the
+  session, and names the way to accept that risk anyway: `GUI_TESTING_ALLOW_WLAN_ONLY=1`, which
+  `scripts/lab-run.sh` only forwards when the caller sets it, and which it prints loudly when item 1 was asked for
+  without it.
+
+**Standing condition for item 1:** do not run it on a Wi-Fi-only box unless someone can physically reach that box's
+keyboard and screen, or it has a cable in it.  Recovery from the last occurrence is a walk to the box: plug in a
+cable, or log in at the console and reconnect (`nmcli --ask device wifi connect System76 ifname wlp192s0`, with that
+box's own key), then re-arm and redeploy as below.
+
+This is not specific to that machine.  Read on the other lab box the same evening, before anything was attempted on
+it:
+
+```
+$ nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev          # 10.17.90.120
+wlp131s0f0:wifi:connected:System76
+lo:loopback:connected (externally):lo
+p2p-dev-wlp131s0f0:wifi-p2p:disconnected:
+enp130s0:ethernet:unavailable:
+enp213s0:ethernet:unavailable:
+$ ip -br addr | head -4
+enp130s0         DOWN
+enp213s0         DOWN
+wlp131s0f0       UP             10.17.90.120/22
+```
+
+two wired ports, neither with a carrier, and the Wi-Fi is the only default route - the same single-route shape.  So
+the guard refuses item 1 on **both** lab boxes as they are currently cabled, and that refusal is the correct answer,
+not an obstacle to route around: item 1 stays un-runnable until a box is cabled or someone stands at its screen.
+
+
+
+Item 1 can leave a box unreachable, so the way back has to be a procedure and not a hope.  Both halves were
+measured on 10.17.91.235 on 2026-12-30, in this order:
+
+```
+# 1. put the box on a clean overlay, from the box itself
+immutable switch init            # NOT `@base` or `@overlay-recovery`: measured, neither carries
+                                 # /etc/netplan at all, so a Wi-Fi-only box cannot come home from them.
+                                 # `@overlay-init` carries the same System76 netplan file, and it did
+                                 # rejoin `System76` by itself after the reboot.
+reboot
+
+# 2. prove the box is itself again
+immutable status                 # Running: @overlay-init
+nmcli -f DEVICE,TYPE,STATE,CONNECTION device     # wlp192s0 wifi connected System76
+ip route get 10.17.89.81         # the hub, over the Wi-Fi link
+
+# 3. the hub's key is not in a fresh overlay's ~/.ssh/authorized_keys: put it back, or the hub's own
+#    settings push (hub/worker.py:push_dut_config) fails with `Permission denied (publickey,password)`
+#    and the box runs under whatever config.json it already had - which here was none.
+
+# 4. deliver the hub's settings through the hub's own path, then arm the box
+cd ~/gui-testing && ./setup.sh                       # sudo needs `-A` + SUDO_ASKPASS from a non-tty ssh
+                                                     # session: sudo-rs on 26.04 does not cache a credential
+                                                     # across processes, so `printf pw | sudo -S -v` is
+                                                     # forgotten a second later
+.venv/bin/python scripts/check_setup.py --suite cosmic-settings     # run it with the venv python: with
+                                                     # /usr/bin/python3 it also reports opencv missing
+printf '%s\n' "$PASS" | ssh box 'cd gui-testing && GUI_TESTING_SUDO_STDIN=1 ./pytest.sh --setup-only'
+                                                     # never add -t: the script reads stdin itself and a
+                                                     # remote tty echoes the passphrase back
+reboot; scripts/wait_for_session.sh                  # then `mkdir -p ~/logs`, which a fresh overlay lacks:
+                                                     # without it the arm log and the run log both die with
+                                                     # "No such file or directory" and the driver still prints
+                                                     # `started` (scripts/lab-run.sh now makes it)
+
+# 5. only then, the item itself
+.venv/bin/python probes/network_caller_context.py    # the preconditions, answered by the box
+RUN_DESTRUCTIVE_TESTS=1 scripts/lab-run.sh <host> <log> "cosmic-settings/test_network_disconnect_rejoin.py -q -rs"
+```
 
 ### Bluetooth (3)
 

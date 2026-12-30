@@ -769,19 +769,24 @@ def pytest_sessionfinish(session, exitstatus):
         pass
 
     # Final reboot after cleanup (signals test completion to the user).
-    # Try multiple methods since sudoers may already be gone.
+    # This is the harness's own reboot ladder, not a hand-written command list.  Measured on 10.17.91.235 on
+    # 2026-12-29 (runs `20261230T005922Z-c9e4da`, `20261230T011311Z-317c45`): the old loop began with a bare
+    # `systemctl reboot`, which polkit refuses for a process in an ssh session ("Access denied as the requested
+    # operation requires interactive authentication"), and every later rung failed the same way, so the box was left
+    # sitting on a dead session - four login sessions in `loginctl`, no `wayland-N` socket in /run/user/1000 - and the
+    # next run's preflight found no desktop.  `reboot()` from `harness.reboot.system` opens with
+    # `sudo -n /usr/local/libexec/gui-testing-privileged reboot-graceful`, which the grant still present at this point
+    # (finish_reboot was called with `revoke_sudoers=False`) does allow, and it is the ladder the pins in
+    # `tests/test_reboot_ladder.py` cover.
     if os.environ.get("GUI_TESTING_SETUP_DONE") == "1":
         print("CLEANUP: triggering final reboot", flush=True)
         rebooted = False
-        for cmd in (["systemctl", "reboot"], ["sudo", "-n", "systemctl", "reboot"], ["sudo", "-n", "reboot", "-f"], ["reboot"]):
-            try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-                print(f"CLEANUP: reboot {cmd} rc={r.returncode} stderr={r.stderr.strip()}", flush=True)
-                if r.returncode == 0:
-                    rebooted = True
-                    break
-            except Exception as e:
-                print(f"CLEANUP: reboot {cmd} exception: {e}", flush=True)
+        try:
+            from harness.reboot.system import reboot as _teardown_reboot
+            rebooted = bool(_teardown_reboot(None, require_session=False))
+            print(f"CLEANUP: teardown reboot ladder returned {rebooted}", flush=True)
+        except Exception as e:
+            print(f"CLEANUP: teardown reboot exception: {e}", flush=True)
         # Give the reboot a moment to start.
         import time
         time.sleep(5)

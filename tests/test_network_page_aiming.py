@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from harness.workflows.base import WorkflowResult
 from workflows.cosmic_settings import network_page
 
 
@@ -83,6 +84,75 @@ def patched(monkeypatch, wf: FakeWorkflow) -> None:
                         lambda before, after, aim, **kwargs: {"changed_pixels": 5000, "changed_at_aim": True})
 
 
+class TestThePageIsTwoLevelsDeep:
+    """Navigation to the access-point list, measured on 10.17.91.235 (26.04) on 2026-12-30.
+
+    The first attempt at this item read the sidebar page (`active_page='network-and-wireless'`, whose rows are
+    `Wi-Fi Connected >`, `Wired Cable unplugged >`, `VPN`) and matched 0 of 21 scanned SSIDs.  That is a
+    harness position, not a fact about the networks, so the walk is pinned: the list is the card whose stored
+    id is `wifi`, and a walk that stops short must be reported as not reached.
+    """
+
+    class Nav:
+        """A workflow that can be walked, with the two levels and the keyring dialog modelled."""
+
+        def __init__(self, *, page_id="wifi", card_opens=True, network_opens=True, dialog_keys=None,
+                     keyring=None):
+            self.page_id, self.card_opens, self.network_opens = page_id, card_opens, network_opens
+            self.dialog_keys = list(dialog_keys or [])
+            #: the keyring witness `open_wifi_page` keeps.  Opening the card is where COSMIC raises
+            #: `Unlock Login Keyring` on a box that boots with autologin, so the fake has to be able to answer
+            #: "did the dialog appear" - otherwise this fake models a workflow that never sees that dialog.
+            self.keyring = dict(keyring or {"seen": False})
+            self.window = [0, 0, 1920, 1080]
+            self.artifacts = None
+            self.walked: list[str] = []
+
+        def _keyring_watch(self, item_id):
+            return dict(self.keyring)
+
+        def dismiss_blocking_dialogs(self, *, item_id):
+            self.walked.append("dismiss")
+            return {"dismissed": [], "keys": list(self.dialog_keys)}
+
+        def go_to_page(self, page, *, item_id=None):
+            self.walked.append(f"page:{page}")
+            return WorkflowResult(self.network_opens, item_id, f"active_page={page!r}")
+
+        def open_subpage(self, label, *, item_id, attempts=2):
+            self.walked.append(f"subpage:{label}")
+            return WorkflowResult(self.card_opens, item_id, f"{label!r}: 164367 px, 39 new words")
+
+    def test_the_walk_reaches_the_card_and_witnesses_its_stored_id(self, monkeypatch):
+        monkeypatch.setattr(network_page, "active_page", lambda: "wifi")
+        walked = network_page.open_wifi_page(self.Nav(dialog_keys=["key esc"]), item_id="network.one")
+        assert walked.success, walked.summary
+        assert walked.data["keyring_dialog_dismissed"], \
+            "the keyring dialog is a fact about this box's state, and the record keeps it"
+        assert "wifi" in walked.summary
+
+    def test_a_walk_that_stops_at_the_sidebar_page_is_not_reached(self, monkeypatch):
+        """`network-and-wireless` is the sidebar page.  Reading it is not reading the network list."""
+        monkeypatch.setattr(network_page, "active_page", lambda: "network-and-wireless")
+        walked = network_page.open_wifi_page(self.Nav(), item_id="network.one")
+        assert not walked.success, walked.summary
+        assert walked.data["expected"] == "wifi" and walked.data["active_page"] == "network-and-wireless", \
+            "the refusal names both ids, so 'not reached' says where it stopped"
+
+    def test_a_card_that_does_not_open_is_reported_as_the_card(self, monkeypatch):
+        monkeypatch.setattr(network_page, "active_page", lambda: "network-and-wireless")
+        walked = network_page.open_wifi_page(self.Nav(card_opens=False), item_id="network.one")
+        assert not walked.success and "Wi-Fi" in walked.summary
+
+    def test_a_page_that_never_opened_never_clicks_the_card(self, monkeypatch):
+        monkeypatch.setattr(network_page, "active_page", lambda: None)
+        nav = self.Nav(network_opens=False)
+        walked = network_page.open_wifi_page(nav, item_id="network.one")
+        assert not walked.success and walked.data["stage"] == "network page"
+        assert not [step for step in nav.walked if step.startswith("subpage:")], \
+            "the card row is not clicked on a page that did not open"
+
+
 class TestTheAimIsOneRowOrNoClick:
     def test_one_row_reading_the_name_is_clicked_within_the_budget(self, monkeypatch):
         wf = FakeWorkflow(LAB_LIST)
@@ -94,15 +164,30 @@ class TestTheAimIsOneRowOrNoClick:
             result.data
         assert result.data["row_words"] == "TP-Link_IoT_CC56 90", result.data
 
-    def test_a_name_that_is_a_prefix_of_another_is_refused_as_ambiguous(self, monkeypatch):
-        """The lab's scan holds `System76` and `TestNetFront`: flattened, one is inside the other."""
+    def test_a_name_that_is_a_prefix_of_another_aims_at_its_own_row(self, monkeypatch):
+        """`System76` and `TestNetFront` on one page is not an ambiguity - they are two rows.
+
+        This pin used to demand a refusal here, because the old matcher found `system76` inside
+        `testnetfront` and reported two hits.  Measured on the Wi-Fi card of 10.17.91.235 on 2026-12-29,
+        that rule reported the lab's own network as six rows and the aim was refused for a reason that had
+        nothing to do with the page.  Refusing an ambiguous aim is still the rule; the matcher now only calls
+        a row a match when the name spans whole OCR words.
+        """
         wf = FakeWorkflow(LAB_LIST)
         patched(monkeypatch, wf)
         result = network_page.aim_row(wf, "System76", item_id="network.one")
-        assert not result.success and "no unambiguous row" in result.summary, result.summary
-        assert wf.clicks == [], "an ambiguous aim must not click at all"
-        ambiguous = [entry for entry in result.data["attempts"] if entry.get("ambiguous")]
-        assert ambiguous and len(ambiguous[0]["rows"]) >= 2, result.data
+        assert result.success, result.summary
+        assert result.data["row_words"] == "System76 Connected", \
+            "the click must land on the lab network's own row, not on the QA one"
+        assert len(wf.clicks) == 1 and 300 <= wf.clicks[0][1] < 340, wf.clicks
+
+    def test_a_name_ocr_broke_apart_is_still_found_and_aimed_at(self, monkeypatch):
+        """`TestNetFront-2.4G` arrives as three words, so token equality alone would lose the row."""
+        wf = FakeWorkflow(words((300, "TestNetFront-2 . 4G Connect"), (340, "System76 Connected")))
+        patched(monkeypatch, wf)
+        result = network_page.aim_row(wf, "TestNetFront-2.4G", item_id="network.one")
+        assert result.success, result.summary
+        assert result.data["row_words"] == "TestNetFront-2 . 4G Connect", result.data
 
     def test_a_name_not_on_the_page_is_refused_with_the_rows_that_were_seen(self, monkeypatch):
         wf = FakeWorkflow(LAB_LIST)
@@ -152,11 +237,19 @@ class TestTheAimIsOneRowOrNoClick:
         assert result.data["row_carries_action"] == "forget", \
             "a row with a control on it is the connected network, and the caller should be able to see that"
 
-    def test_a_name_that_matches_the_connected_row_and_another_is_ambiguous(self, monkeypatch):
-        wf = FakeWorkflow(words((300, "System76 Connected Forget"), (340, "TestNetFront 100")))
+    def test_the_same_name_on_two_rows_is_refused_as_ambiguous(self, monkeypatch):
+        """Real ambiguity, for comparison with the false kind above: the card can draw one name twice.
+
+        The card measured on 2026-12-29 has a `Known networks` section and a `Visible networks` section, and a
+        network the box has joined can appear in both.  Two rows the harness cannot tell apart is a refusal to
+        click, with both rows reported - it is the page that is ambiguous, not the matcher.
+        """
+        wf = FakeWorkflow(words((300, "System76 Connected Forget"), (340, "System76 95 Connect")))
         patched(monkeypatch, wf)
         result = network_page.aim_row(wf, "System76", item_id="network.one")
         assert not result.success and wf.clicks == [], result.summary
+        ambiguous = [entry for entry in result.data["attempts"] if entry.get("ambiguous")]
+        assert ambiguous and len(ambiguous[0]["rows"]) == 2, result.data
 
 
 class TestTheDialogAndItsWords:
