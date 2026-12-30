@@ -110,20 +110,46 @@ def _ready(settings, artifacts, item_id: str) -> tuple[str, str, str]:
     connected = network.wait_until_connected(device=allow["device"], timeout=10.0)
     if not connected["connected"]:
         pytest.skip(f"the box is not connected to anything to disconnect from: {connected['devices']}")
+    #: And which network that is.  Measured on 10.17.91.235 (26.04) on 2026-12-30, a `Connect` aimed at one row landed
+    #: on another after the list reordered, and the box sat on a different SSID - several networks in this lab take the
+    #: same passphrase, so it looked connected.  Clicking `Disconnect` on the network the settings name, when the box is
+    #: somewhere else, would measure a row that is not this box's uplink, so the run says which network it is on and
+    #: stops.  A box that cannot say is not "somewhere else": that reading is kept and the item goes ahead.
+    where = network.current_network(allow["ssid"], device=allow["device"])
+    artifacts.save_detection(item_id, "detect", where, step="on-network")
+    if where["on_expected"] is False:
+        pytest.skip(f"this box is on {where['connection']!r} ({', '.join(where['active_ssids']) or 'no SSID answer'}), "
+                    f"not the {allow['ssid']!r} the settings name: a `Disconnect` here would not be cutting this "
+                    "box's uplink, and a run that joins something else afterwards proves nothing about that name")
     settings_document = network.configured_network()
     return allow["ssid"], settings_document.get("psk", ""), allow["device"]
 
 
-def _leave_connected(artifacts, item_id: str, ssid: str, psk: str, device: str) -> None:
-    """The part of this item that protects the box: it is never left off the network."""
+def _leave_connected(artifacts, item_id: str, ssid: str, psk: str, device: str) -> dict[str, Any]:
+    """The part of this item that protects the box: it is never left off the network, and never left on the wrong one.
+
+    Two different failures live here.  The box can be **down** - the reason `guard()` demanded a way back before any
+    click - and it can be **up on another network**, which is quieter and was measured on 10.17.91.235 on 2026-12-30
+    when the visible list reordered before a click landed and the box joined a different SSID (several networks in this
+    lab take the same passphrase).  Both are repaired through the same ladder, both are recorded, and the caller
+    asserts on the report rather than on a device state that cannot tell the two apart.
+    """
     if not network.wait_until_connected(device=device, timeout=5.0)["connected"]:
         ladder = network.rejoin(ssid=ssid, psk=psk, device=device)
         artifacts.save_detection(item_id, "cleanup", ladder, step="rejoin-ladder")
     final = network.wait_until_connected(device=device, timeout=RECONNECT_BUDGET_S)
     artifacts.save_detection(item_id, "cleanup", final, step="final-state")
-    assert final["connected"], (f"the box is left UNCONNECTED ({final['devices']}): this item's guard required a "
-                                "proven way back before anything was clicked, so a run that ends down is a harness "
-                                "failure and this box needs the console")
+    left = network.ensure_expected_network(ssid, psk, device=device)
+    artifacts.save_detection(item_id, "cleanup", left, step="expected-network")
+    #: A box left down is this harness failing to have a way back; a box left on the wrong network is the same class of
+    #: failure, and both need the console rather than a green row.
+    if not final["connected"]:
+        raise AssertionError(f"the box is left UNCONNECTED ({final['devices']}): this item's guard required a proven "
+                             "way back before anything was clicked, so a run that ends down is a harness failure and "
+                             "this box needs the console")
+    if not left["fixed"]:
+        raise AssertionError(f"the box is left off {ssid!r}: {left['note']}")
+    return left
 
 
 def test_disconnect_is_witnessed_by_networkmanager(settings, artifacts):
@@ -176,10 +202,11 @@ def test_forgetting_a_network_and_joining_again(settings, artifacts):
     item_id = "network.forget_and_join_again"
 
     #: **Before the first click**: a profile can only be copied while it still exists, and the copy is the one way
-    #: home that survives both a lost passphrase and a hub holding a key this access point will not take (measured
-    #: 2026-12-30: this box's saved profile holds different characters from the hub's settings, and the hub's key has
-    #: never been attempted here).  `guard()` already refuses a single-route box with no copy; on any box the copy is
-    #: taken anyway, because the item is the one that deletes the original.
+    #: home that survives both a lost passphrase and a hub holding a key this access point will not take.  `guard()`
+    #: already refuses a single-route box with no copy; on any box the copy is taken anyway, because this item is the
+    #: one that deletes the original.  Measured on 10.17.90.120 the same day: that box keeps no profile file to copy
+    #: (its profile is `/etc/netplan/90-NM-83344eb9-….yaml`), so the helper writes the copy from NetworkManager's own
+    #: settings, and its NetworkManager refuses `connection load` - the copy is put back by rebuilding the profile.
     profile = network.backup_profile_name(ssid)
     saved = network.back_up(profile)
     artifacts.save_detection(item_id, "detect", {"profile": profile, **saved}, step="profile-backup")
@@ -216,15 +243,34 @@ def test_forgetting_a_network_and_joining_again(settings, artifacts):
         joined = network_page.reconnect_row(settings, ssid, psk, item_id=item_id)
         assert joined["clicked"], f"no `Connect` could be aimed at {ssid!r}'s own row: {joined.get('note')}"
         back = network.wait_until_connected(device=device, timeout=RECONNECT_BUDGET_S)
+        where = network.current_network(ssid, device=device)
         events = network.deactivation_events(since=started)
         artifacts.save_detection(item_id, "verify", {"profiles_before": before, "profiles_after_forget": gone,
-                                                     "back": back, "journal": events,
+                                                     "back": back, "on_network": where, "journal": events,
                                                      "profiles_after_join": network.saved_profiles()},
                                  step="forget-and-join")
-        assert back["connected"], f"the GUI rejoin did not bring the link back: {back['devices']}"
+        assert back["connected"], (f"the GUI `Connect` did not bring a link back at all: {back['devices']}, "
+                                   f"holding {back.get('connection')!r}")
+        #: A join that lands on **another** network is a real outcome of this item, and was measured on 10.17.91.235
+        #: (26.04): the visible list reordered between the read that aimed the click and the click, and the box joined a
+        #: different SSID - several networks in this lab take the same passphrase, so the join succeeded.  That is
+        #: evidence about the control (the interface connected to a network it had no profile for), so it is not thrown
+        #: away and it is not reported as a product fault.  What it is not is the box left where the item found it, so
+        #: the run records the wrong join and repairs it below rather than reading `connected` as `System76`.
+        if where["on_expected"] is False:
+            artifacts.save_detection(item_id, "verify", where, step="joined-another-network")
+        elif where["on_expected"] is None:
+            artifacts.save_detection(item_id, "verify", where,
+                                     step="which-network-is-unknown")
+
+        #: Repair, then judge.  A box rejoined onto the wrong network has no profile for the named one, which is the
+        #: state that would not come home after a reboot - so the guarantee is checked after the repair, not before.
+        left = _leave_connected(artifacts, item_id, ssid, psk, device)
+        assert left["fixed"], f"the box was not left on {ssid!r}: {left['note']}"
+        profiles = network.saved_profiles()
         #: A box that rejoined but kept no profile will not come home after a reboot, which is the failure this
         #: item is allowed to cause and is not allowed to leave.
-        assert ssid in network.saved_profiles(), (f"the box rejoined {ssid!r} with no saved profile: it would not "
-                                                 "reconnect on its own after a reboot")
+        assert ssid in profiles, (f"the box rejoined {ssid!r} with no saved profile: it would not reconnect on its own "
+                                  f"after a reboot (profiles: {profiles})")
     finally:
         _leave_connected(artifacts, item_id, ssid, psk, device)

@@ -19,6 +19,7 @@ from __future__ import annotations
 import ast
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from harness.cosmic import network as net
 from harness.reboot import helper
@@ -544,3 +545,453 @@ class TestTheCopyIsTakenBeforeTheClickThatNeedsIt:
         assert "_keyfile_text" in (REPO / "harness/reboot/helper.py").read_text()
         assert "system-connections" in (REPO / "harness/reboot/helper.py").read_text(), \
             "the keyfile directory is still tried first, which is where the other case lives"
+
+
+class _Patch:
+    """Set module attributes and put them back.
+
+    Not pytest's `monkeypatch`: these pins hold the rule that decides whether a destructive item runs, so they have to
+    be checkable without a lab box, and the offline runner skips pins that ask for a fixture.
+    """
+
+    def __init__(self):
+        self.saved: list[tuple[object, str, object]] = []
+
+    def __enter__(self):
+        return self
+
+    def set(self, owner, name: str, value) -> None:
+        self.saved.append((owner, name, getattr(owner, name)))
+        setattr(owner, name, value)
+
+    def __exit__(self, *exc):
+        for owner, name, value in reversed(self.saved):
+            setattr(owner, name, value)
+        self.saved.clear()
+        return False
+
+
+class TestTheBoxIsLeftOnTheNetworkItWasToldToUse:
+    """`connected` is not the same claim as `connected to the network we named`.
+
+    Measured on 10.17.91.235 (26.04) on 2026-12-30: the visible list reordered between the read that aimed a `Connect`
+    and the click, the click landed on another network's row, and the box joined **that** one.  Several networks in this
+    lab take the same passphrase, so the join succeeded and every witness that only asks "is there a link" said yes.
+    Joining a network through the interface is still evidence that connecting works, so the run keeps that evidence;
+    what it must not do is report the named network as back, or leave the box somewhere else.
+
+    The box below answers the two questions `current_network()` asks - which profile holds the radio, and which access
+    point is active - and moves when a join succeeds, so a repair is measured by what the box says afterwards.
+    """
+
+    #: The named network, and the neighbour that took its place.  Same password, different network: that is what made
+    #: the wrong join look like success.
+    NAMED = "System76"
+    OTHER = "System76-Guest"
+
+    class Box:
+        """A scripted box: a state, the answers that follow from it, and a ladder that may or may not work."""
+
+        def __init__(self, *, on: str = "other", lands: bool = True, says_ssid: bool = True,
+                     active_answer: str | None = None):
+            self.on = on  #: "named" or "other": which network the radio is really on
+            self.lands = lands
+            self.says_ssid = says_ssid  #: whether the holding profile will answer its own SSID
+            self._active_answer = active_answer
+            self.joined: list[str] = []
+            self.witnesses: list[str] = []
+
+        @property
+        def connection(self) -> str:
+            return TestTheBoxIsLeftOnTheNetworkItWasToldToUse.NAMED if self.on == "named" \
+                else TestTheBoxIsLeftOnTheNetworkItWasToldToUse.OTHER
+
+        @property
+        def active(self) -> str:
+            if self._active_answer is not None:
+                return self._active_answer
+            return f"yes:{self.connection}"
+
+        def __enter__(self):
+            patch = _Patch()
+            patch.set(net, "device_states", lambda **kwargs: [{"device": "wlp131s0f0", "type": "wifi",
+                                                               "state": "connected", "connection": self.connection}])
+            patch.set(net, "run_witness", self._witness)
+            patch.set(net, "rejoin", self._rejoin)
+            self.patch = patch
+            return self
+
+        def __exit__(self, *exc):
+            return self.patch.__exit__(*exc)
+
+        def _witness(self, command, **kwargs):
+            self.witnesses.append(command)
+            if "802-11-wireless.ssid connection show" in command:
+                if not self.says_ssid:
+                    return {"command": command, "returncode": 1, "stdout": "", "stderr": "no such profile",
+                            "answer": "no such profile"}
+                return {"command": command, "returncode": 0, "stdout": f"802-11-wireless.ssid:{self.connection}",
+                        "stderr": "", "answer": self.connection}
+            if "active,ssid dev wifi" in command:
+                return {"command": command, "returncode": 0, "stdout": self.active, "stderr": "", "answer": self.active}
+            raise AssertionError(f"unexpected witness in this pin: {command}")
+
+        def _rejoin(self, ssid="", psk="", device="", **kwargs):
+            self.joined.append(ssid)
+            if self.lands:
+                self.on = "named"
+            return {"connected": True, "attempts": [{"how": "ladder", "ok": self.lands}], "witness": {}}
+
+    def test_a_profile_saved_under_its_own_name_is_not_the_wrong_network(self):
+        """A connection id and an SSID are different things; comparing them as if they were is how a good box reads as a bad one."""
+        box = self.Box(on="named")
+
+        def named_profile(command, **kwargs):
+            if "802-11-wireless.ssid connection show" in command:
+                return {"command": command, "returncode": 0, "stdout": "802-11-wireless.ssid:System76",
+                        "stderr": "", "answer": "System76"}
+            return box._witness(command, **kwargs)
+
+        with box:
+            net.run_witness = named_profile
+            net.device_states = lambda **kwargs: [{"device": "wlp131s0f0", "type": "wifi", "state": "connected",
+                                                   "connection": "lab-office-2"}]
+            where = net.current_network("System76", device="wlp131s0f0")
+        assert where["on_expected"] is True, where
+        assert where["connection"] == "lab-office-2", where
+        assert box.joined == [], "reading which network this is must not join anything"
+
+    def test_a_different_ssid_is_named_as_different(self):
+        with self.Box(on="other") as box:
+            where = net.current_network(self.NAMED, device="wlp131s0f0")
+        assert where["on_expected"] is False, where
+        assert self.OTHER in where["note"] and self.NAMED in where["note"], where["note"]
+
+    def test_a_box_that_cannot_say_which_network_it_is_on_is_unknown_not_wrong(self):
+        with self.Box(on="named", says_ssid=False, active_answer="no:System76\nno:System76-Guest") as box:
+            where = net.current_network(self.NAMED, device="wlp131s0f0")
+        assert where["on_expected"] is None, where
+        assert "unknown" in where["note"], where["note"]
+
+    def test_a_box_on_the_right_network_is_not_touched(self):
+        """The repair is a network action, so it does not run when nothing is wrong."""
+        with self.Box(on="named") as box:
+            left = net.ensure_expected_network(self.NAMED, "a-test-key-8", device="wlp131s0f0")
+        assert left["needed"] is False and left["fixed"] is True, left
+        assert box.joined == [], f"a box already on the named network had its connection reloaded: {box.joined}"
+
+    def test_a_wrong_join_is_recorded_and_the_box_is_brought_back(self):
+        with self.Box(on="other") as box:
+            left = net.ensure_expected_network(self.NAMED, "a-test-key-8", device="wlp131s0f0")
+        assert box.joined == [self.NAMED], f"the box sat on another network and nothing was joined back: {box.joined}"
+        assert left["needed"] is True and left["fixed"] is True, left
+        assert "the wrong network was joined" in left["note"], left["note"]
+        assert left["before"]["on_expected"] is False and left["after"]["on_expected"] is True, left
+
+    def test_a_ladder_that_does_not_land_it_reports_the_box_as_needing_a_console(self):
+        with self.Box(on="other", lands=False) as box:
+            left = net.ensure_expected_network(self.NAMED, "a-test-key-8", device="wlp131s0f0")
+        assert left["fixed"] is False, left
+        assert "needs its console" in left["note"], left["note"]
+        assert box.joined == [self.NAMED], left
+
+    def test_an_unknown_network_is_not_repaired_by_guessing(self):
+        """Switching networks because nothing could be read would be an action with no witness behind it."""
+        with self.Box(on="named", says_ssid=False, active_answer="no:System76") as box:
+            left = net.ensure_expected_network(self.NAMED, "a-test-key-8", device="wlp131s0f0")
+        assert left["needed"] is False and box.joined == [], left
+
+    def test_the_waiting_record_says_which_profile_holds_the_radio(self):
+        """A `wait_until_connected` that cannot name the network it came back on is what hid this finding."""
+        source = (REPO / "harness/cosmic/network.py").read_text()
+        start = source.index("def wait_until_connected(")
+        block = source[start:start + source[start:].index("\n\n#: NetworkManager's two different words")]
+        assert '"connection":' in block, block[-700:]
+
+    def test_the_item_records_the_wrong_join_and_still_leaves_the_box_on_the_named_network(self):
+        source = (REPO / "tests/cosmic-settings/test_network_disconnect_rejoin.py").read_text()
+        assert 'step="joined-another-network"' in source, "a join of the wrong SSID is assumed to be noticed"
+        assert 'step="on-network"' in source, "the item never records which network the box started on"
+        assert "ensure_expected_network" in source, "nothing puts the box back on the named network"
+        assert "left = _leave_connected" in source and 'left["fixed"]' in source, \
+            "the repair's outcome is recorded but never judged"
+
+    def test_the_connect_click_is_aimed_from_a_fresh_read_not_a_remembered_one(self):
+        """The list moved between the read and the click; the fix is to read again, and to refuse if it moved."""
+        source = (REPO / "workflows/cosmic_settings/network_page.py").read_text()
+        block = source[source.index("def reconnect_row("):source.index("def type_secret(")]
+        click = block.index("_click_frame(")
+        assert block.count("read_rows(") >= 2, "the row coordinates come from one read, taken seconds earlier"
+        assert block.rindex("read_rows(", 0, click) < click, "the coordinates clicked were never re-read"
+        assert "list_moved_before_click" in block, "a list that moved under the click is not recorded"
+
+
+class TestARowThatNamesANeighbourIsNotTheNetwork:
+    """`TestNetFront Connect` is the QA access point with a space inside its name, not the lab's network.
+
+    Measured on this lab's air on 2026-12-30.  The scan on 10.17.90.120 answers, by signal:
+
+        System76:100:WPA2   TestNetFront:100:WPA3   System76:87:WPA2   TestNet Rma 2.4:82:WPA2   System76:70:WPA2
+
+    and the person at the box reported that a `Connect` aimed at `System76` joined **`TestNetFront`**.  The token
+    rule already refuses the fused name, so the only way that click is reachable is OCR splitting the name - after
+    which the wanted name is one whole token and the row matches perfectly.  What separates a decoration (`Connected`,
+    `Connect`, the bars read as `7a`) from the second half of a name is the box's own scan, which is why the rule asks
+    the box and not the page.
+    """
+
+    #: The names measured in that scan, plus the hidden one's absence.
+    #: Names measured on this lab's air on 2026-12-30 (`nmcli -t -f SSID,SIGNAL dev wifi list` on 10.17.90.120, plus
+    #: the same reading on the workstation): the neighbours that make a row's leftovers mean something.
+    AIR = ["System76", "TestNetFront", "TestNetFront-2.4G", "TestNet Rma 2.4", "TestNet Rma", "NeighbourT20",
+           "TestNet", "Verizon_6KJ3NJ", "CBCI-FC98-2.4"]
+
+    def test_the_fused_neighbour_name_never_reads_as_the_wanted_one(self):
+        """The shape the token rule already refuses, pinned again because this lab really has that name next door."""
+        from harness.cosmic.network import row_reads_as
+
+        assert row_reads_as("TestNetFront Connect", "System76") is False
+        assert row_reads_as("TestNetFront Connected", "System76") is False
+
+    def test_a_split_neighbour_name_is_reported_as_that_neighbour(self):
+        from harness.cosmic.network import name_spill, row_match_kind
+
+        row = "TestNetFront Connect"
+        assert row_match_kind(row, "System76") == "word", "the row must match perfectly, or this pins nothing"
+        assert name_spill(row, "System76", self.AIR) == "TestNetFront"
+
+    def test_the_usual_leftover_words_are_not_a_spill(self):
+        """Otherwise every row on the card becomes a refusal, which is its own kind of unwinnable item."""
+        from harness.cosmic.network import name_spill
+
+        for row in ("System76 Connect", "System76 Connected", "& System76 Connected .",
+                    "System76 7a Connect", "System76 Connect WPA2"):
+            assert name_spill(row, "System76", self.AIR) == "", row
+
+    def test_a_two_character_leftover_is_the_signal_bars_not_a_name(self):
+        """Measured OCR artifacts of this card are `7a` and `.`; matching those against names is pure noise."""
+        from harness.cosmic.network import name_spill
+
+        assert name_spill("7a System76 . Connect", "System76", self.AIR) == ""
+
+    def test_no_scan_means_no_saying_not_all_clear(self):
+        from harness.cosmic.network import name_spill
+
+        assert name_spill("TestNetFront Connect", "System76", []) == ""
+
+    def test_a_longer_token_is_not_the_other_name_s_tail(self):
+        """The rule is an exact completion, not a substring: `T200` does not spell `NeighbourT20`."""
+        from harness.cosmic.network import name_spill
+
+        assert name_spill("NeighbourT200 Connect", "System76", self.AIR) == ""
+        assert name_spill("NeighbourT20 Connect", "System76", self.AIR) == "NeighbourT20"
+
+    def test_a_join_with_no_scan_says_the_neighbour_check_was_blind(self):
+        """An empty scan is not "no neighbours"; a click that went ahead on it must record that."""
+        from workflows.cosmic_settings import network_page
+
+        class _JoinCard(TestTheConnectClickIsAimedAtWhatThePageSaysNow.Page):
+            def _click_frame(self, x, y, *, note="", item_id=""):
+                self.clicks.append((x, y))
+                return {"commands": [f"click {x},{y}"]}
+
+        page = self._page_with_scan([])
+        saved = {name: getattr(network_page, name) for name in ("read_rows", "control_aim", "scan_neighbours",
+                                                                "type_secret", "time")}
+        try:
+            report = network_page.reconnect_row(page, "System76", "abcdefghij",
+                                                item_id="network.forget_and_join_again")
+        finally:
+            for name, value in saved.items():
+                setattr(network_page, name, value)
+        assert report["clicked"], report
+        assert report["scan_neighbours"] == 0, report
+        assert "no row could be checked" in report.get("unverified_join", ""), (
+            f"the record says nothing about the neighbour check having no names to work with: {report}")
+
+    def _page_with_scan(self, neighbours):
+        """A page whose only row is a clean `System76 Connect`, with the scan scripted."""
+        from workflows.cosmic_settings import network_page
+
+        row = self._clean_row()
+        page = TestTheConnectClickIsAimedAtWhatThePageSaysNow.Page([[row]],
+                                                                  aim=lambda box: (box[0] + box[2] // 2,
+                                                                                   box[1] + box[3] // 2))
+        network_page.read_rows = lambda workflow, **kwargs: {"rows": [row],
+                                                             "text": row["text"]}
+        network_page.control_aim = page.aim
+        network_page.scan_neighbours = lambda **kwargs: list(neighbours)
+        network_page.type_secret = lambda *a, **k: SimpleNamespace(data={"typed": True}, summary="typed")
+        return page
+
+    @staticmethod
+    def _clean_row():
+        box = [3790, 200, 60, 20]
+        return {"y": 210, "text": "System76 Connect",
+                "words": [SimpleNamespace(word="System76", box=[10, 200, 80, 20]),
+                          SimpleNamespace(word="Connect", box=list(box))],
+                "first": SimpleNamespace(word="System76", box=[10, 200, 80, 20])}
+
+    def test_the_row_rule_drops_the_spilled_row_and_keeps_the_real_one(self):
+        from workflows.cosmic_settings import network_page
+
+        rows = [{"text": "TestNetFront Connect", "y": 300,
+                 "words": [SimpleNamespace(word="System76", box=[10, 300, 80, 20]),
+                           SimpleNamespace(word="Front", box=[100, 300, 70, 20]),
+                           SimpleNamespace(word="Connect", box=[3790, 300, 60, 20])], "first": None},
+                {"text": "System76 Connect", "y": 400,
+                 "words": [SimpleNamespace(word="System76", box=[10, 400, 80, 20]),
+                           SimpleNamespace(word="Connect", box=[3790, 400, 60, 20])], "first": None}]
+        kept = network_page.find_rows(rows, "System76", neighbours=self.AIR)
+        assert [row["text"] for row in kept] == ["System76 Connect"], kept
+        assert rows[0].get("spills") == "TestNetFront", "the refused row must carry why it was refused"
+
+    def test_without_a_scan_the_page_alone_would_have_clicked_it(self):
+        """What the missing check costs: same rows, no scan, and the wrong row is a candidate."""
+        from workflows.cosmic_settings import network_page
+
+        rows = [{"text": "TestNetFront Connect", "y": 300,
+                 "words": [SimpleNamespace(word="System76", box=[10, 300, 80, 20]),
+                           SimpleNamespace(word="Front", box=[100, 300, 70, 20]),
+                           SimpleNamespace(word="Connect", box=[3790, 300, 60, 20])], "first": None}]
+        assert [row["text"] for row in network_page.find_rows(rows, "System76")] == [row["text"] for row in rows]
+
+    def test_the_connect_click_refuses_a_row_that_names_a_neighbour(self):
+        """End to end: nothing is clicked, and the note names the network that row really is."""
+        class _Aim(TestTheConnectClickIsAimedAtWhatThePageSaysNow):
+            pass
+
+        report, page, _ = TestTheConnectClickIsAimedAtWhatThePageSaysNow()._run(
+            [self._split_row()], [self._split_row()], neighbours=self.AIR)
+        assert page.clicks == [] and report["clicked"] is False, report
+        assert "TestNetFront" in report["note"], report["note"]
+        assert report["spilled_rows"], "the refused row has to be in the record, not only in the sentence"
+
+    @staticmethod
+    def _split_row():
+        box = (3790, 300, 60, 20)
+        return {"y": 310, "text": "TestNetFront Connect",
+                "words": [SimpleNamespace(word="System76", box=[10, 300, 80, 20]),
+                          SimpleNamespace(word="Front", box=[100, 300, 70, 20]),
+                          SimpleNamespace(word="Connect", box=list(box))],
+                "first": SimpleNamespace(word="System76", box=[10, 300, 80, 20])}
+
+
+class TestTheConnectClickIsAimedAtWhatThePageSaysNow:
+    """A row that moved between the read and the click is a different network's `Connect`.
+
+    Measured on 10.17.91.235 (26.04) on 2026-12-30: the visible list reordered before a click landed, the remembered
+    coordinates fell on another row, and the box joined that network - several in this lab take the same passphrase, so
+    the join succeeded.  The page function reads the list again immediately before it clicks and uses the fresh
+    coordinates; when the fresh read no longer shows exactly one `Connect` in the named network's row, it clicks
+    nothing.  These pins script the reads, so the rule is checkable without a lab screen.
+    """
+
+    class Page:
+        """A page whose rows are scripted per read, and whose clicks are recorded rather than sent."""
+
+        def __init__(self, reads, *, aim=lambda box: (box[0] + box[2] // 2, box[1] + box[3] // 2)):
+            self.reads = list(reads)
+            self.aim = aim
+            self.clicks: list[tuple[int, int]] = []
+            self.notes: list[str] = []
+            self.artifacts = None
+            self.window = object()
+
+        def _click_frame(self, x, y, *, note="", item_id=""):
+            self.clicks.append((x, y))
+            self.notes.append(note)
+            return {"commands": [f"click {x},{y}"]}
+
+    @staticmethod
+    def _row(text: str, link_box: tuple[int, int, int, int]):
+        """A row of words at `link_box`.  A row without a `Connect` (the card's own heading) is a row too."""
+        words = [SimpleNamespace(word=word, box=(link_box[0] + 10 * index, link_box[1], 40, link_box[3]))
+                 for index, word in enumerate(text.split())]
+        for entry in words:
+            if entry.word.lower() == "connect":
+                entry.box = link_box
+        return {"y": link_box[1] + link_box[3] // 2, "text": text, "words": words, "first": words[0]}
+
+    def _run(self, *reads, neighbours: list[str] | None = None):
+        """Call the real `reconnect_row` over scripted reads, restoring the module afterwards.
+
+        `neighbours` scripts what the box's own scan says is on its air.  Scripted rather than asked, because these
+        pins run on the workstation: a pin must not read a radio, and an empty list here would mean "the box would not
+        say", which is a different situation from the one being pinned.
+        """
+        from workflows.cosmic_settings import network_page
+
+        page = self.Page(reads)
+        saved = {name: getattr(network_page, name)
+                 for name in ("read_rows", "control_aim", "scan_neighbours")}
+        calls = {"n": 0}
+
+        def scripted_read(workflow, **kwargs):
+            #: The heading row is there so `list_is_blank` says "not blank": these pins are about coordinates moving,
+            #: not about the card refusing to fill in (that state has its own pins).
+            index = min(calls["n"], len(reads) - 1)
+            calls["n"] += 1
+            rows = [self._row("Visible networks", (20, 40, 60, 20))]
+            rows.extend(reads[index])
+            return {"rows": rows, "text": " ".join(row["text"] for row in rows)}
+
+        network_page.read_rows = scripted_read
+        network_page.control_aim = page.aim
+        network_page.scan_neighbours = lambda **kwargs: list(neighbours or [])
+        try:
+            report = network_page.reconnect_row(page, "System76", "", item_id="network.forget_and_join_again")
+        finally:
+            for name, value in saved.items():
+                setattr(network_page, name, value)
+        return report, page, calls["n"]
+
+    def test_a_moved_row_is_clicked_where_it_is_now_not_where_it_was(self):
+        report, page, reads = self._run([self._row("System76 Connect", (3790, 200, 60, 20))],
+                                        [self._row("System76 Connect", (3790, 900, 60, 20))])
+        assert page.clicks == [(3790 + 30, 900 + 10)], (
+            f"the click went to {page.clicks}: the coordinates came from a read taken before the list moved")
+        assert report["list_moved_before_click"] is True, report
+        assert report["re_aim"], report
+        assert reads >= 2, "the list was never read again before the click"
+
+    def test_a_row_that_has_gone_is_not_clicked_at_all(self):
+        """The first read had the network; the fresh one shows a neighbour where it was.  Clicking would join that."""
+        report, page, _ = self._run([self._row("System76 Connect", (3790, 200, 60, 20))],
+                                    [self._row("System76-Guest Connect", (3790, 200, 60, 20))])
+        assert page.clicks == [] and report["clicked"] is False, report
+        assert "not one" in report["note"], report["note"]
+
+    def test_the_fresh_read_is_checked_against_a_fresh_scan_too(self):
+        """The row moved onto a neighbour's split name, and the second read must not trust the first scan.
+
+        Same rule on both reads, asked twice: a neighbour that appears between the reads (a scan refilling, an access
+        point coming up) has to be able to stop the click.
+        """
+        clean = self._row("System76 Connect", (3790, 200, 60, 20))
+        split = self._row("TestNetFront Connect", (3790, 200, 60, 20))
+        report, page, _ = self._run([clean], [split], neighbours=TestARowThatNamesANeighbourIsNotTheNetwork.AIR)
+        assert page.clicks == [] and report["clicked"] is False, report
+        assert "not one" in report["note"], report["note"]
+        assert report["spilled_rows"], "the row that was refused has to be in the record"
+
+    def test_a_moved_row_with_no_connect_link_at_all_refuses_the_click(self):
+        """Zero links is as ambiguous as two: the row the first read found is not the thing to click now.
+
+        This is the case a `len(...) > 1` guard would wave through - it has nothing to click in the named row, so the
+        remembered coordinates would land on whatever neighbour moved into that space.
+        """
+        report, page, _ = self._run(
+            [self._row("System76 Connect", (3790, 200, 60, 20))],
+            [self._row("System76 Connected", (3790, 700, 60, 20))],
+        )
+        assert page.clicks == [] and report["clicked"] is False, report
+        assert "0 `Connect`" in report["note"], report["note"]
+
+    def test_two_connect_links_in_the_row_after_the_move_refuse_the_click(self):
+        report, page, _ = self._run(
+            [self._row("System76 Connect", (3790, 200, 60, 20))],
+            [self._row("System76 Connect", (3790, 300, 60, 20)), self._row("System76 Connect", (3790, 305, 60, 20))],
+        )
+        assert page.clicks == [] and report["clicked"] is False, report
+        assert "not one" in report["note"], report["note"]

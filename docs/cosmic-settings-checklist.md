@@ -71,7 +71,7 @@ produce; **blocked** = needs hardware or a device this box does not have.
 
 | checkbox | action | witness | verdict |
 | --- | --- | --- | --- |
-| disconnect from and connect to a network | Wi-Fi card -> the network's row kebab -> `Disconnect`; then the kebab -> `Forget this network` -> the dialog's own `Forget`; then the row's own `Connect` and the password the hub holds | NetworkManager's own journal: `audit: op="connection-deactivate" … result= reason=` plus the device line `state change: activated -> deactivating`; `nmcli -t -f NAME,TYPE connection show` for "the profile is gone"; `nmcli device` state **and** a default route for "the box is back" | **automated** on 26.04 (`tests/cosmic-settings/test_network_disconnect_rejoin.py`), with preconditions the harness asks about first - see below |
+| disconnect from and connect to a network | Wi-Fi card -> the network's row kebab -> `Disconnect`; then the kebab -> `Forget this network` -> the dialog's own `Forget`; then the row's own `Connect` and the password the hub holds | NetworkManager's own journal: `audit: op="connection-deactivate" … result= reason=` plus the device line `state change: activated -> deactivating`; `nmcli -t -f NAME,TYPE connection show` for "the profile is gone"; `nmcli device` state **and** a default route for "the box is back", plus **which SSID that is** - the list reorders and the row's own name can be split by OCR, so the click is aimed at a freshly read row whose leftovers do not complete another scanned name, and a box left on a neighbour is repaired before the row can be believed | **automated** on 26.04 (`tests/cosmic-settings/test_network_disconnect_rejoin.py`), with preconditions the harness asks about first - see below |
 
 The forget is **three controls**, and finding that out took a measured failure.  Pressing the row menu's
 `Forget this network` deletes nothing: a dialog follows - `Forget this Wi-Fi network?`, "You'll need to enter a
@@ -345,7 +345,139 @@ restore ladder is pinned offline (`tests/test_reboot_ladder.py`, `tests/test_net
 `tests/test_reachability.py`) - including that a load answering zero while loading nothing is a rebuild, not a success -
 and stays marked unproven until it rescues a box.
 
+### The list moved, and the box joined a network the settings never named
 
+Measured on 10.17.91.235 (26.04) on 2026-12-30: the harness read the visible list, aimed at the row for the network the
+hub named, and by the time the click landed the list had **reordered** - NetworkManager sorts by signal, and a scan
+arrives asynchronously - so the click fell on a different row.  The box came back connected.  It was connected to
+**another network**, which in this lab looks identical from a distance because several access points take the same
+passphrase.  The person at the box named which one: **`TestNetFront`**, which is in the same scan at the same signal
+strength and security:
+
+```
+$ nmcli -t -f SSID,SIGNAL,SECURITY dev wifi list          # 10.17.90.120, 2026-12-30
+System76:100:WPA2
+:100:WPA2                         <- a hidden network: named by nothing, and unnameable by this list
+TestNetFront:100:WPA3
+System76:87:WPA2
+TestNet Rma 2.4:82:WPA2
+System76:70:WPA2
+```
+
+Two things follow, and neither is "the test failed":
+
+* joining a neighbour does prove a connect works, so the run keeps that as evidence rather than discarding it.  What it
+  may not do is then assert anything about the name in the settings, or leave the box there.
+* a device state of `connected` cannot tell those two apart, so it is not the verdict.
+
+Two different mistakes can aim a click at `TestNetFront`, and they need different rules:
+
+| shape | what the row read as | what stops the click |
+| --- | --- | --- |
+| the name read whole: `TestNetFront Connect` | no token span of `System76` (`row_match_kind` answers nothing) | the token-boundary rule, already in place since 2026-12-29 |
+| the name split by OCR: `TestNetFront Connect` | a **perfect** match - `System76` is one whole token, so the rule above says "this is the network" | `harness/cosmic/network.py:name_spill`, added 2026-12-30 |
+
+The second is the one that was missed, and it is worth stating exactly why the page cannot settle it: `Connected`,
+`Connect` and the signal bars OCR reads as `7a` or `.` are decorations, and `Front` is half a name, and nothing
+*inside the row* distinguishes them.  What does is the box's own scan, which names every network on its air.  So
+`name_spill` is anchored, not loose: the words after the matched name, read in order, must **complete** a name this
+box's scan actually reported - `testnet` + `front` is `testnetfront`.  A looser rule would cost more than it
+returns: "any leftover appears in another name" refuses the honest row `System76 Connected` the moment a neighbour
+starts with `Connect`, and that card is full of such rows.  Measured behaviour on that air:
+
+| row read by OCR | `name_spill(row, "System76", scan)` |
+| --- | --- |
+| `System76 Connect`, `System76 Connected`, `& System76 Connected .`, `System76 7a Connect` | nothing - clicked |
+| `TestNetFront Connect`, `TestNetFront 7a Connect` | `TestNetFront` - refused |
+| `TestNet Rma 2.4 Connect`, `NeighbourT20 Connect` | `TestNet Rma 2.4`, `NeighbourT20` - refused |
+| `NeighbourT200 Connect` | nothing - a longer token is not that name |
+| `System76 5G Connect` | `System765G` **only if** the scan reports that name; otherwise nothing |
+
+The last row is the deliberate cost: if a 5 GHz variant with that spelling is really on the air, a row that could be
+either is not clicked, and the item is re-run rather than a profile written for a network nobody named.  `scan_neighbours()`
+is cached for 5 s for this, and **never** consulted by a pin - the pins script it, because a pin that runs `nmcli`
+judges the radio of whoever is running the tests (measured: the workstation is on this lab's Wi-Fi, and an unscripted
+pin silently acquired a real collision; `tests/test_network_pin_hygiene.py` now pins that rule).
+
+What the harness does at the other ends of the click:
+
+| where | what it asks | what it does with the answer |
+| --- | --- | --- |
+| before the first click | which SSID is holding this radio (`network.current_network`: the active connection's own `802-11-wireless.ssid`, plus `nmcli -t -f active,ssid dev wifi`) | records it as step `on-network`; **skips** when the box is knowingly on another SSID, because a `Disconnect` there would not be cutting this box's uplink.  "The box could not say" is kept as `unknown` and the item goes ahead - not reading an answer is not an answer |
+| when aiming at a row | what the page says **now**, and which names are on the air now | re-reads and re-aims at the current row (`list_moved_before_click`, `re_aim`); refuses if the fresh read does not hold exactly one `Connect` in the named row - zero links is as ambiguous as two |
+| after the join, and on the way out | is the box on the named network | step `joined-another-network` names the SSID it really landed on (`which-network-is-unknown` when it cannot say), then `expected-network` repairs to the named one through the same ladder as a box left down.  `_leave_connected` raises if the box is left off the named network, so a run that ends on a neighbour is a harness failure and not a passing row |
+
+The offline pins are `TestTheBoxIsLeftOnTheNetworkItWasToldToUse`,
+`TestTheConnectClickIsAimedAtWhatThePageSaysNow` and `TestARowThatNamesANeighbourIsNotTheNetwork`
+(`tests/test_network_item.py`) plus `TestTheAimIsOneRowOrNoClick` (`tests/test_network_page_aiming.py`),
+mutation-checked: clicking the coordinates from the first read, clicking the first `Connect` in an ambiguous list,
+leaving a known wrong network alone, dropping the spill rule, and loosening it to a substring match each fail their
+own pin.
+
+### A network that is not on the card is waited for: 5 s between reads, at least 12 reads, 5 minutes at most
+
+Decided on 2026-12-30, and written down because the two numbers answer different questions.  When the harness cannot
+**detect** the network it was told to use, it re-reads the card: `NOT_FOUND_WAIT_S = 5.0` between reads,
+`NOT_FOUND_READS = 12` reads as a floor, and `DETECT_BUDGET_S = 300.0` as the ceiling - so a hunt that finds nothing
+runs to about five minutes rather than to the floor, and a hopeless case still ends.  The same budget applies to the
+blank-card wait (`BLANK_REREADS`/`BLANK_WAIT_S` are the same two values), because an empty list is the extreme case of
+the network not being there.
+
+The measurements that make waiting the right response, not caution:
+
+* `Visible networks` is seen empty for minutes while the radio stays connected, and **fills in by itself**;
+* the join half of item 1 asks for the network this run **just forgot**, so its row is legitimately gone for a while;
+* the scan itself is unstable in size and order - 11 BSSIDs on one call, 8 on the next, the lab's SSID twice at
+  different signal levels - so one read is a sample, not a fact.
+
+The wait spends **reads only**.  No rescan trigger has ever been measured on this page, and every way of hurrying it
+that was tried - scrolling a half-drawn card, clicking a kebab that may already be open - risks landing on a control,
+which on this page means disconnecting or forgetting a network nobody agreed to break.  Two exceptions, both about
+not lying:
+
+* **an unreadable page is not hunted.**  `read_rows` now reports `readable: False` when there is no frame or no OCR,
+  and the wait stops after one read: "I could not read it" is not "it is not there", and spending five minutes on it
+  turns one fault into a five-minute silence.
+* **the refusal quotes the wait.**  `_refusal_note` says which refusal it was - unread, blank, declined-for-naming-a-
+  neighbour, or absent-after-N-reads-and-M-seconds - and a successful aim records `hunt_reads` and `waited_s`, so a row
+  that took four minutes to appear is not reported as a card that showed it immediately.
+
+Pinned by `TestWaitingForANetworkToAppear` (`tests/test_network_page_aiming.py`): the numbers themselves, the floor,
+the ceiling with a scripted clock, waits only **between** reads, no clicks while waiting, the late row being aimed at
+without restarting the hunt, the unread page stopping at one read, and `TestWaitingOutABlankList` for the menu path.
+Mutations - stopping at the floor, ignoring the floor, skipping the sleep, sleeping after the last read, hunting an
+unread page, or not waiting in `aim_row`/`reconnect_row`/`open_row_menu` - each fail their own pin.
+
+### The hub decided, and the box was never told
+
+The same item skipped twice on 2026-12-30 with `this hub has not named a network for the item`, on a hub whose settings
+page had named `System76` and held its key two days earlier.  The hub was right and the reason was still misleading,
+because the box was reading a `gui-testing/config.json` that `setup.sh` had written on 2026-12-29, with no `network`
+section at all.
+
+The difference is **how the run was started**:
+
+* a run submitted **from the hub** pushes its settings onto the box first (`hub/worker.py:push_dut_config`) - the
+  network to break, its key, the login password, the vision endpoint;
+* a **hand-driven** run (`scripts/lab-run.sh`) deploys code, arms the box and starts the suite.  None of that delivers
+  settings, so a box set up before the network settings existed runs under a stale file forever.
+
+`scripts/hub_push_settings.sh <hub-target> <box-ip>` closes that gap using the hub's own code path, run **on the hub**,
+reading the store root off the running service rather than guessing it (a `Store()` with no `GUI_TESTING_HUB_ROOT`
+silently makes a second, empty store at `~/hub/store` and then reports "no settings saved" about a hub that has plenty -
+measured, on the way to writing the script).  It answers in sections, key **lengths**, digests and file modes, never
+values.
+
+**A pushed file was not a private one.**  `push_argv` set `umask 077`, and the hub's own record said "0600 on the box".
+The file was **0664**: `umask` decides the mode of a file that is *created*, and `cat >` leaves an existing file's mode
+alone, so the mode `setup.sh` chose survived every later push.  That file holds this lab's Wi-Fi passphrase and the
+login password.  The command now `chmod 600`s the path, `push_dut_config` **reads the mode back** with `ssh_stat_mode`,
+records it as `box_mode`, and says `NOT private (want 600)` in the record when it is not - a claim about an intention is
+not a measurement.  `harness/config/config.py:settings_provenance()` is the box-side half: when a section comes back
+empty it reports which file was read, whether it exists, its mode, its age and its sections, so "unset on the hub" and
+"never delivered to this box" are different sentences.  `tests/test_settings_delivery.py` pins all of it, and each
+mutation (drop the `chmod`, report the mode `umask` was asked for, stay quiet about a wide mode, drop the mode from the
+provenance) fails its own pin.
 
 
 Item 1 can leave a box unreachable, so the way back has to be a procedure and not a hope.  Both halves were
@@ -369,6 +501,13 @@ ip route get 10.17.89.81         # the hub, over the Wi-Fi link
 #    and the box runs under whatever config.json it already had - which here was none.
 
 # 4. deliver the hub's settings through the hub's own path, then arm the box
+scripts/hub_push_settings.sh <hub-target> <box-ip>  # from the workstation: ssh to the hub and push FROM THERE,
+#                                                    because the store holding the passphrase lives on the hub (0600)
+#                                                    and never on this machine.  A hand-driven run does NOT do this
+#                                                    by itself - only a hub-submitted run pushes settings - and
+#                                                    skipping it is what made item 1 skip with "the hub has not named a
+#                                                    network" on a hub that had.  It prints lengths/modes, not values,
+#                                                    and warns if the landed file is not 0600.
 cd ~/gui-testing && ./setup.sh                       # sudo needs `-A` + SUDO_ASKPASS from a non-tty ssh
                                                      # session: sudo-rs on 26.04 does not cache a credential
                                                      # across processes, so `printf pw | sudo -S -v` is

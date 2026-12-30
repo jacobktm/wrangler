@@ -36,11 +36,12 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import time
 from typing import Any
 
-from harness.config.config import network_config
+from harness.config.config import network_config, settings_provenance
 from harness.cosmic.launch import USER_MANAGER_PREFIX
 from harness.cosmic.reach import (ALLOW_WLAN_ONLY, PROVE_KEY, credential_verdict,
                            may_cut_the_only_uplink,
@@ -53,7 +54,8 @@ from harness.reboot.helper import (priv_network_backup, priv_network_backups, pr
 
 __all__ = ["configured_network", "visible", "device_states", "uplink", "saved_profiles", "permissions",
            "caller_permissions", "parse_permissions", "DEACTIVATE_PERMISSION",
-           "rejoin_paths", "detached", "guard", "rejoin", "wait_until_connected", "state_witnesses",
+           "rejoin_paths", "detached", "guard", "rejoin", "wait_until_connected", "current_network",
+           "ensure_expected_network", "state_witnesses",
            "same_name", "row_match_kind", "row_reads_as", "split_scan_line", "parse_default_route",
            "deactivation_events", "parse_journal_deactivations", "DEACTIVATION_REQUEST", "REQUEST_REFUSED"]
 
@@ -107,6 +109,21 @@ def visible(*, device: str = "", timeout: float = 30.0) -> dict[str, Any]:
     return report
 
 
+def scan_ssids(*, device: str = "", timeout: float = 30.0) -> list[str]:
+    """The names on this box's air right now, as NetworkManager spells them.
+
+    A page-level check needs neighbours it can **name**, and only the box can supply those: the card's own rows are
+    OCR, so comparing a possibly-split row against other possibly-split rows can only find a split when both halves
+    happen to be read the same way.  Measured on 2026-12-30 - the lab's card holds `System76` next to
+    `TestNetFront`, and a `Connect` aimed at the first joined the second.  `network.name_spill` asks this list
+    whether a row's leftover words begin some other real name.
+
+    An empty answer means the box would not say, and the caller must treat that as "no evidence", not as "no
+    neighbours": a scan that failed is not a clean page.
+    """
+    return [row["ssid"] for row in visible(device=device, timeout=timeout)["networks"]]
+
+
 def device_states(*, timeout: float = 20.0) -> list[dict[str, str]]:
     """Every device NetworkManager knows, with its state and the connection holding it."""
     answer = run_witness("nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev", timeout=timeout)
@@ -121,6 +138,51 @@ def device_states(*, timeout: float = 20.0) -> list[dict[str, str]]:
 def wifi_devices() -> list[str]:
     """The radios on this box.  More than one and no name in settings is a refusal, not a coin toss."""
     return [row["device"] for row in device_states() if row["type"] == "wifi"]
+
+
+def current_network(expected: str, *, device: str = "", timeout: float = 20.0) -> dict[str, Any]:
+    """Which network this box is on, in NetworkManager's own words, and whether that is the one `expected` names.
+
+    Written because of what happened on 10.17.91.235 (26.04) on 2026-12-30: the visible list **reordered between the
+    read that aimed a click and the click itself**, and the box joined a different network - one of several in this lab
+    that share a password.  Joining one of those is still evidence that connecting works, so this function exists to
+    report that plainly and to let the run fix it, not to call it a product fault.
+
+    A connection **id** and an SSID are different things, so both are read: `device_states()` says which profile holds
+    the radio, and that profile's own `802-11-wireless.ssid` says which network it is for - a profile saved under a name
+    of its own is not "the wrong network".  `nmcli` is also asked directly which access point is active, as a second
+    reading.  If none of them resolves, `on_expected` is **None**: unknown, not a mismatch, and the readings are kept so
+    the next person can see why.
+    """
+    rows = device_states(timeout=timeout)
+    ready = [row for row in rows if row["type"] == "wifi" and row["state"] == "connected"
+             and (not device or row["device"] == device)]
+    held = ready[0]["connection"] if ready else ""
+
+    #: The SSID the holding profile is actually for.  Quoted because the name came from another program.
+    profile_ssid = ""
+    profile_answer: dict[str, Any] = {"skipped": "no connected device"}
+    if held:
+        profile_answer = run_witness(f"nmcli -t -f 802-11-wireless.ssid connection show {shlex.quote(held)}",
+                                     timeout=timeout)
+        for line in (profile_answer.get("stdout") or "").splitlines():
+            _, _, value = line.partition(":")
+            profile_ssid = value.strip()
+            break
+
+    active = run_witness("nmcli -t -f active,ssid dev wifi", timeout=timeout)
+    seen = [line.split(":", 1)[1].strip() for line in (active.get("stdout") or "").splitlines()
+            if line.startswith("yes:")]
+
+    readings = [value for value in (profile_ssid, *seen) if value]
+    on_expected: bool | None = None
+    if readings:
+        on_expected = expected in readings
+    return {"connected": bool(ready), "connection": held, "profile_ssid": profile_ssid,
+            "active_ssids": seen, "expected": expected, "on_expected": on_expected,
+            "note": ("" if on_expected else
+                     (f"this box is on {seen[0]!r}, not {expected!r}" if on_expected is False and seen else
+                      f"nothing on this box says which network it is on, so whether it is {expected!r} is unknown"))}
 
 
 def uplink(*, timeout: float = 15.0) -> dict[str, str]:
@@ -385,8 +447,21 @@ def guard(ssid: str = "", psk: str = "", device: str = "", *, destructive: bool 
     reasons: list[str] = []
     notes: list[str] = []
     if not ssid:
-        reasons.append("this hub has not named a network for the item (`network.ssid` is empty), so nothing here "
-                       "can be evidence about connecting to one")
+        #: Two different empties, and the reader needs to know which one to go and fix: the hub may never have named a
+        #: network, or the hub may have named one and this box was never handed it.  Measured on 2026-12-30, the second
+        #: case: 10.17.90.120 was running under a `config.json` from `setup.sh`, and the skip said the hub had named
+        #: nothing when the hub had named `System76` two days earlier.
+        provenance = settings_provenance()
+        reasons.append("no network is named for this item (`network.ssid` is empty in the settings this run read: "
+                       f"{provenance.get('path')}, exists={provenance.get('exists')}, "
+                       f"mode={provenance.get('mode') or 'unknown'}, modified={provenance.get('modified') or 'unknown'}, "
+                       f"sections={provenance.get('sections')}), so nothing here can be evidence about connecting to "
+                       "one" + ("" if provenance.get("exists") else
+                                "; and this box has no settings file at all, so a hub that has named one has never "
+                                "delivered it (scripts/hub_push_settings.sh)")
+                       + ("; this box's settings file predates or omits the hub's network section, which a hand-driven "
+                          "run never pushes - see scripts/hub_push_settings.sh"
+                          if provenance.get("exists") and "network" not in (provenance.get("sections") or []) else ""))
     if ssid and not psk:
         reasons.append("the network is named but its password is not (`network.psk` is empty): forgetting a "
                        "network deletes the profile that held the key, so there is no way back in")
@@ -420,7 +495,7 @@ def guard(ssid: str = "", psk: str = "", device: str = "", *, destructive: bool 
         credentials["proof"] = proof
     else:
         credentials.setdefault("proven", None)
-    #: A single-route box may still be asked, but only with the profile saved aside first    #: A single-route box may still be asked, but only with the profile saved aside first - the rung that does not
+    #: A single-route box may still be asked, but only with the profile saved aside first - the rung that does not
     #: depend on ssh, on the desktop, or on the hub holding the right key.
     saved = backup_state(backup_profile_name(ssid))
     needed, why = single_route_needs_backup(allowed=allowed, wlan_only=reach.get("wlan_only", False),
@@ -517,6 +592,36 @@ def rejoin(ssid: str = "", psk: str = "", device: str = "", *, budget_s: float =
             f"not connected after {budget_s:.0f}s on this box: {waited.get('final') or 'no state answer'}"}
 
 
+def ensure_expected_network(expected: str, psk: str = "", *, device: str = "",
+                            budget_s: float = REJOIN_BUDGET_S) -> dict[str, Any]:
+    """If this box ended up on a **different** network, put it back on the one the settings name - and say so.
+
+    Measured on 10.17.91.235 (26.04) on 2026-12-30: the visible list reordered between the read that aimed a `Connect`
+    and the click, and the box joined another network.  Several networks in this lab share the same passphrase, so a
+    wrong join succeeds and leaves the box online - and an item that only checks "is it connected" reports that as the
+    named network having come back.  Joining *a* network is still evidence that connecting works, so the run keeps that
+    evidence, records which network it actually landed on, and repairs the box state here.
+
+    Only a **known** difference is acted on: when nothing on the box says which network it is on, that is unknown, and
+    switching networks on an unknown is an action nobody can justify.  The repair is the same ladder every other path
+    in this module uses, so a box that cannot be brought back is reported as unable, not left implied fixed.
+    """
+    before = current_network(expected, device=device)
+    if before["on_expected"] is not False:
+        return {"needed": False, "before": before, "after": before, "fixed": before["on_expected"] is not None,
+                "note": ("" if before["on_expected"] is True else
+                         "this box could not say which network it is on, so nothing was switched: unknown is not a "
+                         "difference to act on")}
+    ladder = rejoin(ssid=expected, psk=psk, device=device, budget_s=budget_s)
+    after = current_network(expected, device=device)
+    seen = ", ".join(after["active_ssids"]) or after["connection"] or "no answer about the SSID"
+    return {"needed": True, "before": before, "ladder": ladder, "after": after, "fixed": after["on_expected"] is True,
+            "note": (f"the GUI joined {before['connection']!r}, not {expected!r}: the join worked, the wrong network "
+                     "was joined, and the box has been brought back" if after["on_expected"] is True else
+                     f"the box is left on {before['connection']!r} ({seen}) and the ladder did not put it on "
+                     f"{expected!r}: this box needs its console")}
+
+
 def wait_until_connected(*, device: str = "", timeout: float = REJOIN_BUDGET_S) -> dict[str, Any]:
     """Poll the device state until the box is connected, and report what it actually said.
 
@@ -533,7 +638,12 @@ def wait_until_connected(*, device: str = "", timeout: float = REJOIN_BUDGET_S) 
         ready = [row for row in rows if row["type"] == "wifi" and row["state"] == "connected"
                  and (not device or row["device"] == device)]
         interfaces = uplink()["interfaces"]
+        #: Which profile holds the radio is recorded here as well as whether it is holding one: a box that comes back
+        #: onto the **wrong** network is connected, and a record that only says "connected" hides the finding that
+        #: matters (measured on 10.17.91.235, where a `Connect` aimed at one row landed on another after the list
+        #: reordered, and the box joined a different network).
         final = {"devices": seen, "wifi_connected": bool(ready), "default_route_interfaces": interfaces,
+                 "connection": ready[0]["connection"] if ready else "",
                  "elapsed_s": round(time.monotonic() - started, 1)}
         if ready and any((not device or row["device"] in interfaces) for row in ready):
             final["connected"] = True
@@ -795,6 +905,78 @@ def row_reads_as(row_text: str, ssid: str) -> bool:
     page actually has, not an artefact of a prefix matching inside a longer name.
     """
     return bool(row_match_kind(row_text, ssid))
+
+
+def name_spill(row_text: str, ssid: str, other_names: list[str]) -> str:
+    """The other network this row's leftovers complete, or `""` when they complete nothing.
+
+    :func:`row_match_kind` can only look at **one row**, so it can only ask "does this row contain the name".  Measured
+    on 2026-12-30 that is not enough.  The lab's card holds `System76` next to `TestNetFront` - the scan on
+    10.17.90.120 answers, by signal, `System76:100:WPA2`, `TestNetFront:100:WPA3`, `System76:87:WPA2`,
+    `TestNet Rma 2.4:82:WPA2`, `System76:70:WPA2` - and the person at the box reported that a `Connect` aimed at the
+    lab's network joined **`TestNetFront`**.  Two shapes reach that:
+
+    * the row reads `TestNetFront Connect`, which the token rule refuses, so it cannot be clicked; or
+    * OCR puts a space inside the name and the row reads `TestNetFront Connect`.  The wanted name is then **one
+      whole token** and the match is `word` - a perfect match - because nothing inside that row says the next word is
+      half a network name rather than a decoration.
+
+    The rule for the second shape is anchored rather than loose: the leftovers, read in order, must **complete**
+    another name in the scan - `testnet` + `front` is exactly `testnetfront`.  Anything else is not evidence,
+    and a looser rule costs more than it looks: "any leftover appears in another name" would refuse the honest row
+    `System76 Connected` the moment a neighbour happened to start with `Connect`, and this card's leftovers are
+    precisely `Connect`, `Connected`, `Disconnect` and the bars OCR reads as `7a` or `.`.
+
+    `other_names` therefore comes from the box's own scan - not from the other rows, which are OCR themselves, and not
+    from a vocabulary of "expected decorations", which is a guess about what the product prints.  An empty list means
+    the caller has no scan and this function says nothing: "not known" is neither "fine" nor "wrong".
+    """
+    name = _flat(ssid)
+    if not name:
+        return ""
+    tokens = [token for token in (_flat(token) for token in str(row_text).split()) if token]
+    #: Where the name sits in this row, by the same rules :func:`row_match_kind` uses, so "the leftovers" are defined
+    #: for `word`, `tokens` and `fused` matches alike.  The **rightmost** span at the earliest start wins: a row is a
+    #: name followed by controls, so the leftovers to test are whatever comes after the name.
+    span: tuple[int, int] | None = None
+    for start in range(len(tokens)):
+        joined = ""
+        for end in range(start, len(tokens)):
+            joined += tokens[end]
+            if joined == name:
+                span = (start, end)
+        if span:
+            break
+    if span is None:
+        for index, token in enumerate(tokens):
+            if len(token) == len(name) + 1 and (token[1:] == name or token[:-1] == name):
+                span = (index, index)
+                break
+    if span is None:
+        return ""
+    #: The row's controls come **after** its name - this card is laid out name, then `Connect`/`Disconnect` - so the
+    #: leftovers are the words after the name, in the order they were read.  The completing part of a split name is a
+    #: **prefix** of those leftovers, because the controls follow it: `TestNetFront Connect` leaves
+    #: `frontconnect`, and `front` is the half that matters.  No vocabulary of "expected control words" is needed:
+    #: what decides the split is whether some name in this box's scan is spelled exactly that way.
+    leftovers = tokens[span[1] + 1:]
+    for other in other_names:
+        flat_other = _flat(other)
+        if not flat_other or flat_other == name or not flat_other.startswith(name):
+            continue
+        need = flat_other[len(name):]
+        #: No minimum length on the tail, and the reason is this lab's own air: `System76` and a `System765G`-shaped
+        #: 5 GHz name differ by two characters, and a row read `System76 5G Connect` cannot be settled from itself.
+        #: Being short is not what makes a match noise - **being a guess** is, and this is not a guess: the completion
+        #: is spelled out of a name this box's scan actually reported.
+        spent = ""
+        for token in leftovers:
+            spent += token
+            if spent == need:
+                return other
+            if len(spent) >= len(need):
+                break
+    return ""
 
 
 def _flat(value: str) -> str:

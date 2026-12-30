@@ -102,7 +102,10 @@ def network_config() -> dict:
     the password a GUI join has to type is never written into a test file - it is the same `network.psk` the rejoin
     ladder hands to `nmcli --ask`, from the same place.
 
-    These three arrive from the hub (`hub/config.py`'s `network.*` fields, delivered in the usual 0600 settings
+    `other_ssid` is the second network of the wrong-password measurement (a **name** only: no second key is stored
+    anywhere, because the key that gets typed there is the first one, which is wrong for it).
+
+    These arrive from the hub (`hub/config.py`'s `network.*` fields, delivered in the usual 0600 settings
     push) and are never invented here, because none of them is answerable on the box.  Measured 2026-12-29:
     forgetting a network **deletes the profile that held its key** (`802-11-wireless-security.psk-flags: 0 (none)`
     while the lab's profile existed), so getting back in needs a password that no command on the box can read;
@@ -113,7 +116,7 @@ def network_config() -> dict:
     a pass or a pass that never happened.
     """
     return {key: str(value) for key, value in sorted(section("network").items())
-            if key in ("ssid", "psk", "interface", "profile") and str(value or "")}
+            if key in ("ssid", "psk", "interface", "profile", "other_ssid") and str(value or "")}
 
 
 def debug_artifacts() -> bool:

@@ -33,6 +33,13 @@ CARD = [
     ("TestNet", [3307, 812, 81, 13]),
     ("Connect", [3797, 812, 52, 10]),
 ]
+#: `CARD` with the connected row's name split by OCR: `system76` `Front` `Connected`.  This is what a row of the
+#: QA access point looks like when tesseract puts a space inside its name, and it is the shape the token-boundary rule
+#: cannot see - the wanted name is a whole word there - so only the box's scan can say the next word belongs to it.
+#: Measured consequence: a `Connect` aimed at `System76` joined `TestNetFront` on 2026-12-30.
+SPLIT_NAME_CARD = ([pair for pair in CARD if pair[1][1] != 400]
+                   + [("&", [3284, 396, 12, 14]), ("system76", [3307, 400, 62, 14]),
+                      ("Front", [3400, 400, 70, 13]), ("Connected", [3757, 400, 69, 11])])
 MENU = [
     ("system76", [3307, 400, 62, 14]),
     ("Connected", [3757, 400, 69, 11]),
@@ -74,16 +81,36 @@ class Card:
                 "reachable": True}
 
 
-def on_screen(monkeypatch, frames: list[list[tuple[str, list[int]]]]) -> Card:
-    """Put the scripted words where `read_rows` will pick them up."""
+def on_screen(monkeypatch, frames: list[list[tuple[str, list[int]]]], *,
+              neighbours: list[str] | list[list[str]] | None = None) -> Card:
+    """Put the scripted words where `read_rows` will pick them up, and script what the box's scan says.
+
+    `neighbours` is scripted rather than asked because a pin must not read a radio: `scan_neighbours()` runs `nmcli`,
+    so a pin that let it through would judge this workstation's Wi-Fi and report it as a fact about the product.
+    Given a **list of lists**, each page read gets the next one, which is how a pin can show that the second read
+    really did ask again.  Given nothing, the scan answers empty - "the box would not say" - and the neighbour rule
+    says nothing, which is the honest default: a pin about coordinates is not a pin about names.
+    """
     card = Card(frames)
 
     def fake_words(frame, region):
         index = min(card.calls - 1, len(frames) - 1)
         return entries(frames[max(0, index)])
 
+    scans = neighbours if isinstance(neighbours, list) and neighbours and isinstance(neighbours[0], list) else None
+    asks = {"n": 0}
+    constant = list(neighbours or [])
+
+    def fake_scan(**kwargs):
+        asks["n"] += 1
+        if scans is None:
+            return list(constant)
+        return list(scans[min(asks["n"] - 1, len(scans) - 1)])
+
     monkeypatch.setattr(network_page, "words_in_region", fake_words)
+    monkeypatch.setattr(network_page, "scan_neighbours", fake_scan)
     monkeypatch.setattr(network_page.time, "sleep", lambda seconds: None)
+    card.scan_asks = asks
     return card
 
 
@@ -123,6 +150,31 @@ class TestOpeningTheMenu:
         card = on_screen(monkeypatch, [CARD])
         result = network_page.open_row_menu(card, "TestNetFront Extra", item_id="network.one")
         assert not result.success and card.clicks == [], (result.summary, card.clicks)
+
+    def test_a_row_whose_name_is_split_by_ocr_into_a_neighbour_opens_nothing(self, monkeypatch):
+        """A row that completes another scanned name is that network's row, and its kebab is not clicked.
+
+        The token-boundary rule cannot catch this one: the wanted name is a whole token, so the row matches perfectly.
+        What catches it is this box's own scan naming `TestNetFront`, which the row's leftovers complete.
+        """
+        card = on_screen(monkeypatch, [SPLIT_NAME_CARD], neighbours=["System76", "TestNetFront"])
+        result = network_page.open_row_menu(card, "System76", item_id="network.one")
+        assert not result.success and card.clicks == [], (result.summary, card.clicks)
+        attempts = result.data["attempts"]
+        assert any(entry.get("spilled") for entry in attempts), (
+            f"the refusal does not say which rows it declined and why: {attempts}")
+        assert any("TestNetFront" in (entry.get("note") or "") for entry in attempts), attempts
+
+    def test_without_a_scan_the_same_row_would_have_been_clicked(self, monkeypatch):
+        """What the check costs, stated as a difference: the same words, no scan, and the kebab gets clicked.
+
+        This is not an endorsement of the empty scan - it is the record that the neighbour rule is what stands between
+        this card and a click on the wrong network, so a box whose scan cannot be read is a box where the item is
+        riskier, not a box where it is safe.
+        """
+        card = on_screen(monkeypatch, [SPLIT_NAME_CARD, MENU])
+        result = network_page.open_row_menu(card, "System76", item_id="network.one")
+        assert result.success and card.clicks, (result.summary, card.clicks)
 
     def test_a_menu_that_is_already_readable_is_not_clicked_twice(self, monkeypatch):
         card = on_screen(monkeypatch, [CARD, MENU, MENU])
@@ -523,6 +575,45 @@ class TestWaitingOutABlankList:
         blank, why = network_page.list_is_blank(rows)
         assert blank is False and "no " in why and "heading" in why, why
 
+    def test_a_name_that_is_not_on_the_card_yet_is_waited_for_before_any_kebab_click(self, monkeypatch):
+        """The row's absence is waited out - 5 s between reads, at least 12 reads - with nothing clicked.
+
+        The kebab column of a row that is not drawn is a guess, and on this card a guess at a control is how the wrong
+        network gets disconnected, so the only thing done while waiting is reading.
+        """
+        card = on_screen(monkeypatch, [MENU_CARD])
+        #: Set **after** `on_screen`, which stubs the sleep itself: a spy installed first is quietly replaced, and a
+        #: spy that records nothing reads as "it did not wait" - the opposite of what this pin is for.
+        slept: list[float] = []
+        monkeypatch.setattr(network_page.time, "sleep", lambda seconds: slept.append(seconds))
+        result = network_page.open_row_menu(card, "NowhereNet", item_id="network.one")
+        assert not result.success, result.summary
+        assert card.clicks == [], f"the wait clicked a kebab: {card.clicks}"
+        hunts = [entry for entry in result.data["attempts"] if entry.get("hunt")]
+        assert hunts, result.data["attempts"]
+        assert hunts[-1]["reads"] >= network_page.NOT_FOUND_READS, hunts[-1]
+        assert set(slept) == {network_page.NOT_FOUND_WAIT_S}, slept
+
+    def test_the_menu_opens_on_the_read_that_finally_shows_the_row(self, monkeypatch):
+        """Waiting is not a restart: when the row appears, the kebab is clicked once, at the measured point."""
+        monkeypatch.setattr(network_page.time, "sleep", lambda seconds: None)
+        card = Card([CARD, MENU])
+
+        def fake_words(frame, region):
+            #: The card fills in after five reads; once the kebab has been clicked the menu is what reads back.  Keyed
+            #: on the click rather than on a read count, because the point is that the wait did not click twice.
+            if card.clicks:
+                return entries(MENU)
+            fake_words.n += 1
+            return entries(BLANK_CARD if fake_words.n <= 5 else CARD)
+        fake_words.n = 0
+        monkeypatch.setattr(network_page, "words_in_region", fake_words)
+        monkeypatch.setattr(network_page, "scan_neighbours", lambda **kwargs: ["System76", "TestNetFront"])
+        result = network_page.open_row_menu(card, "System76", item_id="network.one")
+        assert result.success, result.summary
+        kebab_clicks = [click for click in card.clicks if click[0] == 3852]
+        assert len(kebab_clicks) == 1, f"waiting should not multiply kebab clicks: {card.clicks}"
+
     def test_a_blank_card_is_not_clicked_into(self, monkeypatch):
         card = on_screen(monkeypatch, [BLANK_CARD])
         result = network_page.open_row_menu(card, "System76", item_id="network.one")
@@ -543,6 +634,7 @@ class TestWaitingOutABlankList:
         assert "system76" in result.data["row"].lower() and "QA" not in result.data["row"], result.data["row"]
 
     def test_the_wait_only_sleeps_between_reads(self, monkeypatch):
+        """Reads are separated by waits, and there is no wait after the last one."""
         slept: list[float] = []
         monkeypatch.setattr(network_page.time, "sleep", lambda seconds: slept.append(seconds))
         card = Card([BLANK_CARD])
@@ -551,7 +643,7 @@ class TestWaitingOutABlankList:
             return entries(BLANK_CARD)
 
         monkeypatch.setattr(network_page, "words_in_region", fake_words)
-        seen = network_page.wait_for_network_list(card, item_id="network.one", tries=4, wait_s=2.5)
+        seen = network_page.wait_for_network_list(card, item_id="network.one", tries=4, wait_s=2.5, budget_s=7.5)
         assert seen["filled"] is False and seen["blank_reads"] == 4, seen
         assert slept == [2.5, 2.5, 2.5], slept
         assert seen["waited_s"] == 7.5, seen

@@ -104,6 +104,15 @@ FIELDS: tuple[dict[str, Any], ...] = (
              "saved under another name.  Blank means the network name is used.  This is the one way back that works "
              "when the radio is the box's only route: `nmcli connection load` puts the profile, and the key inside "
              "it, back exactly as it was"},
+    {"path": "network.other_ssid", "label": "Other Wi-Fi network (different password)", "kind": "ssid",
+     "default": "",
+     "help": "a network on this lab's air that does **not** take the password above, used to measure what a wrong "
+             "password looks like: the network's own `Connect`, this hub's password typed into its prompt, and the "
+             "answer read off whether the prompt comes back and whether any association happened.  This is the "
+             "misclick case - COSMIC's password prompt does not say which network it belongs to, so typing the good "
+             "key into the wrong row is what a stray click actually does.  The harness refuses it unless the box's "
+             "own scan names it right now and no profile for it is saved.  No second password is stored anywhere: "
+             "the key typed is the one above, which is wrong **for this network**"},
     {"path": "network.interface", "label": "Wi-Fi interface", "kind": "text", "default": "",
      "help": "blank means the device NetworkManager itself calls `wifi`.  Set it when a box has more than one "
              "radio, because the item refuses to act on a device it cannot name"},

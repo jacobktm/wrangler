@@ -31,6 +31,14 @@ ALLOW_WLAN_ONLY = "GUI_TESTING_ALLOW_WLAN_ONLY"
 PROVE_KEY = "GUI_TESTING_PROVE_NETWORK_KEY"
 
 
+#: Deliberately typing the settings' password into **another network's** password prompt, to measure what a wrong
+#: password looks like and whether the harness can recover from it.  Opt-in because it is an action on a network this
+#: suite has no business touching: COSMIC's prompt does not name its network, so a misclick is exactly this, and the
+#: only differences here are intent and the fact that the target was chosen rather than fallen into.  Refused unless
+#: the hub names the other network, this box's scan reports it right now, and no profile for it is saved.
+ALLOW_WRONG_KEY = "GUI_TESTING_ALLOW_WRONG_KEY"
+
+
 def carrier_devices(*, timeout: float = 15.0) -> list[dict[str, Any]]:
     """Interfaces with a link, from `ip -br link`, which is the answer that does not depend on NetworkManager."""
     done = subprocess.run(["ip", "-br", "link"], capture_output=True, text=True, timeout=timeout, check=False)

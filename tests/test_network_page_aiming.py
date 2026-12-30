@@ -8,6 +8,7 @@ refuse and name what was seen, and the clock is reported rather than assumed.  A
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 from harness.workflows.base import WorkflowResult
 from workflows.cosmic_settings import network_page
@@ -72,8 +73,18 @@ LAB_LIST = words((300, "System76 Connected"), (340, "TestNetFront 100"),
                  (380, "TP-Link_IoT_CC56 90"), (420, "TestNet Rma 2.4 80"))
 
 
-def patched(monkeypatch, wf: FakeWorkflow) -> None:
-    """Replace the two things that need a real screen: reading words off a frame, and diffing two frames.
+#: The names on this lab's air, measured with `nmcli -t -f SSID dev wifi list` on 2026-12-30 - the same air the
+#: scripted rows below were read from.  Scripted, never asked: a pin that let `scan_neighbours()` through would read
+#: whatever radio the machine running the tests happens to be near, and report that as a fact about the product.
+#: (Measured on 2026-12-30 that was not hypothetical: this workstation sits on this lab's Wi-Fi, and an unscripted
+#: pin silently gained a real collision and lost an aim for reasons no reader could see in the file.)
+LAB_SCAN = ["System76", "NeighbourT20", "TestNet", "TestNetFront", "TestNetFront-2.4G", "TP-Link_IoT_CC56",
+            "TestNetFront-MLO", "TestNet Rma 2.4", "TestNet Other-6GHz", "TestNet Rma", "CBCI-FC98-2.4",
+            "TestNetFront-6G", "TestNetFront-5G", "xfinitywifi"]
+
+
+def patched(monkeypatch, wf: FakeWorkflow, *, scan: list[str] | None = None) -> None:
+    """Replace the three things that need a real box: reading words off a frame, diffing frames, and scanning.
 
     Saying which parts are stand-ins is the point.  These pins hold the **decision** - which row is aimed at, how
     many rows read as the name, what is reported about the timing - and a real page read with real timings is
@@ -82,6 +93,12 @@ def patched(monkeypatch, wf: FakeWorkflow) -> None:
     monkeypatch.setattr(network_page, "words_in_region", lambda frame, box, **kwargs: wf.words)
     monkeypatch.setattr(network_page, "effect_summary",
                         lambda before, after, aim, **kwargs: {"changed_pixels": 5000, "changed_at_aim": True})
+    names = LAB_SCAN if scan is None else scan
+    monkeypatch.setattr(network_page, "scan_neighbours", lambda **kwargs: list(names))
+    #: Recorded, not performed.  A missing network is now waited for - at least 12 reads, 5 s apart, up to the
+    #: caller's budget - and a pin that really slept through that would be slow **and** blind to the rule; these pins
+    #: judge the decisions, and the waiting is pinned by name and count in `TestWaitingForANetworkToAppear`.
+    monkeypatch.setattr(network_page.time, "sleep", lambda seconds: None)
 
 
 class TestThePageIsTwoLevelsDeep:
@@ -206,11 +223,26 @@ class TestTheAimIsOneRowOrNoClick:
         assert len(wf.clicks) == network_page.LOCATE_ATTEMPTS, \
             "each attempt re-reads and re-aims; a stale point is not reused"
 
+    def test_a_row_that_is_a_different_band_s_name_is_not_aimed_at(self, monkeypatch):
+        """`TestNet Rma 2.4` is its own SSID on this air, and this card row is that one, not `TestNet Rma`.
+
+        Refusing here is not caution for its own sake: nmcli lists `TestNet Rma` and `TestNet Rma 2.4` as two names,
+        so clicking the second row after being asked for the first joins a network the hub did not name.  The row
+        rule can see the row; only the scan says the leftover `2.4` is the rest of a real name rather than a signal
+        reading.
+        """
+        wf = FakeWorkflow(LAB_LIST)
+        patched(monkeypatch, wf)
+        result = network_page.aim_row(wf, "TestNet Rma", item_id="network.one")
+        assert not result.success, "the 2.4 row was aimed at as if it were the plain name"
+        attempts = result.data["attempts"]
+        assert attempts and attempts[0].get("spilled"), result.data
+
     def test_the_age_of_the_frame_is_reported_beside_the_aim_time(self, monkeypatch):
         """The point of the 2 s budget is staleness, and a report that hides it would let a wrong aim look fine."""
         wf = FakeWorkflow(LAB_LIST)
         patched(monkeypatch, wf)
-        result = network_page.aim_row(wf, "TestNet Rma", item_id="network.one")
+        result = network_page.aim_row(wf, "TestNetFront", item_id="network.one")
         assert result.success, result.summary
         assert "frame_age_ms" in result.data and "aim_ms" in result.data, result.data
 
@@ -293,3 +325,162 @@ class TestASecretLeavesNoTraceInTheReport:
         monkeypatch.setattr(network_page, "type_text", explode)
         result = network_page.type_secret(FakeWorkflow([]), "", item_id="network.one")
         assert not result.success
+
+
+class TestWaitingForANetworkToAppear:
+    """A network that is not on the card is waited for: 5 seconds between reads, at least 12 reads, 5 minutes at most.
+
+    The caller's decision, recorded on 2026-12-30: the automated test may spend **up to five minutes** detecting the
+    network, and it must try at least twelve times with five seconds between tries.  Both halves are needed, and the
+    measurements say why.  `Visible networks` is seen empty for minutes at a time while the radio stays connected, and
+    it refills with no input; and the join half of checklist item 1 asks for the network this run **just forgot**, so
+    its row is legitimately gone for a while.  A single read that misses the name and reports it absent is the harness
+    being impatient, and that reads to a reviewer as the product not showing a network.
+
+    The wait spends reads, never clicks: no rescan trigger has been measured on this page, and a click into a
+    half-drawn card is a guess at a control - on this page, a control that can disconnect the wrong network.
+    """
+
+    #: Words for a card that shows the lab's other networks and never the one being asked for.
+    ABSENT = words((300, "TestNetFront 100"), (340, "TestNet 90"), (380, "TP-Link_IoT_CC56 80"))
+
+    def _hunted(self, monkeypatch, *, after: list, appears_after: int = 10 ** 6, scan: list[str] | None = None):
+        """A page whose rows change after a number of reads, with the waits recorded rather than slept.
+
+        The scripted scan is part of this helper on purpose: these pins drive the same row verbs as the rest of the
+        file, and an unscripted scan would read the radio of whatever machine runs them.
+        """
+        wf = FakeWorkflow([])
+        reads = {"n": 0}
+        slept: list[float] = []
+
+        def fake_words(frame, box, **kwargs):
+            reads["n"] += 1
+            return self.ABSENT if reads["n"] <= appears_after else after
+
+        monkeypatch.setattr(network_page, "words_in_region", fake_words)
+        monkeypatch.setattr(network_page, "effect_summary",
+                            lambda before, after_, aim, **kwargs: {"changed_pixels": 5000, "changed_at_aim": True})
+        monkeypatch.setattr(network_page, "scan_neighbours", lambda **kwargs: list(LAB_SCAN if scan is None else scan))
+        monkeypatch.setattr(network_page.time, "sleep", lambda seconds: slept.append(seconds))
+        return wf, reads, slept
+
+    def test_the_rule_itself_is_pinned_to_the_numbers_the_caller_gave(self):
+        """12 reads, 5 seconds apart, 5 minutes at most - written down so changing it is a decision, not a drift."""
+        assert network_page.NOT_FOUND_READS == 12, network_page.NOT_FOUND_READS
+        assert network_page.NOT_FOUND_WAIT_S == 5.0, network_page.NOT_FOUND_WAIT_S
+        assert network_page.DETECT_BUDGET_S == 300.0, network_page.DETECT_BUDGET_S
+        #: The blank card is the same rule, because an empty list is the extreme case of the network not being there.
+        assert (network_page.BLANK_REREADS, network_page.BLANK_WAIT_S) == (network_page.NOT_FOUND_READS,
+                                                                          network_page.NOT_FOUND_WAIT_S)
+
+    def test_a_name_that_never_appears_is_read_at_least_twelve_times(self, monkeypatch):
+        wf, reads, slept = self._hunted(monkeypatch, after=self.ABSENT)
+        result = network_page.aim_row(wf, "System76", item_id="network.one")
+        assert not result.success, result.summary
+        hunts = [entry for entry in result.data["attempts"] if entry.get("hunt")]
+        assert hunts, result.data["attempts"]
+        waited = hunts[-1]
+        assert waited["reads"] >= network_page.NOT_FOUND_READS, (
+            f"the hunt read the card {waited['reads']} times; the rule is at least {network_page.NOT_FOUND_READS}")
+        assert slept and set(slept) == {network_page.NOT_FOUND_WAIT_S}, slept
+        #: One fewer wait than read: the last read is followed by the refusal, not by another five seconds of nothing.
+        assert len(slept) == waited["reads"] - 1, f"waits and reads must interleave: {slept}"
+        assert reads["n"] >= waited["reads"], "the record claims reads the page never saw"
+
+    def test_the_hunt_runs_to_the_five_minute_ceiling_and_not_past_it(self, monkeypatch):
+        """The floor is 12 reads; the ceiling is the caller's budget, and with 5 s waits that is the binding limit."""
+        wf, reads, slept = self._hunted(monkeypatch, after=self.ABSENT)
+        result = network_page.aim_row(wf, "System76", item_id="network.one")
+        hunts = [entry for entry in result.data["attempts"] if entry.get("hunt")]
+        ceiling = int(network_page.DETECT_BUDGET_S // network_page.NOT_FOUND_WAIT_S) + 1
+        assert hunts[-1]["reads"] == ceiling, (
+            f"{hunts[-1]['reads']} hunt reads: it either stopped at the {network_page.NOT_FOUND_READS}-read floor "
+            f"instead of using the budget, or ran past the budget (ceiling {ceiling})")
+        assert len(slept) == ceiling - 1, slept
+
+    def test_the_floor_still_holds_when_the_clock_runs_past_the_budget(self, monkeypatch):
+        """Reads are expensive here (30 s each), so the budget is spent long before 12 reads: the floor decides.
+
+        This is the pin that separates the two numbers.  A rule that only obeyed the budget would keep reading with no
+        wait between reads once five minutes had gone - 61 reads of a card that is not filling in, which is a busy loop
+        against OCR, not patience.  A rule that only obeyed the budget would also stop at 10 reads and report the
+        network absent.  The floor says: twelve reads, each one still separated by the five seconds.
+        """
+        wf, reads, slept = self._hunted(monkeypatch, after=self.ABSENT)
+        steps = {"t": 0.0}
+
+        def clock():
+            return steps["t"]
+
+        def fake_sleep(seconds):
+            slept.append(seconds)
+            steps["t"] += seconds + 25.0     #: reading the card is not free: OCR is measured at seconds per read
+
+        monkeypatch.setattr(network_page.time, "sleep", fake_sleep)
+        seen = network_page.wait_for_row(wf, "System76", item_id="network.one", clock=clock)
+        assert seen["found"] is False, seen
+        assert seen["reads"] == network_page.NOT_FOUND_READS, (
+            f"{seen['reads']} reads: the budget was spent, so the floor should have decided - and a count above it "
+            f"means reads were being fired with no wait between them")
+        assert len(slept) == seen["reads"] - 1, f"every pair of reads still needs its wait between it: {slept}"
+        assert set(slept) == {network_page.NOT_FOUND_WAIT_S}, slept
+        #: Waiting for the floor costs time, and this is the honest record of it: the hunt ran past the budget by the
+        #: last wait, and says so rather than pretending it stopped at five minutes.
+        assert seen["elapsed_s"] >= network_page.DETECT_BUDGET_S, seen
+        assert seen["elapsed_s"] < network_page.DETECT_BUDGET_S + 40.0, (
+            f"the hunt ran {seen['elapsed_s']}s, well past the {network_page.DETECT_BUDGET_S}s ceiling")
+
+    def test_a_row_that_arrives_late_is_aimed_at_without_starting_over(self, monkeypatch):
+        """The wait is not a reset: the read that finally shows the network is the read the aim uses."""
+        card = words((300, "System76 Connect"), (340, "TestNetFront 100"))
+        wf, reads, slept = self._hunted(monkeypatch, after=card, appears_after=9)
+        result = network_page.aim_row(wf, "System76", item_id="network.one")
+        assert result.success, result.summary
+        #: A success still says what it cost: nine hunt reads and forty seconds of waiting, so the aim is not
+        #: mistaken for a card that showed the network at once.
+        assert result.data["hunt_reads"] == 9, result.data
+        assert result.data["waited_s"] == 40.0, result.data
+        assert reads["n"] == 10, f"it kept reading after the row appeared: {reads['n']} reads"
+        assert wf.clicks, "the row that finally appeared was not clicked"
+
+    def test_the_wait_never_clicks_anything(self, monkeypatch):
+        """Every attempt is a read.  On this page a click is a control, and the card may be half drawn."""
+        wf, reads, slept = self._hunted(monkeypatch, after=self.ABSENT)
+        network_page.aim_row(wf, "System76", item_id="network.one")
+        assert wf.clicks == [], f"the hunt clicked while waiting: {wf.clicks}"
+
+    def test_the_refusal_says_how_long_it_waited_and_how_many_times_it_read(self, monkeypatch):
+        """Otherwise a refusal reads as "the network is not there" whichever way it was arrived at."""
+        wf, reads, slept = self._hunted(monkeypatch, after=self.ABSENT)
+        result = network_page.aim_row(wf, "System76", item_id="network.one")
+        summary = result.summary
+        assert str(network_page.NOT_FOUND_READS) in summary or "reads" in summary, summary
+        hunt = [entry for entry in result.data["attempts"] if entry.get("hunt")]
+        assert hunt and hunt[-1]["reads"] >= network_page.NOT_FOUND_READS, result.data["attempts"]
+        assert hunt[-1]["waited_s"] > 0.0, hunt[-1]
+
+    def test_a_page_that_cannot_be_read_is_not_hunted(self, monkeypatch):
+        """"I could not read it" is not "it is not there", and waiting on it turns one fault into five minutes."""
+        class Screenless(FakeWorkflow):
+            def _shoot(self, item_id, phase, step, *, evidence=False, region=None):
+                return None, None
+
+        wf, reads, slept = self._hunted(monkeypatch, after=self.ABSENT)
+        wf = Screenless([])
+        monkeypatch.setattr(network_page, "words_in_region", lambda frame, box, **kwargs: self.ABSENT)
+        seen = network_page.wait_for_row(wf, "System76", item_id="network.one")
+        assert seen["found"] is False and seen.get("unreadable") is True, seen
+        assert seen["reads"] == 1, f"an unread page was re-read {seen['reads']} times"
+        assert slept == [], slept
+
+    def test_the_join_half_waits_for_the_network_it_just_forgot(self, monkeypatch):
+        """After a forget the row is gone for a real while, and the join must wait rather than report it missing."""
+        joined = words((300, "System76 Connect"), (340, "TestNetFront 100"))
+        wf, reads, slept = self._hunted(monkeypatch, after=joined, appears_after=7)
+        monkeypatch.setattr(network_page, "type_secret",
+                            lambda workflow, text, **kwargs: SimpleNamespace(data={"typed": True}, summary="typed"))
+        report = network_page.reconnect_row(wf, "System76", "abcdefghij", item_id="network.forget_and_join_again")
+        assert report["clicked"], report
+        assert reads["n"] >= 8, f"the join did not wait for the forgotten row: {reads['n']} reads"
+        assert len(slept) >= 7, slept

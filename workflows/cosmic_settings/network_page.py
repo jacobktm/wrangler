@@ -20,6 +20,12 @@ The rules, and the measurement behind each:
 * **Ambiguity is a refusal.**  If more than one row reads as the network name, nothing is clicked.  `System76` is a
   substring of `TestNetFront` flattened, and the lab's scan contains both: picking one would be a guess about
   which network the verdict is about.
+* **A row's leftovers are checked against the box's own scan.**  Token-boundary matching cannot see that
+  `TestNetFront Connect` - the QA access point's name with a space OCR put inside it - is a different network:
+  the wanted name is one whole token there, so the row matches perfectly.  Only the box knows what else is on its air,
+  so `find_rows(..., neighbours=)` drops a row whose leftovers begin another listed name.  Measured reason,
+  2026-12-30: a `Connect` aimed at the lab's `System76` joined `TestNetFront`, which is in that same scan at the
+  same signal and takes the same passphrase, so the join *succeeded*.
 * **The password dialog names nothing.**  The person driving the box reported that the dialog gives no indication of
   which network it belongs to, so both frames - the row that was clicked, and the dialog that followed - are archived
   as evidence, with the aim and the row's words in a detection record beside them.  That pair is the only record of
@@ -42,7 +48,12 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from harness.cosmic.network import row_match_kind, row_reads_as, same_name
+from harness.cosmic.network import name_spill, row_match_kind, row_reads_as, same_name, visible
+
+#: How long a neighbour-name scan stays usable.  Names are not signal readings: what the box can hear changes on
+#: the scale of minutes, while a page action needs it two or three times inside a second.
+SCAN_CACHE_S = 5.0
+_SCAN_CACHE: dict[str, tuple[float, list[str]]] = {}
 from harness.cosmic.rows import content_box, control_aim, effect_summary, looks_like_hover
 from harness.cosmic.state import active_page
 from harness.dotool import key, type_text
@@ -66,6 +77,25 @@ LOCATE_ATTEMPTS = 3
 #: **leftmost word of the row** - the network's own name - so a Forget or Connect button sitting at the row's right
 #: edge is never what gets clicked.  `press_word` is the verb for the cases where the button is the target.
 ACTION_WORDS = ("forget", "connect", "disconnect", "cancel", "hidden", "hotspot", "vpn")
+#: How many times the card is re-read, and how long between reads, when the network this item names is **not on it**.
+#: The rule is the lab's: wait 5 seconds and retry at least 12 times before concluding the network is absent.  That is
+#: not caution for its own sake - the two measurements that make it necessary are that `Visible networks` is sometimes
+#: empty for minutes while the radio stays connected and refills by itself, and that the join half of checklist item 1
+#: asks for a network that was **just forgotten**, so its row is legitimately missing for a while after the forget.
+#: A single read that misses it is the harness being impatient, and reporting that as the product not showing a
+#: network is the mistake this budget exists to prevent.
+NOT_FOUND_READS = 12
+NOT_FOUND_WAIT_S = 5.0
+#: The ceiling on the same wait: 12 reads at 5 s is the **floor**, and the caller's decision is that up to five
+#: minutes may be spent detecting the network at all.  Both numbers matter and neither is the other: 12 reads is what
+#: a fast answer must not shortcut, and 300 s is what a hopeless one must not exceed, so the hunt runs until it has
+#: read at least `NOT_FOUND_READS` times **and** the budget has run out.  A 60-second hunt that reported "the network
+#: is not there" on a card that was still scanning would be the harness being impatient; a hunt with no ceiling would
+#: turn a missing network into a hung run, and a hung run reports nothing at all.
+DETECT_BUDGET_S = 300.0
+#: The blank-card wait is the same rule, because an empty list is the extreme case of the network not being there.
+#: (These two pairs are separate names on purpose: the numbers agree today, and "the whole card is empty" and "the
+#: card has rows but not this one" are still different findings in a report.)
 #: How long the list is scrolled for when the network is not readable on the first read.  Eleven BSS on the lab's
 #: scan, one screenful of rows, so a handful of notches is the measured shape of "below the fold" here.
 MAX_SCROLLS = 6
@@ -143,8 +173,8 @@ NETWORK_SCAN_WORDS = ("networks", "hidden", "add network")
 #: seen in the bundles: `Visible networks` is sometimes empty for minutes while the radio stays connected, and the
 #: list comes back by itself.  This is why a refusal on a blank card must never be reported as the product failing to
 #: show a network - and why waiting is the fix, with no rescanning trigger invented (none is measured).
-BLANK_REREADS = 5
-BLANK_WAIT_S = 3.0
+BLANK_REREADS = NOT_FOUND_READS
+BLANK_WAIT_S = NOT_FOUND_WAIT_S
 
 
 def list_is_blank(rows: list[dict[str, Any]], *, networks: tuple[str, ...] = NETWORK_SCAN_WORDS) -> tuple[bool, str]:
@@ -164,9 +194,108 @@ def list_is_blank(rows: list[dict[str, Any]], *, networks: tuple[str, ...] = NET
     return True, f"{headings[0]!r} is on screen with no network rows under it"
 
 
+def _refusal_note(ssid: str, history: list[dict[str, Any]]) -> str:
+    """One sentence saying **which** refusal this was, from the reads that produced it.
+
+    Four different states end up here and a reader must not have to reconstruct which one from a list of attempts:
+    the page could not be read at all, the card was blank, rows read as the name but each completed a neighbour's
+    name, or the name was simply not on the card after the whole wait.  The first three are findings about the rig or
+    about a name collision; only the last is a statement about the network, and even that one is only safe because the
+    wait happened first.
+    """
+    unread = [entry for entry in history if entry.get("unreadable")]
+    if unread:
+        return (f"{ssid!r}: the page could not be read ({unread[0].get('note') or 'no frame'}); nothing is concluded "
+                "about the network, because an unreadable page is not an empty one")
+    hunts = [entry for entry in history if entry.get("hunt")]
+    last = hunts[-1] if hunts else {}
+    reads, waited = last.get("reads", 0), last.get("waited_s", 0.0)
+    if last.get("blank_list"):
+        return (f"{ssid!r}: `Visible networks` was blank over {reads} reads and {waited}s of waiting, which is a card "
+                "that has not filled in yet and not a network that is absent")
+    declined = [row for entry in hunts for row in (entry.get("spilled") or [])]
+    if declined and not any(entry.get("found") for entry in hunts):
+        names = ", ".join(sorted({row["is"] for row in declined}))
+        return (f"{ssid!r}: the {len(declined)} row(s) that read as it each complete another name in this box's scan "
+                f"({names}), so the card is showing those networks rather than this one")
+    return (f"{ssid!r}: not readable on this card after {reads} reads over {waited}s of waiting")
+
+
+def wait_for_row(workflow, ssid: str, *, item_id: str, neighbours: list[str] | None = None,
+                 tries: int = NOT_FOUND_READS, wait_s: float = NOT_FOUND_WAIT_S,
+                 budget_s: float = DETECT_BUDGET_S, clock=time.monotonic,
+                 history: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Re-read the card until the named network appears on it, touching nothing, within the lab's budget.
+
+    The only action is reading.  That is the measurement: this card fills in and rescans by itself, and every way of
+    hurryng it that was tried - scrolling a half-drawn card, clicking a kebab that may already be open - risks a
+    control rather than producing a network.  The wait is between reads, never after the last one, so the budget is
+    `tries` reads and `tries - 1` waits.
+
+    A row is only "found" if it survives the neighbour rule, and rows declined for naming a neighbour are reported:
+    "the card shows a network with a similar name" and "the card shows nothing like it" lead to different next steps.
+    """
+    #: The number of reads is the larger of the floor and whatever fits the budget: 12 at 5 s is a minute, and the
+    #: caller allows five, so a hunt that finds nothing runs to the budget rather than to the floor.
+    attempts = max(tries, int(budget_s // max(wait_s, 0.001)) + 1)
+    started = clock()
+    seen: dict[str, Any] = {"reads": 0, "waited_s": 0.0, "found": False, "spilled": [], "rows": [],
+                            "budget_s": budget_s, "floor_reads": tries}
+    for attempt in range(attempts):
+        read = read_rows(workflow, item_id=item_id, ssid=ssid, scroll=False)
+        if read.get("readable") is False:
+            #: Not "the network is missing" and not "the list is blank": the page itself could not be read, and no
+            #: amount of re-reading within the budget is evidence about the network.  Stopping here and saying so is
+            #: the honest answer; spending five minutes producing nothing but a slower refusal is not.
+            seen.update({"unreadable": True, "reads": attempt + 1, "state": read.get("note", "")})
+            if history is not None:
+                history.append({"attempt": attempt, "hunt": True, "located": False, "unreadable": True,
+                                "rows_seen": [], "spilled": [], "blank_list": "",
+                                "note": read.get("note", "the page was not read"),
+                                "reads": seen["reads"], "waited_s": seen["waited_s"]})
+            return seen
+        listed = scan_neighbours() if neighbours is None else neighbours
+        hits = find_rows(read["rows"], ssid, neighbours=listed)
+        declined = [{"row": row["text"], "is": row["spills"]} for row in read["rows"] if row.get("spills")]
+        blank, why = list_is_blank(read["rows"])
+        seen.update({"reads": attempt + 1, "spilled": declined, "rows": [row["text"] for row in read["rows"]][:12],
+                     "blank": blank, "state": why, "scan_neighbours": len(listed)})
+        if history is not None:
+            #: The same evidence keys the caller's own attempt entries use (`attempt`, `rows_seen`, `note`), so a
+            #: reader of a refusal does not have to know which lines came from the hunt and which from the aim: every
+            #: line says what was on the card and what was made of it.
+            history.append({"attempt": attempt, "hunt": True, "located": False,
+                            "rows_seen": seen["rows"], "spilled": seen["spilled"],
+                            "scan_neighbours": seen["scan_neighbours"], "blank_list": why,
+                            "note": read.get("note", "") or (f"{ssid!r} not readable on this card"),
+                            "reads": seen["reads"], "waited_s": seen["waited_s"]})
+        if hits:
+            seen["found"] = True
+            seen["read"] = read
+            return seen
+        #: Wait while either rule still holds: fewer than the minimum reads, or the budget not yet spent.  Both spent
+        #: ends the hunt, so the floor cannot be padded out with reads fired back-to-back against OCR - the budget is
+        #: the ceiling on the wait, and the floor is the minimum number of **separated** reads.
+        #: Two properties, and one condition gives both.  `attempt + 1 < attempts` keeps the wait from following the
+        #: last read - there is no read after it, so the run would just sit for five seconds.  The floor-or-budget test
+        #: keeps it from firing reads back-to-back once the budget is spent: the floor is a minimum of **separated**
+        #: reads, and a busy loop against OCR is patience pretending.
+        if attempt + 1 < attempts and (attempt + 1 < tries or clock() - started < budget_s):
+            time.sleep(wait_s)
+            seen["waited_s"] = round(seen["waited_s"] + wait_s, 1)
+        else:
+            seen["stopped_by"] = "budget" if attempt + 1 >= tries and clock() - started >= budget_s else (
+                "read-bound" if attempt + 1 >= attempts else "floor")
+            break
+    seen["read"] = None
+    seen["elapsed_s"] = round(clock() - started, 1)
+    seen["reads"] = attempt + 1
+    return seen
+
+
 def wait_for_network_list(workflow, *, item_id: str, tries: int = BLANK_REREADS,
-                          wait_s: float = BLANK_WAIT_S, reads: list[dict[str, Any]] | None = None,
-                          ) -> dict[str, Any]:
+                          wait_s: float = BLANK_WAIT_S, budget_s: float = DETECT_BUDGET_S,
+                          clock=time.monotonic, reads: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Wait for `Visible networks` to fill in, without touching anything.
 
     The only action is reading, which is what the measurement says is enough: the list returns on its own.  Scrolling
@@ -174,20 +303,39 @@ def wait_for_network_list(workflow, *, item_id: str, tries: int = BLANK_REREADS,
     Each read is kept in `reads` (a caller's list) so a bundle shows the blank spell's length rather than its
     existence being argued about afterwards.
     """
-    seen: dict[str, Any] = {"blank_reads": 0, "waited_s": 0.0, "state": ""}
-    for attempt in range(tries):
+    attempts = max(tries, int(budget_s // max(wait_s, 0.001)) + 1)
+    started = clock()
+    seen: dict[str, Any] = {"blank_reads": 0, "waited_s": 0.0, "state": "", "budget_s": budget_s,
+                            "floor_reads": tries}
+    for attempt in range(attempts):
         read = read_rows(workflow, item_id=item_id, scroll=False)
+        if read.get("readable") is False:
+            #: Same rule as :func:`wait_for_row`: an unreadable page is not a blank list, and waiting on it is not
+            #: evidence about the networks.
+            seen.update({"unreadable": True, "blank_reads": attempt + 1, "state": read.get("note", ""),
+                         "filled": False})
+            if reads is not None:
+                reads.append({"attempt": attempt, "hunt": True, "unreadable": True,
+                              "note": read.get("note", ""), "blank_reads": attempt + 1})
+            return seen
         blank, why = list_is_blank(read["rows"])
         seen.update({"blank_reads": attempt + 1, "state": why})
         if reads is not None:
-            reads.append({"attempt": attempt, "blank": blank, "state": why, "box": read.get("box")})
+            reads.append({"attempt": attempt, "hunt": True, "blank": blank, "state": why,
+                          "box": read.get("box"), "blank_reads": attempt + 1,
+                          "rows_seen": [row["text"] for row in read["rows"]][:12], "note": read.get("note", "")})
         if not blank:
             seen["filled"] = True
             return seen
         seen["filled"] = False
-        if attempt + 1 < tries:
+        if attempt + 1 < attempts and (attempt + 1 < tries or clock() - started < budget_s):
             time.sleep(wait_s)
             seen["waited_s"] = round(seen["waited_s"] + wait_s, 1)
+        else:
+            seen["stopped_by"] = ("budget" if attempt + 1 >= tries else "floor")
+            break
+    seen["elapsed_s"] = round(clock() - started, 1)
+    seen["blank_reads"] = attempt + 1
     return seen
 
 
@@ -207,7 +355,8 @@ def open_row_menu(workflow, ssid: str, *, item_id: str) -> WorkflowResult:
     blank_waits: list[dict[str, Any]] = []
     for attempt in range(MENU_CLICKS):
         read = read_rows(workflow, item_id=item_id, ssid=ssid, scroll=(attempt == 0))
-        hits = find_rows(read["rows"], ssid)
+        neighbours = scan_neighbours()
+        hits = find_rows(read["rows"], ssid, neighbours=neighbours)
         blank, why = list_is_blank(read["rows"])
         if blank:
             #: Nothing is clicked into a card that has not finished scanning: the kebab column of a row that is not
@@ -220,10 +369,25 @@ def open_row_menu(workflow, ssid: str, *, item_id: str) -> WorkflowResult:
             if not waited["filled"]:
                 continue
             read = read_rows(workflow, item_id=item_id, ssid=ssid, scroll=False)
-            hits = find_rows(read["rows"], ssid)
+            hits = find_rows(read["rows"], ssid, neighbours=scan_neighbours())
+        if not hits and not blank:
+            #: Same rule as `aim_row`: a name missing from this card is waited for, not concluded on.  No kebab is
+            #: clicked while doing it - the clicks in this loop come only once a row has been identified.
+            waited = wait_for_row(workflow, ssid, item_id=item_id, neighbours=neighbours, history=history)
+            if waited["found"]:
+                read = waited["read"]
+                hits = find_rows(read["rows"], ssid, neighbours=neighbours)
         if len(hits) != 1:
+            #: Read off the rows, not off the hits: `_matching` leaves a declined row out of its answer but marks it,
+            #: and "0 rows read as X" about a card that showed one and declined it is the kind of sentence that sends
+            #: a reader chasing the wrong thing.
+            declined = [{"row": row["text"], "is": row["spills"]} for row in read["rows"] if row.get("spills")]
             history.append({"attempt": attempt, "rows": [{"text": row["text"], "y": row["y"]} for row in hits],
-                            "note": f"{len(hits)} rows read as {ssid!r}"})
+                            "spilled": declined, "scan_neighbours": len(neighbours),
+                            "note": (f"{len(hits)} rows read as {ssid!r}"
+                                     + (f", and {len(declined)} more read as it but complete another name in this box's "
+                                        f"scan ({', '.join(sorted({row['is'] for row in declined}))}), so they are "
+                                        "those networks" if declined else ""))})
             continue
         row = hits[0]
         x, how = kebab_column(read["rows"], workflow.window)
@@ -249,9 +413,9 @@ def open_row_menu(workflow, ssid: str, *, item_id: str) -> WorkflowResult:
             summary = (f"{ssid!r}'s row menu: {', '.join(sorted(items))} (kebab at {[x, y]}, from {how})")
             return WorkflowResult(True, item_id, summary, record)
     report = {"ssid": ssid, "attempts": history, "blank_waits": blank_waits,
-              "note": f"no row menu readable for {ssid!r}: no item is clickable, and nothing was pressed.  If any "
-                      "attempt says `blank_list`, the card had no networks on it - the list is often empty for a "
-                      "while and fills in by itself, which is not the network being absent."}
+              "note": (_refusal_note(ssid, history) + ": no item is clickable, and nothing was pressed.  If any "
+                       "attempt says `blank_list`, the card had no networks on it - the list is often empty for a "
+                       "while and fills in by itself, which is not the network being absent.")}
     if workflow.artifacts is not None:
         workflow.artifacts.save_detection(item_id, "detect", report, step="row-menu-refused")
     return WorkflowResult(False, item_id, f"{ssid!r}: its row menu could not be read", report)
@@ -564,13 +728,17 @@ def read_rows(workflow, *, item_id: str, ssid: str = "", region: list[int] | Non
     """
     frame, _ = workflow._shoot(item_id, "detect", "network-page")
     if frame is None or not workflow.window:
-        return {"rows": [], "note": "no frame or no window: the page was not read, which is not the same as empty"}
+        #: `readable` is the flag the waiting rules read: a page that could not be captured must not be re-read a
+        #: hundred times as if it were a list still filling in.  "I could not read it" and "there is nothing here" are
+        #: different sentences, and the difference decides whether waiting can help.
+        return {"rows": [], "readable": False,
+                "note": "no frame or no window: the page was not read, which is not the same as empty"}
     box = region or content_box(workflow.window)
     started = time.monotonic()
     try:
         words = words_in_region(frame, box)
     except OcrUnavailable as error:
-        return {"rows": [], "note": f"cannot read the page: {error}", "box": box}
+        return {"rows": [], "readable": False, "note": f"cannot read the page: {error}", "box": box}
     ocr_ms = int((time.monotonic() - started) * 1000)
     rows = _group(words)
     scrolls = 0
@@ -588,12 +756,12 @@ def read_rows(workflow, *, item_id: str, ssid: str = "", region: list[int] | Non
                             "scrolls": scrolls}
                 rows = _group(words)
     return {"rows": rows, "box": box, "words": len(words), "ocr_ms": ocr_ms, "scrolls": scrolls,
-            "text": " ".join(word.word for word in words)[:800]}
+            "readable": True, "text": " ".join(word.word for word in words)[:800]}
 
 
-def find_rows(rows: list[dict], ssid: str) -> list[dict]:
+def find_rows(rows: list[dict], ssid: str, *, neighbours: list[str] | None = None) -> list[dict]:
     """The rows that read as this network name.  More than one is a refusal the caller has to handle."""
-    return _matching(rows, ssid)
+    return _matching(rows, ssid, neighbours=neighbours)
 
 
 def aim_row(workflow, ssid: str, *, item_id: str, attempts: int = LOCATE_ATTEMPTS,
@@ -607,13 +775,38 @@ def aim_row(workflow, ssid: str, *, item_id: str, attempts: int = LOCATE_ATTEMPT
     history: list[dict[str, Any]] = []
     for attempt in range(max(1, attempts)):
         read = read_rows(workflow, item_id=item_id, ssid=ssid, scroll=(attempt == 0))
-        hits = find_rows(read["rows"], ssid)
+        neighbours = scan_neighbours()
+        hits = find_rows(read["rows"], ssid, neighbours=neighbours)
+        #: Rows that read as the name and were dropped for completing another scanned name.  Recorded rather than
+        #: discarded, because "the name is not on this card" and "the card shows a network with a similar name" are
+        #: different findings, and only the second one tells a reader the item is worth running again.
+        spilled = [{"row": row["text"], "is": row["spills"]} for row in read["rows"] if row.get("spills")]
         if not hits:
-            history.append({"attempt": attempt, "located": False, "scrolls": read.get("scrolls", 0),
-                            "rows_seen": [row["text"] for row in read["rows"]][:30], "note": read.get("note", "")})
+            #: Not on the card.  Before anything is concluded, this is waited for: the list is measured to fill in and
+            #: rescan by itself, so a row missing from one read says nothing about the network.  The hunt does the
+            #: waiting and the re-reading; it does not click, because no rescan trigger has been measured here and a
+            #: click on a half-drawn card is a guess at a control.
+            waited = wait_for_row(workflow, ssid, item_id=item_id, neighbours=neighbours, history=history)
+            if waited["found"]:
+                read, neighbours = waited["read"], (neighbours or scan_neighbours())
+                hits = find_rows(read["rows"], ssid, neighbours=neighbours)
+                spilled = [{"row": row["text"], "is": row["spills"]} for row in read["rows"] if row.get("spills")]
+            else:
+                history.append({"attempt": attempt, "located": False, "scrolls": read.get("scrolls", 0),
+                                "spilled": waited["spilled"] or spilled, "scan_neighbours": len(neighbours),
+                                "waited_reads": waited["reads"], "waited_s": waited["waited_s"],
+                                "rows_seen": waited["rows"] or [row["text"] for row in read["rows"]][:30],
+                                "note": read.get("note", "") or (
+                                    f"the {len(spilled)} row(s) reading as {ssid!r} each complete another name in this "
+                                    f"box's scan ({', '.join(sorted({row['is'] for row in spilled}))}), so they are "
+                                    "those networks and not this one" if spilled else
+                                    f"{ssid!r} was not on the card after {waited['reads']} reads over "
+                                    f"{waited['waited_s']}s of waiting")})
+                break
+        if not hits:
             continue
         if len(hits) > 1:
-            history.append({"attempt": attempt, "ambiguous": True,
+            history.append({"attempt": attempt, "ambiguous": True, "spilled": spilled,
                             "rows": [{"text": row["text"], "y": row["y"]} for row in hits]})
             continue
         row = hits[0]
@@ -627,6 +820,14 @@ def aim_row(workflow, ssid: str, *, item_id: str, attempts: int = LOCATE_ATTEMPT
         effect = effect_summary(archived[0], after, aim) if archived[0] is not None and after is not None else {}
         record = {"attempt": attempt, "located": True, "ambiguous": False, "aim": list(aim),
                   "row_words": row["text"], "row_y": row["y"], "aim_ms": aim_ms,
+                  #: How much waiting this aim stands on.  A success that hides a five-minute hunt is a success whose
+                  #: evidence is a card read five minutes after the run asked for it, and the reader of the bundle has
+                  #: to be able to see that - it is also what tells them the row arrived late rather than instantly.
+                  "hunt_reads": sum(1 for entry in history if entry.get("hunt")),
+                  #: `max`, not `sum`: each hunt entry carries the wait spent **so far** in that hunt, so adding them
+                  #: would report minutes of waiting for a hunt that waited seconds.
+                  "waited_s": round(max((entry.get("waited_s", 0.0) for entry in history if entry.get("hunt")),
+                                        default=0.0), 1),
                   "row_carries_action": _carries_action(row),
                   "budget_s": budget_s, "within_budget": aim_ms <= budget_s * 1000,
                   "frame_age_ms": frame_age_ms, "scrolls": read.get("scrolls", 0),
@@ -644,7 +845,22 @@ def aim_row(workflow, ssid: str, *, item_id: str, attempts: int = LOCATE_ATTEMPT
               "note": "no single row read as that network: nothing was clicked"}
     if workflow.artifacts is not None:
         workflow.artifacts.save_detection(item_id, "detect", report, step="aim-row-refused")
-    return WorkflowResult(False, item_id, f"{ssid!r}: no unambiguous row on this page", report)
+    #: The summary is what the hub's run page shows, so it has to carry which refusal this was: "no unambiguous row"
+    #: reads as a card problem either way, while the note says whether the page was unread, the card was blank, the
+    #: rows were neighbours, or the name outlasted the whole wait.
+    return WorkflowResult(False, item_id, _refusal_note(ssid, history), report)
+
+
+def _connect_links(rows: list[dict[str, Any]], ssid: str,
+                   neighbours: list[str] | None = None) -> list[dict[str, Any]]:
+    """Every `Connect` word sitting in a row that reads as this network - rows that name a neighbour dropped.
+
+    Both halves of :func:`reconnect_row` need this, and they must be the **same** rule: a link found by the first read
+    and clicked by the second was aimed by whichever filter each one happened to apply.
+    """
+    return [{"row": row["text"], "link": list(entry.box), "spill": row.get("spills", "")}
+            for row in _matching(rows, ssid, neighbours=neighbours)
+            for entry in row["words"] if entry.word.lower() == "connect"]
 
 
 def reconnect_row(workflow, ssid: str, psk: str, *, item_id: str) -> dict[str, Any]:
@@ -679,28 +895,95 @@ def reconnect_row(workflow, ssid: str, psk: str, *, item_id: str) -> dict[str, A
         waited = wait_for_network_list(workflow, item_id=item_id, reads=blank_waits)
         if waited["filled"]:
             read = read_rows(workflow, item_id=item_id, ssid=ssid, scroll=False)
-    named = [row for row in read["rows"] if row_reads_as(row["text"], ssid)]
+    #: The names on this box's air, read right after the page was read.  This is the only thing that can tell a
+    #: decoration from a second half of a network name, and the join is the one click on this page whose wrong target
+    #: is not merely the wrong verdict but a new saved profile on a network nobody named.
+    neighbours = scan_neighbours()
+    #: Every row that reads as the name, **before** the neighbour check, so a refusal can say which of the two
+    #: happenings this is: the name is not on the card at all, or it is there and was declined for naming a neighbour.
+    named = _matching(read["rows"], ssid, neighbours=neighbours)
+    refused = [{"row": row["text"], "is": row["spills"]} for row in read["rows"] if row.get("spills")]
+    candidates = [{"row": row["text"], "link": list(entry.box)}
+                  for row in named for entry in row["words"] if entry.word.lower() == "connect"]
+    #: Carried into the success report too: what the rule declined on the way to the click that did happen.
+    spilled_from_first = refused
+    if not named and not refused:
+        #: The join half asks for the network this run **just forgot**, so its row being absent is expected for a
+        #: while, and waiting is the only honest response: the card rescans by itself.  `NOT_FOUND_READS` reads,
+        #: `NOT_FOUND_WAIT_S` apart, and no click while waiting.
+        hunted = wait_for_row(workflow, ssid, item_id=item_id, neighbours=neighbours, history=blank_waits)
+        if hunted["found"]:
+            read = hunted["read"]
+            named = _matching(read["rows"], ssid, neighbours=neighbours)
+            refused = [{"row": row["text"], "is": row["spills"]} for row in read["rows"] if row.get("spills")]
+            candidates = [{"row": row["text"], "link": list(entry.box)}
+                          for row in named for entry in row["words"] if entry.word.lower() == "connect"]
+        if not named and not refused:
+            return {"clicked": False, "blank_list": blank, "blank_waits": blank_waits, "spilled_rows": refused,
+                    "scan_neighbours": len(neighbours),
+                    "note": ((f"no row on this page reads as {ssid!r} after {hunted['reads']} reads over "
+                              f"{hunted['waited_s']}s of waiting") if not blank else
+                             f"the scan list is blank ({why}) and stayed blank after {hunted['reads']} reads over "
+                             f"{hunted['waited_s']}s: the network may well be there, the card simply is not showing "
+                             "anything yet"),
+                    "rows": [row["text"] for row in read["rows"]][:12]}
     if not named:
-        return {"clicked": False, "blank_list": blank, "blank_waits": blank_waits,
-                "note": (f"no row on this page reads as {ssid!r}" if not blank else
-                         f"the scan list is blank ({why}) and stayed blank after {BLANK_REREADS} more reads: the "
-                         "network may well be there, the card simply is not showing anything yet"),
+        #: Nothing kept, but rows *did* read as the name: they were declined for spelling a neighbour.  That is a
+        #: different sentence from "the name is not on this card", and the difference is what the reader acts on.
+        return {"clicked": False, "blank_list": blank, "blank_waits": blank_waits, "spilled_rows": refused,
+                "scan_neighbours": len(neighbours),
+                "note": f"{len(refused)} row(s) read as {ssid!r} but each also begins another name in this box's scan "
+                        f"({', '.join(sorted({row['is'] for row in refused}))}): clicking one would join that network",
                 "rows": [row["text"] for row in read["rows"]][:12]}
-    candidates = []
-    for row in named:
-        for entry in row["words"]:
-            if entry.word.lower() == "connect":
-                candidates.append({"row": row["text"], "link": list(entry.box)})
     if len(candidates) != 1:
-        return {"clicked": False, "candidates": candidates,
+        #: Zero here means the name is on the card and no `Connect` sits in its row - the connected network, or a
+        #: control the card has not drawn yet - which this sentence has always had to say.  Two or more is the
+        #: ambiguity the rule refuses outright.
+        return {"clicked": False, "candidates": candidates, "spilled_rows": refused,
+                "scan_neighbours": len(neighbours),
                 "note": f"{len(candidates)} `Connect` links share a row with {ssid!r}: clicking one would be a "
                         "guess about which network to join"}
 
     aim = control_aim(candidates[0]["link"])
+    #: A row on this card can move between the read that produced these coordinates and the click.  Measured on
+    #: 10.17.91.235 (26.04) on 2026-12-30: the visible list reordered before the click landed, the pointer's point was
+    #: another network's `Connect`, and the box joined that one - several networks in this lab take the same
+    #: passphrase, so the join succeeded.  A remembered coordinate on a moving list is a guess about which network to
+    #: join, so the list is read again here and the click uses the fresh coordinates.  If the fresh read no longer
+    #: shows exactly one `Connect` in this network's own row, nothing is clicked: the row is not where it was.
+    #: (`network.ensure_expected_network` catches the case that still slips through, and repairs it.)
+    fresh = read_rows(workflow, item_id=item_id, ssid=ssid, scroll=False)
+    fresh_neighbours = scan_neighbours()
+    #: Kept for the record: the rows that read as the name and were dropped for naming a neighbour, from **this**
+    #: read.  `_matching` marks a dropped row on the row itself and leaves it out of its answer, so the mark is read
+    #: back off the rows, not off the hits: a refusal that hides which row it declined leaves the reader to guess
+    #: whether the wanted network is on the page at all.
+    again = _connect_links(fresh["rows"], ssid, fresh_neighbours)
+    spilled = [{"row": row["text"], "is": row["spills"]} for row in fresh["rows"] if row.get("spills")]
+    shift: list[dict[str, Any]] = []
+    if len(again) != 1:
+        return {"clicked": False, "re_read": [row["text"] for row in fresh["rows"]][:12],
+                "spilled_rows": spilled,
+                "note": (f"the fresh read shows {len(again)} `Connect` links in {ssid!r}'s row, not one: the list "
+                         "moved under the first read, so clicking the remembered point would join whatever row "
+                         "sits there now")}
+    moved = again[0]["link"] != candidates[0]["link"]
+    if moved:
+        shift.append({"from": candidates[0]["link"], "to": again[0]["link"], "row": again[0]["row"]})
+        candidates = [{"row": again[0]["row"], "link": again[0]["link"]}]
+    aim = control_aim(candidates[0]["link"])
     clicked = workflow._click_frame(aim[0], aim[1], note=f"Connect on the row {candidates[0]['row']!r}",
                                     item_id=item_id)
     report = {"clicked": bool(clicked.get("commands")), "aim": list(aim), "row": candidates[0]["row"],
-              "click": clicked}
+              "list_moved_before_click": moved, "re_aim": shift, "click": clicked,
+              "scan_neighbours": len(neighbours), "spilled_rows": spilled_from_first}
+    if not neighbours:
+        #: Its own field, not the `note`: this report's note belongs to the typing step, and a statement that the guard
+        #: had nothing to check against must not be overwritten by a sentence about keystrokes.  A scan that named
+        #: nothing while the card shows networks is a scan that **failed**, not a page with no neighbours - so the
+        #: reader of this bundle has to be able to see that the neighbour check was unavailable, not that it passed.
+        report["unverified_join"] = ("the box's scan named no networks, so no row could be checked against its "
+                                     "neighbours: which network this joined is unverified")
     if not psk:
         report["note"] = ("no key is held for this network, so nothing was typed: the guard refuses the item "
                           "without one because forgetting a network deletes the profile that held its secret")
@@ -800,12 +1083,18 @@ def _group(words) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda row: row["y"])
 
 
-def _matching(rows: list[dict[str, Any]], ssid: str) -> list[dict[str, Any]]:
+def _matching(rows: list[dict[str, Any]], ssid: str, *, neighbours: list[str] | None = None) -> list[dict[str, Any]]:
     """Rows whose text reads as this network name.
 
     No filter for rows that also carry a button: the aim is the row's leftmost word, the name, so a `Forget` at the
     row's right edge is not what is clicked.  What *is* recorded is that the row carries one, because on this page a
     row with a button on it is the network that is currently connected - a fact the caller should see.
+
+    `neighbours` is this box's scan (the names NetworkManager can see).  Given, it also drops a row whose leftovers
+    spell **another** network's name - the OCR-split `TestNetFront Connect`, which matches the wanted name
+    perfectly token-for-token and is the QA access point next door.  That is not an abundance of caution: a `Connect`
+    there joins a different network, and in this lab a different network takes the same passphrase, so it succeeds.
+    Omitted, the rule is not applied and the caller is matching on the page alone; `scan_ssids()` is how to have it.
     """
     hits = []
     for row in rows:
@@ -815,8 +1104,37 @@ def _matching(rows: list[dict[str, Any]], ssid: str) -> list[dict[str, Any]]:
         kind = row_match_kind(row["text"], ssid)
         if kind:
             row["match"] = kind
+            if neighbours:
+                #: Recorded even for a row that is kept, so a bundle shows what the row was checked against.
+                row["neighbours"] = len(neighbours)
+                spilled = name_spill(row["text"], ssid, neighbours)
+                if spilled:
+                    row["spills"] = spilled
+                    continue
             hits.append(row)
     return hits
+
+
+def scan_neighbours(*, device: str = "", max_age_s: float = SCAN_CACHE_S) -> list[str]:
+    """This box's own list of the names on its air, for the row rule to check leftovers against.
+
+    Kept as its own function so a page read that cannot scan is visible in the report rather than silently matching on
+    OCR alone: a missing scan is no evidence about neighbours, and it is never evidence that there are none.
+
+    Briefly cached, because a page action reads the card two or three times and each scan is an `nmcli` round trip.
+    The cache is for **neighbour names** only, which change on the scale of minutes; anything that needs the current
+    signal ordering asks :func:`harness.cosmic.network.visible` directly, and the aim rules there still demand a fresh
+    screen.  An empty answer is never cached: the next caller should get another chance to ask.
+    """
+    key = device or "*"
+    now = time.monotonic()
+    stamp, names = _SCAN_CACHE.get(key, (0.0, []))
+    if names and now - stamp < max_age_s:
+        return names
+    names = [row["ssid"] for row in visible(device=device)["networks"]]
+    if names:
+        _SCAN_CACHE[key] = (now, names)
+    return names
 
 
 def _carries_action(row: dict[str, Any]) -> str:
