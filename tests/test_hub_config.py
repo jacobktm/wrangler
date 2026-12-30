@@ -463,3 +463,40 @@ class TestTheFileItself:
                                                                  "same snapshots")
         store.save_config({"llm": {"provider": "ollama", "ollama": {"REMOTE_OLLAMA_IP": "10.0.0.1"}}})
         assert store.load_config()["llm"]["provider"] == "ollama"
+
+
+class TestTheSavedProfileNameIsASetting:
+    """Which connection gets copied aside is something a person sets, not something the code guesses.
+
+    A profile's name is usually the network's name - it was on both lab boxes - but a connection can be saved under a
+    name of its own, and the copy that matters is the profile's.  Asking the hub keeps that a setting, and the field's
+    shape is the SSID rule because the name is used to build a filename on the box.
+    """
+
+    def test_a_profile_name_is_accepted_and_reaches_the_document(self):
+        document, errors = hubconfig.validate({"network.ssid": "System76", "network.psk": "abcdefghij",
+                                              "network.profile": "System76"})
+        assert errors == [], errors
+        assert document["network"]["profile"] == "System76", document
+
+    def test_leaving_it_blank_is_fine_because_the_network_name_is_the_fallback(self):
+        document, errors = hubconfig.validate({"network.ssid": "System76", "network.psk": "abcdefghij",
+                                              "network.profile": ""})
+        assert errors == [], errors
+        assert not document.get("network", {}).get("profile"), document
+
+    def test_a_name_that_could_become_a_path_is_refused(self):
+        """This one is not decoration: the name builds a filename inside a root-owned helper.
+
+        The page's `text` rule is what bites first here, and it is a different rule from the helper's - which is fine
+        as long as it is not **looser**, and `tests/test_network_item.py` pins that both validators refuse the same
+        names.  A connection name with a space in it would be refused by the page today; nothing in the lab has one,
+        and loosening this field is a decision to make knowingly, not by accident.
+        """
+        for name in ("../../etc/shadow", "a/b", "sys tem", "$HOME"):
+            _, errors = hubconfig.validate({"network.ssid": "System76", "network.psk": "abcdefghij",
+                                            "network.profile": name})
+            assert errors, (name, errors)
+        document, errors = hubconfig.validate({"network.ssid": "System76", "network.psk": "abcdefghij",
+                                               "network.profile": "System76"})
+        assert errors == [], errors

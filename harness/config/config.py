@@ -54,7 +54,12 @@ def login_config() -> dict:
 
 
 def network_config() -> dict:
-    """The Wi-Fi network this suite is allowed to disconnect from: `ssid`, `psk`, and maybe `interface`.
+    """The Wi-Fi network this suite is allowed to disconnect from: `ssid`, `psk`, maybe `interface`, `profile`.
+
+    Every value here comes from the hub's settings page.  Nothing in this repository carries a network's key: the
+    item reads what a person entered, and refuses the item outright when they have not entered it.  That is also why
+    the password a GUI join has to type is never written into a test file - it is the same `network.psk` the rejoin
+    ladder hands to `nmcli --ask`, from the same place.
 
     These three arrive from the hub (`hub/config.py`'s `network.*` fields, delivered in the usual 0600 settings
     push) and are never invented here, because none of them is answerable on the box.  Measured 2026-12-29:
@@ -67,7 +72,7 @@ def network_config() -> dict:
     a pass or a pass that never happened.
     """
     return {key: str(value) for key, value in sorted(section("network").items())
-            if key in ("ssid", "psk", "interface") and str(value or "")}
+            if key in ("ssid", "psk", "interface", "profile") and str(value or "")}
 
 
 def debug_artifacts() -> bool:

@@ -41,10 +41,12 @@ from typing import Any
 
 from harness.config.config import network_config
 from harness.cosmic.launch import USER_MANAGER_PREFIX
-from harness.cosmic.reach import ALLOW_WLAN_ONLY, may_cut_the_only_uplink
+from harness.cosmic.reach import (ALLOW_WLAN_ONLY, may_cut_the_only_uplink,
+                           single_route_needs_backup)
 from harness.cosmic.reach import reachability as reach_state
 from harness.cosmic.state import run_witness
-from harness.reboot.helper import priv_network_check, priv_network_rejoin
+from harness.reboot.helper import (priv_network_backup, priv_network_backups, priv_network_check,
+                           priv_network_rejoin, priv_network_restore)
 
 __all__ = ["configured_network", "visible", "device_states", "uplink", "saved_profiles", "permissions",
            "caller_permissions", "parse_permissions", "DEACTIVATE_PERMISSION",
@@ -197,6 +199,46 @@ def detached() -> dict[str, Any]:
                                                              "process dies with its ssh session"}
 
 
+def backup_profile_name(ssid: str = "") -> str:
+    """Which saved connection a forget would delete: the hub's `network.profile`, else the network's name.
+
+    A profile's name and its SSID are usually the same word, and on both lab boxes they were; but the copy that
+    matters is the **profile**, and a connection can be saved under a name of its own.  Asking the hub rather than
+    guessing from the SSID keeps this a setting and not an assumption.
+    """
+    return str(configured_network().get("profile") or ssid or "")
+
+
+def backup_state(profile: str = "") -> dict[str, Any]:
+    """Whether the profile that a forget would delete is safely copied somewhere a forget cannot reach.
+
+    This is the rung the 2026-12-29 incident proved was missing.  Forgetting a network deletes the profile that holds
+    its passphrase, and on a single-route box every other way back (ssh, the helper's `rejoin`, this harness) needs the
+    network that just went away.  A saved keyfile is the one recovery that does not: `nmcli connection load` puts the
+    profile back with its secret inside it, and `nmcli connection up` reconnects with a key the harness never had to
+    hold - which also survives the other failure mode, the hub holding a key this access point does not accept.
+
+    The answer is the helper's own listing, not a hope: it names the file, its size and its mode.  Contents are never
+    read here, because they are the passphrase.
+    """
+    rc, output = priv_network_backups()
+    listed = [line.split()[0] for line in (output or "").splitlines() if line.strip()]
+    wanted = f"{profile}.keyfile" if profile else ""
+    return {"rc": rc, "listed": listed, "has": bool(wanted) and wanted in listed, "wanted": wanted,
+            "answer": (output or f"helper show rc={rc}")[:400]}
+
+
+def back_up(profile: str) -> dict[str, Any]:
+    """Ask the helper to copy a profile aside, and confirm from its listing that the copy exists.
+
+    Called before the first click of a destructive network item: a profile can only be saved while it still exists.
+    The witness is the listing afterwards, not the copy command's good humour.
+    """
+    rc, output = priv_network_backup(profile)
+    after = backup_state(profile)
+    return {"requested": rc == 0, "answer": (output or f"helper backup rc={rc}")[:300], **after}
+
+
 def rejoin_paths() -> dict[str, Any]:
     """Every way back in that this box offers right now, each with the evidence for it.
 
@@ -212,9 +254,14 @@ def rejoin_paths() -> dict[str, Any]:
     allowed, why = unprivileged_write()
     check_rc, check_out = priv_network_check()
     helper_ok = check_rc == 0
+    backups = priv_network_backups()
     paths = [{"how": "nmcli as the test user", "ok": allowed, "evidence": why},
              {"how": "the harness helper, through the run's sudoers grant", "ok": helper_ok,
-              "evidence": check_out or f"helper check rc={check_rc}"}]
+              "evidence": check_out or f"helper check rc={check_rc}"},
+             {"how": "a saved profile keyfile, loaded back with `nmcli connection load`", "ok": False,
+              "proven": False,
+              "evidence": f"backups on this box: {(backups[1] or '').strip()[:200] or 'none'}; this rung has never "
+                          "been measured end to end, so it is listed and never counted as a way back by itself"}]
     return {"ok": any(path["ok"] for path in paths), "paths": paths,
             "note": "" if any(path["ok"] for path in paths) else
             "no way back in on this box: the run is not armed (no sudoers grant), and NetworkManager refuses this "
@@ -271,6 +318,13 @@ def guard(ssid: str = "", psk: str = "", device: str = "", *, destructive: bool 
                                        destructive=destructive, allowed=allowed)
     if not may:
         reasons.append(why)
+    #: A single-route box may still be asked, but only with the profile saved aside first - the rung that does not
+    #: depend on ssh, on the desktop, or on the hub holding the right key.
+    saved = backup_state(backup_profile_name(ssid))
+    needed, why = single_route_needs_backup(allowed=allowed, wlan_only=reach.get("wlan_only", False),
+                                            has_backup=saved["has"])
+    if destructive and allowed and reach.get("wlan_only") and not needed:
+        reasons.append(why)
     paths = rejoin_paths()
     if destructive and not paths["ok"]:
         reasons.append(paths["note"])
@@ -283,7 +337,8 @@ def guard(ssid: str = "", psk: str = "", device: str = "", *, destructive: bool 
     return {"ok": not reasons, "reasons": reasons, "ssid": ssid, "device": device or (radios[0] if len(radios) == 1
                                                                                      else ""),
             "radios": radios, "scan": {row["ssid"]: row["signal"] for row in seen["networks"]},
-            "active": active, "rejoin_paths": paths, "detached": detached(), "reach": reach}
+            "active": active, "rejoin_paths": paths, "detached": detached(), "reach": reach,
+            "backup": saved}
 
 
 def _connect_attempt(ssid: str, psk: str, device: str) -> dict[str, Any]:
@@ -318,8 +373,8 @@ def rejoin(ssid: str = "", psk: str = "", device: str = "", *, budget_s: float =
     device = device or settings.get("interface", "")
     if not ssid or not psk:
         return {"connected": False, "attempts": [],
-                "witness": {}, "note": "no network name and password to rejoin with: nothing was tried, and the "
-                                       "box may still be offline"}
+                "witness": {}, "note": "the hub settings name no network and password (`network.ssid`/`network.psk` "
+                                       "on the settings page): nothing was tried, and the box may still be offline"}
     attempts: list[dict[str, Any]] = []
     allowed, why = unprivileged_write()
     if allowed:
@@ -329,6 +384,18 @@ def rejoin(ssid: str = "", psk: str = "", device: str = "", *, budget_s: float =
     if not any(attempt["ok"] for attempt in attempts):
         rc, output = priv_network_rejoin(ssid, psk, device=device)
         attempts.append({"how": "harness helper", "rc": rc, "ok": rc == 0, "answer": output[:300]})
+    if not any(attempt["ok"] for attempt in attempts):
+        #: The connect paths need the hub to hold the right key.  It can be wrong - the lab's two boxes were measured
+        #: holding different keys for the same SSID - and when it is, the profile copy is the only thing left that
+        #: carries the real secret.  Last rung, and it only exists if a backup was taken first.
+        profile = backup_profile_name(ssid)
+        saved = backup_state(profile)
+        if saved["has"]:
+            rc, output = priv_network_restore(profile)
+            attempts.append({"how": "load the saved profile back", "rc": rc, "ok": rc == 0, "answer": output[:300]})
+        else:
+            attempts.append({"how": "load the saved profile back", "ok": False,
+                             "answer": f"no backup of {profile!r} was taken: {saved['answer'][:160]}"})
     waited = wait_until_connected(device=device, timeout=budget_s)
     return {"connected": waited["connected"], "attempts": attempts, "witness": waited,
             "note": "" if waited["connected"] else

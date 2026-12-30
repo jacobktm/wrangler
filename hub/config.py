@@ -97,6 +97,13 @@ FIELDS: tuple[dict[str, Any], ...] = (
      "help": "the test network's key, never a person's account password.  Stored on the hub, sent to the box in "
              "the 0600 settings push, and kept out of every command line and run record: the rejoin hands it to "
              "`nmcli --ask` on stdin, because `run_witness` records command text verbatim"},
+    {"path": "network.profile", "label": "Saved connection name to back up", "kind": "text", "pattern": "profile",
+     "default": "",
+     "help": "the NetworkManager **profile** whose keyfile is copied aside before the network item forgets anything, "
+             "by name, not by path.  Usually the same word as the network name; it differs when a connection was "
+             "saved under another name.  Blank means the network name is used.  This is the one way back that works "
+             "when the radio is the box's only route: `nmcli connection load` puts the profile, and the key inside "
+             "it, back exactly as it was"},
     {"path": "network.interface", "label": "Wi-Fi interface", "kind": "text", "default": "",
      "help": "blank means the device NetworkManager itself calls `wifi`.  Set it when a box has more than one "
              "radio, because the item refuses to act on a device it cannot name"},
@@ -260,9 +267,18 @@ _SSID_BAD = tuple(character for character in _BAD_VALUE if character != " ")
 _PSK_RE = re.compile(r"^[\x21-\x7e ]{8,63}$")
 #: `pattern` names on field specs, so a secret can be validated without becoming a second kind - and
 #: `SECRET_PATHS` keeps being derived from `kind == "secret"`, which is what redaction is driven by.
-_PATTERNS = {"psk": (_PSK_RE, "a WPA passphrase is 8-63 printable characters, with no newline"),
+#: A saved connection's name, which on the box is used to build a **filename** in root-owned code, so it is far
+#: stricter than an SSID (an SSID may legitimately contain `/`; a filename may not).  Mirrored by
+#: `harness/reboot/helper.py:PROFILE_ID_RE` and pinned against it in `tests/test_network_item.py`.
+_PROFILE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+
+_PATTERN_RULES = {"psk": (_PSK_RE, "a WPA passphrase is 8-63 printable characters, with no newline"),
              "password": (re.compile(r"^[ -~]{1,256}$"),
-                          "a password is printable characters, with no newline and no leading or trailing space")}
+                          "a password is printable characters, with no newline and no leading or trailing space"),
+             "profile": (_PROFILE_ID_RE, "a saved connection name is 1-80 characters of letters, digits, `.`, `_`, "
+                                         "`-`, with no path separators, because it names a file on the box")}
+# The old name stays bound: pins and callers reach `_PATTERNS` by that name.
+_PATTERNS = _PATTERN_RULES
 
 #: A dotted path into the document, one segment or more: `screenshot_tool` and `llm.ollama.model` are both
 #: real keys (the harness reads `config["screenshot_tool"]` at the top level), so a submission that looks like

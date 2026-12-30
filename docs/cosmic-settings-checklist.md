@@ -142,6 +142,25 @@ is a one-way door there: the join would fail with the default key, and only a ro
 overlay that still carries the netplan file - would bring the box home.  Read the value off the box itself, deliver it
 through the hub's settings, and keep it out of every bundle and report: the digests above are what this document keeps.
 
+**Nothing in this repository holds a network's key.**  The name, the password and which profile to back up are the
+hub's `network.ssid` / `network.psk` / `network.profile` settings - a person enters them once on the settings page and
+they become the defaults a box is given - and the item refuses outright when they are empty.  That is not a style
+rule: the same value has to be typed into the GUI's password dialog *and* handed to `nmcli --ask` on the way back, so
+if it lived in a test file it would also live in a bundle, and a bundle is pulled to the hub and browsed.
+
+The ordinary shape of a reconnect, for reference against what the harness does, was confirmed on 10.17.90.120 on
+2026-12-30:
+
+```
+$ nmcli device wifi connect System76 password <the network's key>
+Device 'wlp131s0f0' successfully activated with '83344eb9-…'.
+```
+
+with `state change: … -> activated (reason 'none')` afterwards and the default route still on that radio.  The
+harness reaches the same end in two ways that keep the secret out of argv - `nmcli --ask` with the key on stdin for
+the unprivileged rung, and the key inside the saved keyfile for the restore rung - and one way that keeps it out of
+every log: the keystrokes a person would type, witnessed only by the pixels they changed.
+
 ### The night the box went off the network and stayed off
 
 This is written because it happened, on the box this item was being developed on, and because the harness let it
@@ -212,6 +231,51 @@ wlp131s0f0       UP             10.17.90.120/22
 two wired ports, neither with a carrier, and the Wi-Fi is the only default route - the same single-route shape.  So
 the guard refuses item 1 on **both** lab boxes as they are currently cabled, and that refusal is the correct answer,
 not an obstacle to route around: item 1 stays un-runnable until a box is cabled or someone stands at its screen.
+
+### The way back that needs nobody: the profile is copied before it is deleted
+
+Every rescue written so far - ssh, the helper's `network rejoin`, this harness itself - needs the network that the
+forget just broke.  There is one that does not.  A NetworkManager system profile in keyfile form holds the connection
+**and its passphrase**, so a copy of it, loaded back with `nmcli connection load`, restores exactly what the delete
+removed, and `nmcli connection up` then reconnects using a key the harness never had to hold.
+
+That also answers the *other* way a rejoin fails, which was measured on this same evening: the lab's two boxes hold
+**different** keys for the SSID `System76` (10 characters on one, 37 on the other), so a hub holding the wrong key is
+a second one-way door.  A keyfile copy carries the network's own secret and is immune to that.
+
+```
+sudo -n /usr/local/libexec/gui-testing-privileged network backup    # stdin: {"profile": "System76"}
+  -> /var/lib/gui-testing/profile-backups/System76.keyfile  (mode 0600, contents never printed)
+sudo -n /usr/local/libexec/gui-testing-privileged network restore   # stdin: {"profile": "System76"}
+  -> $ nmcli connection load /var/lib/gui-testing/profile-backups/System76.keyfile -> rc=0
+     $ nmcli connection up System76 -> rc=0
+sudo -n /usr/local/libexec/gui-testing-privileged network show
+  -> System76.keyfile 412 bytes mode=0600 mtime=…          # names and sizes, never contents
+```
+
+Three things about those verbs are deliberate:
+
+* **Which profile** is the hub setting `network.profile`, not a guess from the SSID.  On both lab boxes the profile
+  name and the network name are the same word, but a connection can be saved under a name of its own, and the copy
+  that matters is the profile's.  Blank falls back to the network name.
+* The name is validated twice and identically (`hub/config.py:_PROFILE_ID_RE` and
+  `harness/reboot/helper.py:PROFILE_ID_RE`, pinned against each other) because on the box it builds a **filename**
+  inside root-owned code: `/`, `..`, spaces and metacharacters are refused, and the caller never chooses a path.
+  A profile's file is named by uuid, so the id is read out of the files in `/etc/NetworkManager/system-connections`
+  rather than used as a filename.
+* The copy lives in `/var/lib/gui-testing/profile-backups`, `0700`, files `0600`, and nothing - not a frame, not a
+  detection record, not this document - ever carries its contents.
+
+`network.rejoin()` walks this as its **last** rung (test user, then the sudoers helper, then the saved profile), and a
+single-route box is refused the destructive half unless a backup is already listed: the opt-in
+`GUI_TESTING_ALLOW_WLAN_ONLY=1` says "someone could walk to this box"; a saved keyfile says the box can walk itself
+home.  A profile can only be copied while it still exists, which is why the copy is the *first* thing an armed run does.
+
+**Not yet measured.**  No box has been rescued this way: the only single-route boxes are the dark one and the
+uncabled one, so the ladder's restore rung is written, pinned offline (`tests/test_reboot_ladder.py`,
+`tests/test_network_item.py`, `tests/test_reachability.py`) and reported by its own `nmcli` return codes - and it
+stays unproven until it runs on a box that actually needs it.
+
 
 
 

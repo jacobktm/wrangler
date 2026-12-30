@@ -96,6 +96,28 @@ def may_cut_the_only_uplink(active: list[str], others: list[str], *, destructive
                    f"or a second route, or set {ALLOW_WLAN_ONLY}=1 to accept that risk knowingly")
 
 
+def single_route_needs_backup(allowed: bool, wlan_only: bool, has_backup: bool) -> tuple[bool, str]:
+    """On a single-route box the opt-in is only honest with a saved profile behind it.
+
+    `GUI_TESTING_ALLOW_WLAN_ONLY=1` says "someone could walk to this box".  A profile keyfile, loaded back with
+    `nmcli connection load`, says "this box can walk itself home" - it carries the real passphrase, so it works even
+    when the hub's key is wrong for this access point, and it needs nobody at a screen.  Measured 2026-12-29: the
+    delete that stranded 10.17.91.235 is exactly the operation this copy undoes, and a profile can only be copied
+    while it still exists.
+
+    The backup is required, not preferred, when the radio is the only route: an unmeasured rescue is not a rescue.
+    """
+    if not allowed or not wlan_only:
+        return False, ""
+    if has_backup:
+        return True, ("the radio is the only route, so the destructive step also requires - and has - a saved profile "
+                      "keyfile to load back")
+    return False, ("the radio is this box's only route, so `GUI_TESTING_ALLOW_WLAN_ONLY=1` is not enough by itself: "
+                   "back the profile up first (`network back_up`, or `sudo -n /usr/local/libexec/gui-testing-privileged "
+                   'network backup` with {"profile": <name>} on stdin), which is the one way back that survives both '
+                   "a lost passphrase and a wrong key in the hub's settings")
+
+
 def reachability(*, timeout: float = 20.0) -> dict[str, Any]:
     """What would still reach this box if its Wi-Fi went away, measured now."""
     from .network import device_states, uplink

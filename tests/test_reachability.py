@@ -141,15 +141,22 @@ class TestTheGuardAsksIt:
     WITH_CABLE = {"others": ["enp193s0"], "routes": ["wlp192s0", "enp193s0"], "wlan_only": False, "devices": [],
                   "addresses": {}, "carriers": {}}
 
-    def guard_with(self, reach_answer: dict[str, object], allow: bool | None = None):
+    NO_BACKUP = ("1", "no backups in /var/lib/gui-testing/profile-backups")
+    BACKED_UP = ("0", "System76.keyfile 412 bytes mode=0600 mtime=2026-12-30T04:00:00")
+
+    def guard_with(self, reach_answer: dict[str, object], allow: bool | None = None,
+                   backups: tuple[str, str] | None = None):
         """Call the real `guard()` over scripted measurements, restoring every one of them afterwards."""
         saved = {name: getattr(network, name) for name in self.ANSWERS}
         saved["reach_state"] = network.reach_state
+        saved_backups = network.priv_network_backups
         saved_env = os.environ.get(reach.ALLOW_WLAN_ONLY)
         try:
             for name, value in self.ANSWERS.items():
                 setattr(network, name, value)
             network.reach_state = lambda **kwargs: dict(reach_answer)
+            code, text = backups if backups is not None else self.BACKED_UP
+            network.priv_network_backups = lambda **kwargs: (int(code), text)
             if allow is None:
                 os.environ.pop(reach.ALLOW_WLAN_ONLY, None)
             else:
@@ -160,13 +167,14 @@ class TestTheGuardAsksIt:
                 if name != "reach_state":
                     setattr(network, name, value)
             network.reach_state = saved["reach_state"]
+            network.priv_network_backups = saved_backups
             if saved_env is None:
                 os.environ.pop(reach.ALLOW_WLAN_ONLY, None)
             else:
                 os.environ[reach.ALLOW_WLAN_ONLY] = saved_env
 
     def test_a_wlan_only_box_is_refused_forget_permission(self):
-        result = self.guard_with(self.WLAN_ONLY)
+        result = self.guard_with(self.WLAN_ONLY, backups=self.NO_BACKUP)
         joined = " ".join(result["reasons"])
         assert not result["ok"], result["reasons"]
         assert "only route" in joined, joined
@@ -182,3 +190,45 @@ class TestTheGuardAsksIt:
         result = self.guard_with(self.WITH_CABLE)
         assert result["ok"], result["reasons"]
         assert "only route" not in " ".join(result["reasons"])
+
+
+class TestTheSavedProfileRung:
+    """On a single-route box the opt-in is only honest with a saved profile behind it.
+
+    Every way back that exists today - ssh, the helper's `network rejoin`, this harness - needs the network that a
+    forget just broke, and a rejoin needs the hub to hold a key this access point accepts (the lab's two boxes were
+    measured holding different keys for the same SSID).  A saved keyfile answers both: `nmcli connection load` restores
+    the profile with its secret inside it, and `nmcli connection up` reconnects with a key the harness never held.
+    """
+
+    def test_a_single_route_box_with_a_backup_may_be_asked(self):
+        needed, why = reach.single_route_needs_backup(allowed=True, wlan_only=True, has_backup=True)
+        assert needed is True and "requires - and has" in why, why
+
+    def test_a_single_route_box_without_one_is_refused_even_with_the_opt_in(self):
+        needed, why = reach.single_route_needs_backup(allowed=True, wlan_only=True, has_backup=False)
+        assert needed is False, why
+        assert "back the profile up first" in why, why
+        assert "network backup" in why, "the refusal has to name the verb that fixes it"
+
+    def test_a_box_with_a_cable_is_not_pushed_into_it(self):
+        """The backup is a condition of the risky case, not a tax on every run."""
+        for allowed in (True, False):
+            needed, why = reach.single_route_needs_backup(allowed=allowed, wlan_only=False, has_backup=False)
+            assert needed is False and why == "", (allowed, needed, why)
+
+    def test_the_guard_refuses_a_single_route_box_whose_profile_is_not_saved(self):
+        result = TestTheGuardAsksIt().guard_with(TestTheGuardAsksIt.WLAN_ONLY, allow=True,
+                                                 backups=TestTheGuardAsksIt.NO_BACKUP)
+        joined = " ".join(result["reasons"])
+        assert not result["ok"], "WLAN_ONLY carries no backup listing, so the item must be refused"
+        assert "back the profile up first" in joined, joined
+        assert result["backup"]["has"] is False, result["backup"]
+
+    def test_the_guard_lets_the_same_box_through_with_a_saved_profile(self):
+        holder = TestTheGuardAsksIt()
+        holder.ANSWERS = dict(TestTheGuardAsksIt.ANSWERS,
+                             priv_network_backups=lambda **k: (0, "System76.keyfile 412 bytes mode=0600"))
+        result = holder.guard_with(TestTheGuardAsksIt.WLAN_ONLY, allow=True)
+        assert result["ok"], result["reasons"]
+        assert result["backup"]["has"] is True, result["backup"]

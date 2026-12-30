@@ -32,6 +32,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -591,3 +592,164 @@ class TestTheTeardownRebootUsesTheLadder:
         assert '["systemctl", "reboot"]' not in section, (
             "a bare `systemctl reboot` is the rung polkit refuses from an ssh session, and it was the reason a box "
             "was left without a desktop session")
+
+
+KEYFILE_BODY = """[connection]
+id=System76
+uuid=bb40a6c3-1111-2222-3333-444455556666
+type=802-11-wireless
+
+[802-11-wireless]
+ssid=System76
+mode=infrastructure
+
+[802-11-wireless-security]
+key-mgmt=wpa-psk
+psk=s3cr3t-passphrase-8
+"""
+
+
+class TestSavingAProfileBeforeDeletingIt:
+    """The rung that survives both a lost passphrase and a wrong key: a saved profile, loaded back.
+
+    Measured 2026-12-29, the hard way: forgetting a network deletes the profile that holds its passphrase, and on a box
+    whose only route is that network every other way back - ssh, this helper's `network rejoin`, the harness itself -
+    needs the network that just went away.  A keyfile copy answers both ways the rescue can fail: it carries the real
+    passphrase (so a hub holding the wrong key is no longer fatal), and loading it back needs nobody at a screen.
+    """
+    class Box:
+        """A box whose profiles are a temporary directory and whose `nmcli` is a recorder.
+
+        A context manager rather than a pytest fixture, so these pins also run offline: a rescue this important
+        should be checkable without a lab box.
+        """
+
+        def __init__(self, root: Path, load_fails: bool = False):
+            self.root = root
+            self.load_fails = load_fails
+            self.ran: list[list[str]] = []
+            self.saved: dict[str, object] = {}
+
+        def __enter__(self):
+            source = self.root / "system-connections"
+            source.mkdir(parents=True, exist_ok=True)
+            (source / "90-NM-bb40a6c3.connection").write_text(KEYFILE_BODY, encoding="utf-8")
+            self.saved = {name: getattr(helper, name)
+                          for name in ("NM_SYSTEM_CONNECTIONS", "PROFILE_BACKUP_DIR")}
+            self.saved_run = helper.subprocess.run
+            self.saved_umask = os.umask(0o022)  # `backup` sets 0o177: do not leak it
+            helper.NM_SYSTEM_CONNECTIONS = source
+            helper.PROFILE_BACKUP_DIR = self.root / "profile-backups"
+
+            def fake_run(command, **kwargs):
+                self.ran.append(list(command))
+                code = 2 if self.load_fails and "load" in command else 0
+                return subprocess.CompletedProcess(command, code, stdout="ok",
+                                                  stderr="" if code == 0 else "no property in this file")
+
+            helper.subprocess.run = fake_run
+            return self
+
+        def __exit__(self, *exc):
+            for name, value in self.saved.items():
+                setattr(helper, name, value)
+            helper.subprocess.run = self.saved_run
+            os.umask(self.saved_umask)
+            return False
+    def test_a_profile_named_by_id_is_copied_and_stays_private(self):
+        with self.Box(Path(tempfile.mkdtemp())) as box:
+            rc, out = helper.cmd_network_profile("backup", json.dumps({"profile": "System76"}))
+            assert rc == 0, out
+            saved = helper.PROFILE_BACKUP_DIR / "System76.keyfile"
+            assert saved.is_file(), out
+            assert saved.stat().st_mode & 0o777 == 0o600, oct(saved.stat().st_mode & 0o777)
+            assert helper.PROFILE_BACKUP_DIR.stat().st_mode & 0o777 == 0o700
+            assert "s3cr3t-passphrase-8" not in out, "the answer must not carry the secret it just saved"
+
+    def test_the_id_is_never_used_as_a_path(self):
+        with self.Box(Path(tempfile.mkdtemp())):
+            for name in ("../../etc/shadow", "a/b", "..", "Sy stem76", "x" * 81):
+                rc, out = helper.cmd_network_profile("backup", json.dumps({"profile": name}))
+                assert rc != 0, (name, out)
+            assert not helper.PROFILE_BACKUP_DIR.exists(), "a refused name must not have created anything"
+
+    def test_a_profile_that_is_not_there_is_refused_with_what_is(self):
+        with self.Box(Path(tempfile.mkdtemp())):
+            rc, out = helper.cmd_network_profile("backup", json.dumps({"profile": "NowhereNet"}))
+            assert rc != 0 and "no profile named" in out, out
+            assert "90-NM-bb40a6c3.connection" in out, "the refusal should show the files it did look at"
+
+    def test_restoring_without_a_backup_says_so_and_loads_nothing(self):
+        with self.Box(Path(tempfile.mkdtemp())) as box:
+            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "System76"}))
+            assert rc != 0 and "no backup of" in out, out
+            assert box.ran == [], "nothing may be run when there is nothing to restore"
+
+    def test_a_restore_loads_the_copy_and_brings_the_connection_up(self):
+        with self.Box(Path(tempfile.mkdtemp())) as box:
+            assert helper.cmd_network_profile("backup", json.dumps({"profile": "System76"}))[0] == 0
+            box.ran.clear()
+            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "System76"}))
+            assert rc == 0, out
+            assert box.ran == [["nmcli", "connection", "load",
+                                str(helper.PROFILE_BACKUP_DIR / "System76.keyfile")],
+                               ["nmcli", "connection", "up", "System76"]], box.ran
+            assert "s3cr3t-passphrase-8" not in out, out
+
+    def test_loading_failures_stop_the_ladder_instead_of_pressing_on(self):
+        with self.Box(Path(tempfile.mkdtemp()), load_fails=True) as box:
+            assert helper.cmd_network_profile("backup", json.dumps({"profile": "System76"}))[0] == 0
+            box.ran.clear()
+            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "System76"}))
+            assert rc != 0 and "load" in out, out
+            assert len(box.ran) == 1, "a profile that would not load must not be followed by a `connection up`"
+
+    def test_the_listing_names_backups_without_opening_them(self):
+        with self.Box(Path(tempfile.mkdtemp())):
+            helper.cmd_network_profile("backup", json.dumps({"profile": "System76"}))
+            rc, out = helper.cmd_network_profile("show", "")
+            assert rc == 0 and "System76.keyfile" in out and "mode=0600" in out, out
+            assert "s3cr3t-passphrase-8" not in out, out
+
+
+    def _patch(self, name, value):
+        saved = getattr(helper, name)
+        setattr(helper, name, value)
+        return saved
+
+    def test_the_verbs_reach_the_dispatcher_on_the_granted_subcommand(self):
+        """One sudoers rule, one wrapper: `backup`/`restore` ride the existing `network` verb, they do not widen it."""
+        seen = {}
+
+        def fake_profile(action, payload_text):
+            seen["action"] = action
+            seen["payload"] = payload_text
+            return 0, ""
+
+        saved = self._patch("cmd_network_profile", fake_profile)
+        try:
+            assert helper.dispatch("network", ["backup"], stdin_text='{"profile": "System76"}') == (0, "")
+        finally:
+            self._patch("cmd_network_profile", saved)
+        assert seen == {"action": "backup", "payload": '{"profile": "System76"}'}, seen
+
+    def test_the_client_sends_the_profile_on_stdin_not_in_argv(self):
+        """The sudoers rule whitelists one command; what it does is decided by root-owned code reading stdin."""
+        seen = {}
+
+        def fake_invoke(args, **kwargs):
+            seen["args"] = list(args)
+            seen["stdin_text"] = kwargs.get("stdin_text")
+            return "{}"
+
+        saved = self._patch("_invoke_status", fake_invoke)
+        try:
+            helper.priv_network_backup("System76")
+            assert seen["args"] == ["network", "backup"], seen
+            assert json.loads(seen["stdin_text"]) == {"profile": "System76"}, seen
+            helper.priv_network_restore("System76")
+            assert seen["args"] == ["network", "restore"], seen
+            helper.priv_network_backups()
+            assert seen["args"] == ["network", "show"] and seen["stdin_text"] == "", seen
+        finally:
+            self._patch("_invoke_status", saved)

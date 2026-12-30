@@ -19,7 +19,8 @@ Two roles:
 * client side, running as the test user: :func:`priv_read`, :func:`priv_write`,
   :func:`priv_remove`, :func:`priv_sysrq`, :func:`priv_reboot`,
   :func:`priv_reboot_graceful`, :func:`priv_boot_log`, :func:`priv_cleanup`,
-  :func:`priv_network_check`, :func:`priv_network_rejoin`
+  :func:`priv_network_check`, :func:`priv_network_rejoin`, :func:`priv_network_backup`,
+  :func:`priv_network_restore`, :func:`priv_network_backups`
 * server side, running as root when the wrapper executes the CLI:
   :func:`dispatch` and its :func:`cmd_*` handlers
 
@@ -74,8 +75,12 @@ __all__ = [
     "priv_boot_log",
     "priv_dm",
     "priv_kernel_guard",
+    "PROFILE_BACKUP_DIR",
+    "priv_network_backups",
+    "priv_network_backup",
     "priv_network_check",
     "priv_network_rejoin",
+    "priv_network_restore",
     "priv_read",
     "priv_reboot",
     "priv_reboot_graceful",
@@ -97,6 +102,14 @@ SNAPSHOT_DIR = Path(
 
 # Harness state directory (snapshots of display-manager configuration).
 STATE_DIR = Path("/var/lib/gui-testing")
+
+#: Where a connection profile is copied before a destructive network test.  **Root-only on purpose**: a NetworkManager
+#: system profile in keyfile form contains the WPA passphrase in the clear, so this directory holds exactly the secret
+#: that forgetting a network destroys.  0700, files 0600, never copied into a bundle, never printed.
+PROFILE_BACKUP_DIR = Path("/var/lib/gui-testing/profile-backups")
+
+#: NetworkManager's own profile directory, the one fixed place a backup may be read from.
+NM_SYSTEM_CONNECTIONS = Path("/etc/NetworkManager/system-connections")
 
 # The sudoers rule the harness installs.  Removable by ``cleanup`` only.
 SUDOERS_FILE = Path("/etc/sudoers.d/gui-testing")
@@ -152,6 +165,11 @@ PSK_RE = re.compile(r"^[\x21-\x7e ]{8,63}$")
 #: An interface name: ``wlp192s0``, ``wlan0``.  Nothing else, because this one arrives as an argument and is
 #: passed to ``nmcli ifname``.
 DEVICE_RE = re.compile(r"^[A-Za-z0-9]{2,16}$")
+
+#: A NetworkManager connection **id**, for the backup and restore verbs.  Deliberately stricter than an SSID: it is
+#: used to build a filename, so `/`, `..`, spaces and every shell metacharacter are out, and the resulting path is
+#: always `PROFILE_BACKUP_DIR/<this shape>.keyfile` - the caller never chooses a path.
+PROFILE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 
 #: Display-manager service units, in the order the harness tries them.
 DM_UNITS = ("gdm3", "gdm", "cosmic-greeter", "lightdm", "sddm")
@@ -974,6 +992,114 @@ def cmd_network(action: str, payload_text: str = "") -> tuple[int, str]:
     return (0, header + body + "\n") if result.returncode == 0 else (1, header + body + "\n")
 
 
+def _profile_source(name: str) -> tuple[Path | None, str]:
+    """The on-disk file holding the profile called `name`, or why there is none.
+
+    A profile's file is named after its **uuid**, not its id (`/etc/NetworkManager/system-connections/
+    90-NM-bb40a6c3-….connection`), so the id has to be read out of the files rather than used as a filename.  That is
+    also what keeps this safe: the caller names a profile, never a path.
+    """
+    if not PROFILE_ID_RE.match(name):
+        return None, (f"{name!r} is not a profile id this helper will accept (letters, digits, '.', '_', '-', "
+                      "1-80 characters, no path separators)")
+    if not NM_SYSTEM_CONNECTIONS.is_dir():
+        return None, f"{NM_SYSTEM_CONNECTIONS} does not exist on this box"
+    for candidate in sorted(NM_SYSTEM_CONNECTIONS.iterdir()):
+        if not candidate.is_file():
+            continue
+        try:
+            text = candidate.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        ident = next((line.split("=", 1)[1].strip() for line in text.splitlines()
+                      if line.strip().startswith("id=")), "")
+        if ident == name:
+            return candidate, ""
+    return None, (f"no profile named {name!r} in {NM_SYSTEM_CONNECTIONS} (files there: "
+                  f"{', '.join(entry.name for entry in sorted(NM_SYSTEM_CONNECTIONS.iterdir())) or 'none'})")
+
+
+def cmd_network_profile(action: str, payload_text: str = "") -> tuple[int, str]:
+    """Back a connection profile up, and load it back - the rung that survives a lost passphrase.
+
+    Why this exists at all, measured 2026-12-29 on 10.17.91.235: **forgetting a network deletes the profile that holds
+    its passphrase**, and on a box whose only route is that network a failed join leaves the machine unreachable to the
+    hub *and* to this helper - every existing way back needs ssh.  A rejoin also needs the suite to have been handed
+    the right key, which is a second thing that can be wrong (the lab's two boxes hold different keys for the same
+    SSID).  A saved keyfile answers both: `nmcli connection load` puts the profile back with its secret inside it, and
+    `nmcli connection up` then reconnects with a key the harness never had to hold.
+
+    Actions, all named by profile id, never by path:
+
+    * ``backup <id>`` copies the profile file to ``PROFILE_BACKUP_DIR`` at 0600.  It says where and how big; it never
+      prints the contents, because they are the passphrase.
+    * ``restore <id>`` runs ``nmcli connection load <saved>`` and then ``nmcli connection up <id>``, reconnecting
+      without needing the key from the caller.
+    * ``show`` lists what is saved, with sizes and times, and no contents.
+
+    Not yet measured end to end: the restore has never been run on a box that needed it, and this helper must not
+    claim a rescue it has not performed.  The verbs report their own ``nmcli`` return codes and stop there.
+    """
+    if action == "show":
+        if not PROFILE_BACKUP_DIR.is_dir():
+            return 0, f"no backups: {PROFILE_BACKUP_DIR} does not exist\n"
+        saved = sorted(PROFILE_BACKUP_DIR.iterdir())
+        if not saved:
+            return 0, f"no backups in {PROFILE_BACKUP_DIR}\n"
+        rows = []
+        for entry in saved:
+            try:
+                stat = entry.stat()
+            except OSError as error:
+                rows.append(f"{entry.name}: cannot stat ({error})")
+                continue
+            rows.append(f"{entry.name} {stat.st_size} bytes mode={stat.st_mode & 0o777:04o} "
+                        f"mtime={time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(stat.st_mtime))}")
+        return 0, "\n".join(rows) + "\n"
+    if action not in ("backup", "restore"):
+        return 2, "network profile expects backup <id> | restore <id> | show\n"
+    try:
+        payload = json.loads(payload_text or "{}")
+    except ValueError:
+        return 2, "network profile: stdin is not JSON, nothing was run\n"
+    name = str(payload.get("profile") or "") if isinstance(payload, dict) else ""
+    source, why = _profile_source(name)
+    if action == "backup":
+        if source is None:
+            return 1, f"network backup refused: {why}\n"
+        try:
+            PROFILE_BACKUP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(PROFILE_BACKUP_DIR, 0o700)
+            saved = PROFILE_BACKUP_DIR / f"{name}.keyfile"
+            text = source.read_text(encoding="utf-8", errors="replace")
+            os.umask(0o177)
+            saved.write_text(text, encoding="utf-8")
+            pass
+        except OSError as error:
+            return 1, f"network backup failed: {error}\n"
+        return 0, (f"network backup: {source} -> {saved} ({len(text)} bytes, mode 0600)\n"
+                   "(contents not shown: a keyfile holds the passphrase in the clear)\n")
+    saved = PROFILE_BACKUP_DIR / f"{name}.keyfile"
+    if not saved.is_file():
+        return 1, (f"network restore refused: no backup of {name!r} at {saved}; back it up **before** the profile is "
+                   "deleted, which is the only moment it exists\n")
+    if source is None:
+        why = f"no live profile named {name!r} to bring up (the backup will still be loaded)"
+    else:
+        why = ""
+    outputs = []
+    for command in (["nmcli", "connection", "load", str(saved)], ["nmcli", "connection", "up", name]):
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=90.0, check=False)
+        except (OSError, subprocess.SubprocessError) as error:
+            return 1, f"network restore: {command[1]} {command[2]} raised {error}\n"
+        outputs.append(f"$ {' '.join(command)} -> rc={result.returncode} "
+                       f"{((result.stdout or '') + ' ' + (result.stderr or '')).strip()[:200]}")
+        if result.returncode != 0:
+            return 1, "\n".join(outputs) + "\n"
+    return 0, "\n".join(outputs) + (f"\n{why}\n" if why else "\n")
+
+
 def dispatch(action: str, args: Sequence[str], *, stdin_text: str | None = None) -> tuple[int, str]:
     """Perform one privileged primitive.  Returns ``(returncode, stdout)``."""
     if action == "read":
@@ -1003,7 +1129,12 @@ def dispatch(action: str, args: Sequence[str], *, stdin_text: str | None = None)
     if action == "network":
         # `or ""` and not the inherited stdin: `check` reads nothing, and a sudo subprocess whose stdin is the
         # caller's terminal would sit there waiting for a keypress on the branch that touches nothing.
-        return cmd_network(args[0] if args else "check", stdin_text or "")
+        verb = args[0] if args else "check"
+        if verb in ("backup", "restore", "show"):
+            # `network show` needs no payload; `backup`/`restore` take {"profile": ...} on stdin, for the same reason
+            # the rejoin key does: nothing sensitive or caller-shaped belongs in argv.
+            return cmd_network_profile(verb, stdin_text or "")
+        return cmd_network(verb, stdin_text or "")
     if action == "reboot":
         return cmd_reboot()
     if action == "reboot-graceful":
@@ -1080,6 +1211,27 @@ def priv_network_rejoin(ssid: str, psk: str, *, device: str = "",
     """Rejoin a network through the helper, with the key on stdin and never in an argument."""
     payload = json.dumps({"ssid": ssid, "psk": psk, "device": device})
     return _invoke_status(["network", "rejoin"], stdin_text=payload, timeout=timeout)
+
+
+def priv_network_backup(profile: str, *, timeout: float = 30.0) -> tuple[int, str]:
+    """Copy a connection profile to the root-only backup directory, before anything deletes it.
+
+    The one moment a profile can be backed up is the moment it still exists, so a destructive network item calls this
+    *first*.  The output is the destination and size, never the contents.
+    """
+    payload = json.dumps({"profile": profile})
+    return _invoke_status(["network", "backup"], stdin_text=payload, timeout=timeout)
+
+
+def priv_network_restore(profile: str, *, timeout: float = 120.0) -> tuple[int, str]:
+    """Load a backed-up profile back and bring it up: the way home that needs no passphrase from the caller."""
+    payload = json.dumps({"profile": profile})
+    return _invoke_status(["network", "restore"], stdin_text=payload, timeout=timeout)
+
+
+def priv_network_backups(*, timeout: float = 20.0) -> tuple[int, str]:
+    """What profiles this box has safely saved, with sizes and times, and no contents."""
+    return _invoke_status(["network", "show"], stdin_text="", timeout=timeout)
 
 
 def priv_read(path: Path | str, *, timeout: float = 20.0) -> str | None:

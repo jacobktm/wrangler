@@ -92,6 +92,10 @@ def answers(monkeypatch, devices: str = DEVICES, routes: str = ROUTE, permission
     #: the nmcli answers does not script it - and an unscripted answer would make these pins read this machine's own
     #: cables.
     monkeypatch.setattr(net, "reach_state", lambda **kwargs: dict(reach if reach is not None else REACH_CABLED))
+    #: `backup_state` asks the privileged helper what it has saved.  Scripted here so the pins above stay about the
+    #: precondition they name; the backup requirement has its own pins in tests/test_reachability.py.
+    monkeypatch.setattr(net, "priv_network_backups",
+                        lambda **k: (0, "System76.keyfile 412 bytes mode=0600 mtime=2026-12-30T04:00:00"))
 
 
 class TestTheSettingsNameANetworkAndAWayBackIn:
@@ -137,9 +141,13 @@ class TestTheSettingsNameANetworkAndAWayBackIn:
         assert "network.psk" in hubconfig.SECRET_PATHS, "redaction is driven by that list"
         assert "a-test-key-8" not in hubconfig.dumps_redacted(document)
 
-    def test_the_box_reader_asks_for_the_same_keys(self):
+    def test_the_box_reader_asks_for_every_network_setting_the_page_writes(self):
         reader = (REPO / "harness/config/config.py").read_text()
-        for key in ("ssid", "psk", "interface"):
+        #: Derived from the page's own field list, so a field added there cannot be quietly unread here.
+        keys = [field["path"].split(".", 1)[1] for field in hubconfig.FIELDS
+                if field["path"].startswith("network.")]
+        assert set(keys) == {"ssid", "psk", "interface", "profile"}, keys
+        for key in keys:
             assert f'"{key}"' in reader or f"'{key}'" in reader, \
                 f"the settings page writes network.{key} and the reader never asks for it"
         assert "network_config" in (REPO / "harness/cosmic/network.py").read_text()
@@ -154,6 +162,17 @@ class TestTheSettingsNameANetworkAndAWayBackIn:
         # by both, and a hub that accepted one the helper refuses would store a key that cannot be used.
         for psk in ("a-test-key-8", "a-lab-passphrase-placeholder-" * 2, "0" * 63):
             assert helper.PSK_RE.match(psk) and hubconfig._PSK_RE.match(psk), psk
+
+    def test_the_hub_and_the_helper_agree_on_a_saved_connection_name(self):
+        """One name, two validators: the page accepts it, the root-owned helper builds a filename from it.
+
+        Stricter than an SSID on purpose - `System76/RMA` is a legal network name and an illegal filename - and the
+        helper's rule is the one that runs as root, so the page must refuse anything it would reject.
+        """
+        for good in ("System76", "Wired-connection-1", "90-NM-bb40a6c3"):
+            assert helper.PROFILE_ID_RE.match(good) and hubconfig._PROFILE_ID_RE.match(good), good
+        for bad in ("../../etc/shadow", "a/b", "", " sys", "../x", "x" * 81, "sys tem", "a b", "$HOME"):
+            assert not helper.PROFILE_ID_RE.match(bad) and not hubconfig._PROFILE_ID_RE.match(bad), bad
         for too_long in ("0" * 64,):
             assert not helper.PSK_RE.match(too_long) and not hubconfig._PSK_RE.match(too_long), too_long
 
@@ -421,3 +440,57 @@ class TestTheRootGrantStaysNarrow:
         report = network_setup(tmp_path)
         assert report["configured"] and report["ssid"] == "TestNetFront" and report["password_set"]
         assert "a-test-key-8" not in str(report), "a preflight report is printed and logged"
+
+
+class TestTheSavedProfileIsTheLastWayHome:
+    """The rejoin ladder's last rung is the profile copy - and only if one was taken.
+
+    Both other rungs need the hub to hold a key this access point accepts, and the lab's two boxes were measured
+    holding different keys for the same SSID.  A saved keyfile carries the network's own secret, so it works when the
+    hub's is wrong, and it needs nobody at a screen.  It is tried last, and never claimed when absent.
+    """
+
+    def _no_connect_anyway(self, monkeypatch):
+        monkeypatch.setattr(net, "unprivileged_write", lambda: (False, "NetworkManager refuses this caller"))
+        monkeypatch.setattr(net, "priv_network_rejoin", lambda *a, **k: (1, "connection failed: secrets invalid"))
+        monkeypatch.setattr(net, "wait_until_connected",
+                            lambda device="", timeout=1.0: {"connected": False, "devices": [],
+                                                            "default_route_interfaces": []})
+        monkeypatch.setattr(net, "configured_network", lambda: {"ssid": "System76", "psk": "a-test-key-8",
+                                                               "interface": "wlp192s0", "profile": "System76"})
+
+    def test_a_saved_profile_is_loaded_back_when_the_connects_fail(self, monkeypatch):
+        self._no_connect_anyway(monkeypatch)
+        monkeypatch.setattr(net, "priv_network_backups", lambda **k: (0, "System76.keyfile 412 bytes mode=0600"))
+        seen = {}
+
+        def fake_restore(profile, **kwargs):
+            seen["profile"] = profile
+            return 0, "$ nmcli connection load ... -> rc=0"
+
+        monkeypatch.setattr(net, "priv_network_restore", fake_restore)
+        report = net.rejoin()
+        assert seen == {"profile": "System76"}, seen
+        assert report["attempts"][-1]["how"] == "load the saved profile back", report["attempts"]
+        assert report["attempts"][-1]["ok"] is True, report["attempts"]
+
+    def test_the_hub_names_the_profile_when_it_is_not_the_network_name(self, monkeypatch):
+        self._no_connect_anyway(monkeypatch)
+        monkeypatch.setattr(net, "configured_network", lambda: {"ssid": "System76", "psk": "a-test-key-8",
+                                                               "profile": "System76-RMA"})
+        monkeypatch.setattr(net, "priv_network_backups", lambda **k: (0, "System76-RMA.keyfile 412 bytes"))
+        seen = {}
+        monkeypatch.setattr(net, "priv_network_restore",
+                            lambda profile, **k: seen.update(profile=profile) or (0, "loaded"))
+        net.rejoin()
+        assert seen == {"profile": "System76-RMA"}, seen
+
+    def test_no_backup_means_no_rung_and_a_sentence_saying_so(self, monkeypatch):
+        self._no_connect_anyway(monkeypatch)
+        monkeypatch.setattr(net, "priv_network_backups",
+                            lambda **k: (0, "no backups in /var/lib/gui-testing/profile-backups"))
+        monkeypatch.setattr(net, "priv_network_restore",
+                            lambda *a, **k: (_ for _ in ()).throw(AssertionError("restored without a backup")))
+        report = net.rejoin()
+        last = report["attempts"][-1]
+        assert last["ok"] is False and "no backup of 'System76' was taken" in last["answer"], last
