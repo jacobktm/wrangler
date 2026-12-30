@@ -466,7 +466,7 @@ class TestItSaysWhatTheBoxWasToldAboutTheNetwork:
     """Before a hand-driven item-1 run, the driver reports the **settings** that box is holding.
 
     Measured on 2026-12-30, twice: checklist item 1 skipped with `this hub has not named a network for the item` on a
-    hub whose settings page had named `System76` and held its key two days earlier.  The push that carries those values
+    hub whose settings page had named `TestNet` and held its key two days earlier.  The push that carries those values
     belongs to a hub-**submitted** job (`hub/worker.py:push_dut_config`); `scripts/lab-run.sh` deploys code, arms the
     box and starts the suite, and never delivers settings, so the box ran under a `config.json` `setup.sh` had written
     the day before.  The skip was true about the box and misleading about the hub, and the caller had no way to tell
@@ -508,11 +508,16 @@ class TestItSaysWhatTheBoxWasToldAboutTheNetwork:
         Pinned on the `case` **selector**, not merely on the words: a warning whose selector can never match is the
         same silence wearing a message.
         """
-        blocks = re.findall(r'case "\$sections" in\n(.*?)\nesac', DRIVER.read_text(), re.S)
+        #: The terminator is `\n\s*esac`, not `\nesac`: every `esac` in this driver is indented two spaces, and with the
+        #: strict form the pattern found no case block at all - a pin that reads nothing passes at nothing.
+        blocks = re.findall(r'case "\$sections" in\n(.*?)\n\s*esac', DRIVER.read_text(), re.S)
         mode_block = [block for block in blocks if "world-readable" in block]
         assert mode_block, "nothing over the box's answer warns about the file's mode"
         selector = mode_block[0].splitlines()[0].strip()
-        assert re.search(r'\*mode=0o6[46]\*', selector), (
+        #: The selector as the shell writes it is `*"mode=0o66"*|*"mode=0o64"*)`, with the pattern quoted inside the
+        #: case arm, so the regex has to allow that quoting: without it this pin could never have matched, which is how
+        #: it stayed green while the block regex above read nothing.
+        assert re.search(r'\*"?mode=0o6[46]', selector), (
             f"the warning exists but its selector never tests the mode: {selector!r}")
 
     def test_the_push_script_takes_its_store_root_from_the_service(self):
