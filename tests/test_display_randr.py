@@ -334,6 +334,10 @@ class TestMovingTheWindowToAnotherOutput:
         workflow = CosmicSettingsWorkflow(artifacts=None)
         workflow.outputs = self._outputs()
         workflow.baseline = object()
+        #: The chord goes to the focused window, so the real verb looks for a dialog before pressing it.  This pin
+        #: is about geometry, and the service read belongs to another one; stubbing it also keeps this pin from
+        #: touching a live secrets service, which an offline pin must never do.
+        workflow._keyring_watch = lambda *, item_id: {"checked": False, "note": "stubbed: this pin is about boxes"}
         workflow._shoot = lambda item_id, phase, step: (object(), None)
         box = [2353, 131, 1057, 797]
         monkeypatch.setattr(settings_module, "changed", lambda before, after: (841629, [list(box)]))
@@ -354,6 +358,7 @@ class TestMovingTheWindowToAnotherOutput:
         outputs = self._outputs()
         workflow.outputs = outputs
         workflow.baseline = object()
+        workflow._keyring_watch = lambda *, item_id: {"checked": False, "note": "stubbed: this pin is about boxes"}
         workflow._shoot = lambda item_id, phase, step: (object(), None)
         moved_to = [431, 161, 1059, 798]
         state = {"n": 0}
@@ -372,6 +377,81 @@ class TestMovingTheWindowToAnotherOutput:
             "one press, one re-measure, and the answer is the compositor's geometry - not the fact that input "
             "was sent")
         assert result["presses"][-1]["on"] == "eDP-1"
+        assert "not_the_launched_window" not in result["presses"][-1], (
+            "1057x797 to 1059x798 is the same window moved: 1-2 px of frame and shadow is not a different window")
+
+    def test_the_dialog_check_happens_before_the_first_chord_press(self, monkeypatch):
+        """The chord is a focused-window shortcut, so whatever is focused is dealt with first.
+
+        Measured on 10.17.90.120 on 2026-12-30 (bundle `20261230T204146Z-2841e9`): the keyring prompt was up, the
+        chord moved the prompt, and the answer the harness typed afterwards went to a window a placement press had
+        just carried across the desk.  Nothing here needs the prompt to be absent - it needs the check to precede
+        the input, and the record to show it did.
+        """
+        from workflows.cosmic_settings import settings as settings_module
+        from workflows.cosmic_settings.settings import CosmicSettingsWorkflow
+
+        workflow = CosmicSettingsWorkflow(artifacts=None)
+        outputs = self._outputs()
+        workflow.outputs = outputs
+        workflow.baseline = object()
+        workflow._shoot = lambda item_id, phase, step: (object(), None)
+        box = [2353, 131, 1057, 797]
+        monkeypatch.setattr(settings_module, "changed", lambda before, after: (841629, [list(box)]))
+        order: list[str] = []
+        workflow._keyring_watch = lambda *, item_id: order.append("dialog") or {"checked": True}
+        monkeypatch.setattr(settings_module, "send_keys", lambda script, **kw: order.append("keys"))
+        result = workflow.move_window_to_output(outputs[0], item_id="x", max_presses=2)
+        assert order[0] == "dialog", f"the first thing this verb did was send input: {order}"
+        assert result["dialogs"] == {"checked": True}, "the record carries what the dialog check found"
+
+    def test_a_box_that_changed_size_is_not_treated_as_the_window_being_placed(self, monkeypatch):
+        """A region whose centre lands on the wanted output is still not the app, if its size changed.
+
+        This is the shape of the bug measured on 10.17.90.120 on 2026-12-30 (bundle `20261230T204146Z-2841e9`): the
+        `MoveToOutput` chord went to the focused window, which was the **keyring prompt**, and it moved.  A loop that
+        re-derives "the window" from the largest changed region follows that dialog, and then reports `reached eDP-1`
+        for an app that never left HDMI-A-1.  The one fact that separates a window moved between outputs from a
+        different window appearing is its size, which the compositor does not change.
+        """
+        from workflows.cosmic_settings import settings as settings_module
+        from workflows.cosmic_settings.settings import CosmicSettingsWorkflow
+
+        workflow = CosmicSettingsWorkflow(artifacts=None)
+        outputs = self._outputs()
+        workflow.outputs = outputs
+        workflow.baseline = object()
+        workflow._keyring_watch = lambda *, item_id: {"checked": False, "note": "stubbed: this pin is about boxes"}
+        workflow._shoot = lambda item_id, phase, step: (object(), None)
+        app_box = [2353, 131, 1057, 797]
+        dialog_box = [985, 10, 400, 300]  # its centre, 1185, is inside eDP-1: 0..1920
+        state = {"n": 0}
+
+        def fake_changed(before, after):
+            state["n"] += 1
+            return (841629, [list(app_box if state["n"] == 1 else dialog_box)])
+
+        monkeypatch.setattr(settings_module, "changed", fake_changed)
+        sent = []
+        monkeypatch.setattr(settings_module, "send_keys", lambda script, **kw: sent.append(script))
+        result = workflow.move_window_to_output(outputs[0], item_id="x", max_presses=2)
+        assert result["reached"] is False, (
+            "a dialog on the wanted output is not the settings window on the wanted output")
+        foreign = [entry for entry in result["presses"] if entry.get("not_the_launched_window")]
+        assert foreign, "the press that moved something else has to say so, with both boxes beside it"
+        assert len(result["presses"]) == 1, (
+            "the attempt ends at that press: another chord goes to the same focused dialog, not to the app")
+        record = foreign[0]["not_the_launched_window"]
+        assert (record["was"], record["measured"]) == (app_box, dialog_box)
+        assert record["launched_size"] == [1057, 797], "the launched window's own size is the reference"
+        assert "not the launched window" in result["note"], result["note"]
+
+    def test_the_size_tolerance_is_wider_than_edge_noise_and_narrower_than_a_dialog(self):
+        from workflows.cosmic_settings.settings import CosmicSettingsWorkflow
+
+        same = CosmicSettingsWorkflow._same_window_size
+        assert same([2353, 131, 1057, 797], [431, 161, 1059, 798]), "measured: the same window, two outputs"
+        assert not same([2353, 131, 1057, 797], [985, 10, 400, 300]), "the app and a keyring prompt are not one window"
 
 
 def _probe():
@@ -546,6 +626,10 @@ class TestPlacementSpendsOneLaunch:
         shot = SimpleNamespace(width=4267, height=1440)
         workflow._shoot = lambda item_id, phase, step, **kw: (object(), shot)
         workflow.dismiss_blocking_dialogs = lambda *, item_id: {"dismissed": []}
+        #: The dialog check belongs to the placement path now, and it reads a live secrets service.  An offline pin
+        #: must not, so it is stubbed - and its stub output is asserted below, because the record is what tells a
+        #: reader that no prompt was up when the chord was pressed.
+        workflow._keyring_watch = lambda *, item_id: {"checked": True, "unlocked": None, "note": "stubbed"}
         workflow._layout = lambda item_id: None
         workflow.close_window = lambda: closed.append("closed")
         closed: list[str] = []
@@ -559,12 +643,28 @@ class TestPlacementSpendsOneLaunch:
         workflow._launch_settings = fake_launch
 
         moved: list[str] = []
+        #: One list for both verbs, because the *order* is the thing that matters: `MoveToOutput` is delivered to
+        #: whichever window the compositor has focused, so navigating this app's own window to a page that raises no
+        #: dialog has to come first.  Measured on 10.17.90.120 on 2026-12-30 (bundle `20261230T204146Z-2841e9`): the
+        #: keyring prompt was up, three presses carried **the prompt** to eDP-1, and the settings window never left
+        #: HDMI-A-1 - the run then read and clicked against a window that had never been placed.
+        order: list[str] = []
+
+        def fake_go_to_page(page, *, item_id=None):
+            from harness.workflows.base import WorkflowResult
+
+            order.append(f"page:{page}")
+            return WorkflowResult(page == "desktop", item_id or "placement", f"stubbed: {page}")
+
+        workflow.go_to_page = fake_go_to_page
 
         def fake_move(wanted, *, item_id):
+            order.append(f"chord:{wanted.name}")
             moved.append(wanted.name)
             return {"reached": True, "presses": [{"chord": "leftmeta+leftshift+leftalt+left",
                                                   "window": [3058, 141, 1054, 798], "on": "eDP-1",
-                                                  "moved": True}]}
+                                                  "moved": True}],
+                    "dialogs": {"checked": True, "unlocked": True}}
 
         workflow.move_window_to_output = fake_move
 
@@ -577,10 +677,10 @@ class TestPlacementSpendsOneLaunch:
 
         monkeypatch.setattr(settings_module, "settings_running", alive)
         monkeypatch.setattr(settings_module, "changed", lambda before, after: (253367, [list(box)]))
-        return workflow, launched, moved, closed
+        return workflow, launched, moved, closed, order
 
     def test_a_window_on_the_unreadable_output_is_moved_after_a_single_launch(self, monkeypatch):
-        workflow, launched, moved, closed = self._drive(monkeypatch, [755, 194, 1090, 788])
+        workflow, launched, moved, closed, order = self._drive(monkeypatch, [755, 194, 1090, 788])
 
         result = workflow.open_settings(item_id="placement")
         assert launched == [1], f"placement cost {launched}; the chord, not a re-roll, is the lever"
@@ -589,10 +689,38 @@ class TestPlacementSpendsOneLaunch:
         assert result.success, result.summary
         assert workflow.window == [3058, 141, 1054, 798], workflow.window
         assert "MoveToOutput" in result.summary, result.summary
+        #: The page change comes first, and it is the page that owns no secret.  A chord pressed while a dialog
+        #: holds focus moves the dialog: that is the bug this ordering exists to prevent, and a placement that
+        #: "succeeded" over a moved dialog is the failure mode, because the app was never placed at all.
+        assert order == ["page:desktop", "chord:eDP-1"], (
+            f"the chord must follow a navigation of this app's own window: {order}")
+        #: ...and the bundle has to carry both facts, or a placement that moved a dialog and a placement that moved
+        #: the window look identical from the outside.
+        placement = result.data["placement"]
+        assert placement["page_before_chord"] == {"page": "desktop", "success": True, "summary": "stubbed: desktop"}, (
+            placement["page_before_chord"])
+        assert placement["dialogs_before_page"] == {"checked": True, "unlocked": None, "note": "stubbed"}, (
+            placement["dialogs_before_page"])
+
+    def test_a_window_the_sidebar_cannot_be_read_on_never_gets_a_chord(self, monkeypatch):
+        """No navigation, no chord: pressing a focused-window shortcut blind is how a dialog gets moved."""
+        workflow, launched, moved, closed, order = self._drive(monkeypatch, [755, 194, 1090, 788])
+        from harness.workflows.base import WorkflowResult
+
+        workflow.go_to_page = lambda page, *, item_id=None: WorkflowResult(
+            False, item_id or "placement", f"stubbed: {page!r} was not readable")
+
+        result = workflow.open_settings(item_id="placement")
+        assert moved == [], (
+            "a chord was pressed without the window being brought to a page this harness can read")
+        assert not any(step.startswith("chord:") for step in order), order
+        assert "MoveToOutput" not in result.summary, result.summary
+        assert result.data["placement"]["page_before_chord"]["success"] is False, result.data["placement"]
+        assert result.data["placement"]["moved_by_chord"] is False, result.data["placement"]
 
     def test_a_launch_that_produces_no_window_is_still_retried(self, monkeypatch):
         """The retries are for "nothing opened", which is the only thing a second launch can fix."""
-        workflow, launched, moved, closed = self._drive(monkeypatch, [755, 194, 1090, 788])
+        workflow, launched, moved, closed, order = self._drive(monkeypatch, [755, 194, 1090, 788])
         reads = {"n": 0}
         real_changed = None
 

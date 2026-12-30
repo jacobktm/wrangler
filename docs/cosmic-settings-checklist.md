@@ -414,6 +414,61 @@ mutation-checked: clicking the coordinates from the first read, clicking the fir
 leaving a known wrong network alone, dropping the spill rule, and loosening it to a substring match each fail their
 own pin.
 
+### A window was "placed" by moving somebody else's dialog
+
+Both halves of item 1 skipped in bundle `20261230T204146Z-2841e9` (10.17.90.120, 2026-12-30) with one summary:
+`the Wi-Fi card is not showing: the Network & wireless page did not open: active_page='wifi' expected
+'network-and-wireless', 0 px changed`.  Two unrelated defects were behind that line, and the first was visible to
+someone standing beside the box: COSMIC Settings opened on the external output, the login-keyring prompt opened
+there too, and then the **prompt** slid across the desk to the built-in output while the settings window never
+moved.
+
+**`MoveToOutput` is a compositor shortcut, so it moves whatever window has focus.** The placement path opens
+Settings, finds the window on the wrong output, and presses `Super+Shift+Alt+<arrow>` (see *The geometry trap that
+had to be cleared first*).  With the prompt up, three presses carried the prompt to the wanted output, and
+`measure_window` - which re-derives "the window" from the largest region differing from the windowless baseline -
+followed it and reported the placement as reached.  Every read and click after that was aimed at a window that had
+never been placed, and the keyring answer that was typed next went into a window a placement press had just moved.
+Two rules came out of it:
+
+- the placement path brings this app's own window to the `Desktop` page **before** it presses the chord.  The
+  navigation raises the app's window, and `Desktop` reads nothing the login keyring holds, so it cannot raise a
+  modal; if the sidebar cannot be read, **no chord is pressed**, because a blind focused-window shortcut is exactly
+  the mistake being fixed;
+- a box measured after a press is followed only if it has the launched window's own size, within 8 px.  A window
+  keeps its size when the compositor moves it between outputs, so size - not position - separates "this window
+  moved" from "something else appeared", and the reference is the size the window *arrived* with: letting it roll
+  forward is how a loop chases a dialog, agrees with it, and then calls the dialog a placement.
+
+The keyring check still runs before the chord, and `open_settings` now files what that check found beside the
+presses (`dialogs`): "no prompt was up" is an observation the bundle should carry, not an assumption the code makes.
+
+**The second defect is the witness, not the window.** `active_page` stores the **deepest** page open, and COSMIC
+does not rewrite it when the page above is already open: with the Wi-Fi card showing, the file says `wifi`, and a
+click on the sidebar's `Network & wireless` row changes 0 px and leaves `wifi`.  A witness that accepts only
+`network-and-wireless` refuses a desktop showing exactly the right page one level down - which is what skipped
+every item on that page, twice, on a box whose screen was right.  `harness.cosmic.state.page_matches` now answers
+three things (`exact`, `deeper`, `other`) from one measured table (`CONTENT_PAGE_IDS`: `wifi` lives under
+`network-and-wireless`), and `go_to_page` records which of the three it got.  `deeper` satisfies the navigation and
+does not pretend the card is closed.
+
+Pinned by `TestMovingTheWindowToAnotherOutput` and `TestPlacementSpendsOneLaunch` (`tests/test_display_randr.py`:
+the page change precedes the chord; no chord without it; a differently-sized box is named in the record and the
+attempt stops rather than pressing into the same dialog again; a 1-2 px frame difference is the same window) and
+`TestThePageWitnessKnowsHowDeepItIs` (`tests/test_cosmic_state.py`).  Three placement mutations joined
+`scripts/mutate_network_witness_pins.py`, and its pin set now includes the placement module - the item was lost by a
+placement attempt, not by a networking rule.
+
+**The same page holds the other half of the hazard: a second click on `Wi-Fi` is a click on the switch.** The card
+page draws its own row labelled `Wi-Fi` - the radio toggle, read at y 332 in bundle `20261230T201421Z-2cc0cf` - so
+`open_subpage("Wi-Fi")` run against an already open card has no parent-page row to click and would aim at the
+toggle, turning the radio off in the act of opening the page.  On a Wi-Fi-only box that is the uplink, and it is the
+same shape as the placement bug: a click whose target depends on a page state nobody asked about.  `open_wifi_page`
+now reads `active_page` (one file, the daemon's own words) before deciding to click, and records which of the three
+ways it reached the card applies: `opened by this click`, `already open: no click sent`, `not open`.  Pinned by
+`TestOpeningTheCardNeverPressesTheSwitch` (`tests/test_network_card_sections.py`) and mutated by
+`the-card-row-is-clicked-even-when-the-card-is-open`.
+
 ### A network that is not on the card is waited for: 5 s between reads, at least 12 reads, 5 minutes at most
 
 Decided on 2026-12-30, and written down because the two numbers answer different questions.  When the harness cannot

@@ -782,11 +782,26 @@ def open_wifi_page(workflow, *, item_id: str) -> WorkflowResult:
     if not nav.success:
         return WorkflowResult(False, item_id, f"the Network & wireless page did not open: {nav.summary}",
                               {"stage": "network page", "dialogs": cancelled_before, "navigate": nav.data})
-    card = workflow.open_subpage(WIFI_CARD_LABEL, item_id=item_id)
+    #: The card row is clicked only when the card is not already open, and the state file is what says so.  This is
+    #: not an optimisation: the card page itself draws a row labelled `Wi-Fi` - the radio's own switch row - so a
+    #: second `open_subpage("Wi-Fi")` on an open card aims at **the toggle** and would turn the radio off in the act
+    #: of opening the page.  `active_page` is the daemon's own statement of the deepest page open, so asking it costs
+    #: one file read and removes a click that has no safe target.
+    already_open = active_page() == WIFI_PAGE_ID
+    if already_open:
+        card = WorkflowResult(True, item_id, "the Wi-Fi card is already open: no click was sent",
+                              {"already_open": True, "note": "clicking the card's own `Wi-Fi` row would press the "
+                                                             "radio switch, so the state file decides this step"})
+    else:
+        card = workflow.open_subpage(WIFI_CARD_LABEL, item_id=item_id)
     page_id = active_page()
     watched = workflow._keyring_watch(item_id)
     reached = bool(card.success and page_id == WIFI_PAGE_ID)
     record = {"stage": "wifi card", "active_page": page_id, "expected": WIFI_PAGE_ID,
+              #: Three ways to be on the card, and they are not the same observation: this click opened it, it was
+              #: already open (so nothing was clicked), or it is not open at all.
+              "how": ("already open: no click sent" if already_open else
+                      ("opened by this click" if reached else "not open")),
               "card": card.summary, "card_data": card.data,
               "keyring": watched,
               "keyring_dialog_dismissed": bool(cancelled_before.get("keys"))}

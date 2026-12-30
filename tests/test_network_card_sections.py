@@ -15,6 +15,7 @@ The network names below are this repository's synthetic fixtures, not the lab's 
 """
 from __future__ import annotations
 
+from harness.workflows.base import WorkflowResult
 from workflows.cosmic_settings import network_page
 
 
@@ -131,3 +132,69 @@ class TestAbsentBlankAndFilledAreThreeAnswers:
         rows = [row("TestNetKnown Connected e e", 300), row("Visible networks", 398)]
         state, note = network_page.list_state(rows, "visible")
         assert state == "blank", note
+
+
+class TestOpeningTheCardNeverPressesTheSwitch:
+    """Opening the card is a click on the parent page's row, and an open card has no such row.
+
+    The card page draws a row labelled `Wi-Fi` of its own - the radio switch, read at y 332 in bundle
+    `20261230T201421Z-2cc0cf` - so `open_subpage("Wi-Fi")` run against an **already open** card aims at the toggle
+    and turns the radio off while opening the page.  On a Wi-Fi-only box that is the uplink.  What says the card is
+    open is the state file, one read, so the click that has no safe target is not sent.
+    """
+
+    class _CardWalk:
+        """A workflow whose only live behaviour is the state file, because the question is which clicks happen."""
+
+        artifacts = None
+
+        def __init__(self, page_id: str, click_reaches: bool = False):
+            self.page_id = page_id
+            self.click_reaches = click_reaches
+            self.clicks: list[str] = []
+
+        def dismiss_blocking_dialogs(self, *, item_id):
+            return {"keys": []}
+
+        def go_to_page(self, page, *, item_id=None):
+            self.clicks.append(f"sidebar:{page}")
+            return WorkflowResult(True, item_id or "", f"stubbed: {page}")
+
+        def open_subpage(self, label, *, item_id, attempts: int = 2):
+            self.clicks.append(f"content:{label}")
+            if self.click_reaches:
+                self.page_id = network_page.WIFI_PAGE_ID
+            return WorkflowResult(self.click_reaches, item_id or "", f"stubbed row {label!r}",
+                                  {"effect": {"changed_pixels": 9_000 if self.click_reaches else 0}})
+
+        def _keyring_watch(self, item_id):
+            return {"checked": False, "note": "stubbed: no dialog in this walk"}
+
+    def test_a_card_that_is_already_open_gets_no_click(self, monkeypatch):
+        walk = self._CardWalk(network_page.WIFI_PAGE_ID)
+        monkeypatch.setattr(network_page, "active_page", lambda: walk.page_id)
+        out = network_page.open_wifi_page(walk, item_id="network.item1")
+
+        assert out.success, out.summary
+        assert walk.clicks == ["sidebar:network"], (
+            f"the card was open, so the only click allowed is the sidebar's: {walk.clicks}")
+        assert "no click" in out.data["how"], out.data["how"]
+        assert "switch" in out.data["card_data"]["note"], (
+            "the record has to say which click was refused and why, or a later reader cannot tell "
+            "a refused click from a missing one")
+
+    def test_the_card_row_is_clicked_when_the_page_below_is_not_the_card(self, monkeypatch):
+        walk = self._CardWalk("network-and-wireless", click_reaches=True)
+        monkeypatch.setattr(network_page, "active_page", lambda: walk.page_id)
+        out = network_page.open_wifi_page(walk, item_id="network.item1")
+
+        assert walk.clicks == ["sidebar:network", "content:Wi-Fi"], walk.clicks
+        assert out.success and out.data["how"] == "opened by this click", out.data["how"]
+
+    def test_a_card_that_stays_shut_is_not_reported_as_open(self, monkeypatch):
+        walk = self._CardWalk("network-and-wireless", click_reaches=False)
+        monkeypatch.setattr(network_page, "active_page", lambda: walk.page_id)
+        out = network_page.open_wifi_page(walk, item_id="network.item1")
+
+        assert not out.success, "a click that did not reach the card cannot satisfy a card page"
+        assert out.data["how"] == "not open", out.data["how"]

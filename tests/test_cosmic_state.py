@@ -126,6 +126,50 @@ def test_the_measured_page_ids_are_not_the_sidebar_labels():
     assert json.dumps(PAGE_IDS)  # ids are plain strings, ready for the evidence bundle
 
 
+class TestThePageWitnessKnowsHowDeepItIs:
+    """`active_page` holds the **deepest** page open, so "does this match" is a three-way question.
+
+    Measured on 10.17.90.120 on 2026-12-30 (bundle `20261230T204146Z-2841e9`): the Wi-Fi card was open, the file
+    said `wifi`, a click on the sidebar's `Network & wireless` row changed **0 px** and left it at `wifi` - COSMIC
+    does not rewrite the stored id for a page that is already open - and `go_to_page("network")` called that a
+    failure.  Every item on the page then skipped, on a desktop showing exactly the right page one level deeper
+    than the witness asked for.  The fix is not to loosen the witness to "any id containing network": it is to say
+    which of the three situations happened, and to report the third one.
+    """
+
+    def test_the_measured_content_page_maps_to_the_sidebar_page_it_lives_under(self):
+        from harness.cosmic.state import CONTENT_PAGE_IDS, PAGE_IDS
+
+        assert CONTENT_PAGE_IDS["wifi"] == "network-and-wireless", (
+            "read from the state file by clicking the `Wi-Fi` row inside `Network & wireless` "
+            "(10.17.91.235, 26.04, 2026-12-30)")
+        #: A content id that maps to a page this harness cannot navigate to would make `page_matches` answer
+        #: `deeper` for a page no caller can ask for.
+        assert set(CONTENT_PAGE_IDS.values()) <= set(PAGE_IDS.values())
+        assert not set(CONTENT_PAGE_IDS) & set(PAGE_IDS.values()), (
+            "a sidebar id can never also be a content id: the two tables answer different questions")
+
+    def test_exact_deeper_and_other_are_three_different_answers(self):
+        from harness.cosmic.state import page_matches
+
+        assert page_matches("network-and-wireless", "network-and-wireless") == (True, "exact")
+        assert page_matches("wifi", "network-and-wireless") == (True, "deeper"), (
+            "the card is open: the page asked for is on screen, one level down")
+        assert page_matches("bluetooth", "network-and-wireless") == (False, "other")
+        assert page_matches(None, "network-and-wireless") == (False, "other"), (
+            "no stored id is not a match: it is the state file being absent, which the caller reports")
+
+    def test_the_deeper_rule_is_a_table_and_not_a_substring(self):
+        """`startswith` or `in` would answer `deeper` for a page that is merely spelled similarly."""
+        from harness.cosmic.state import page_matches
+
+        assert page_matches("network-and-wireless-advanced", "network-and-wireless") == (False, "other")
+        assert page_matches("wifi", "network") == (False, "other"), (
+            "`network` is not a key this harness uses; the sidebar key is `network` and its id is the long one")
+        assert page_matches("network-and-wireless", "wifi") == (False, "other"), (
+            "the relation points one way: being on the parent page does not mean the card is open")
+
+
 # ------------------------------------------------------------------- rows
 
 def test_the_content_box_excludes_the_sidebar_and_header():

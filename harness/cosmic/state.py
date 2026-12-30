@@ -30,6 +30,8 @@ __all__ = [
     "STATE_ROOT",
     "ACTIVE_PAGE",
     "PAGE_IDS",
+    "CONTENT_PAGE_IDS",
+    "page_matches",
     "active_page",
     "settings_running",
     "snapshot_config",
@@ -62,6 +64,32 @@ PAGE_IDS = {
     "system": "system",
     "about": "system",
 }
+
+
+#: A content row's own id, and the sidebar page that row lives under.  Measured by clicking and reading the file
+#: (10.17.91.235, 26.04, 2026-12-30): the sidebar word `Network & wireless` stores `network-and-wireless`, and the
+#: `Wi-Fi` row inside it stores `wifi`.
+#:
+#: The relation matters in the other direction as well, and that is what it cost to find out.  On 10.17.90.120 on
+#: 2026-12-30 (bundle `20261230T204146Z-2841e9`) the card was already open, a click on the sidebar's
+#: `Network & wireless` row changed **0 px** and left the file at `wifi`, and `go_to_page("network")` called that a
+#: failure - so every item on the page skipped on a window that was showing exactly the right page, one level deeper
+#: than the witness asked for.
+CONTENT_PAGE_IDS = {"wifi": "network-and-wireless"}
+
+
+def page_matches(page_id: str | None, expected: str) -> tuple[bool, str]:
+    """Whether `active_page`'s value means the app is showing `expected`, and **how** it matched.
+
+    `exact`, `deeper`, `other`.  Three words because they are three observations: the page asked for, a page inside
+    it, and somewhere else.  A navigation step that cannot tell them apart reports a desktop that is already right as
+    one that failed, and that is the mistake above.
+    """
+    if page_id == expected:
+        return True, "exact"
+    if page_id and CONTENT_PAGE_IDS.get(page_id) == expected:
+        return True, "deeper"
+    return False, "other"
 
 
 def active_page() -> str | None:

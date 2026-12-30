@@ -37,6 +37,7 @@ from harness.cosmic.state import (
     STATE_ROOT,
     active_page,
     diff_config,
+    page_matches,
     run_witness,
     run_witnesses,
     settings_running,
@@ -538,10 +539,28 @@ class CosmicSettingsWorkflow(Workflow):
         # is the compositor's own.  Tried only when the window is on an output this harness cannot read well,
         # and judged only by the re-measured box.
         moved = None
+        page_for_move = None
+        dialogs = None
         if (wanted is not None and focused is not None and focused.name != wanted.name
                 and self.window and self.baseline is not None):
-            moved = self.move_window_to_output(wanted, item_id=item_id)
-            if moved["reached"] and moved["presses"]:
+            #: The chord moves the **focused** window, and COSMIC reopens Settings on the page it was last on - after a
+            #: networking run that is the Wi-Fi card, and that page asks the keyring for a secret, so it raises a modal.
+            #: Measured on 10.17.90.120 on 2026-12-30 (bundle `20261230T204146Z-2841e9`): the prompt was up, three
+            #: `MoveToOutput` presses carried **the prompt** to eDP-1, and the settings window never left HDMI-A-1 -
+            #: the whole run then read and clicked against a window that had never been placed.  So the page is changed
+            #: first, to one that owns no secret: `Desktop` is the sidebar row that reads nothing the keyring holds,
+            #: and the navigation itself brings this app's own window to the front, which is the window the chord is
+            #: meant for.  Whether that page raised a prompt is not assumed here - `dialogs` and `page_for_move` sit in
+            #: the record beside the chord, and they are what says so.
+            dialogs = self._keyring_watch(item_id=item_id)
+            page_for_move = self.go_to_page("desktop", item_id=item_id)
+            if page_for_move.success:
+                moved = self.move_window_to_output(wanted, item_id=item_id)
+            else:
+                print(f"  [cosmic] not pressing MoveToOutput: the window could not be moved to the Desktop page first "
+                      f"({page_for_move.summary}); a chord pressed now goes to whatever window is focused, which is "
+                      "how a placement attempt moves a dialog instead of the app", flush=True)
+            if moved is not None and moved["reached"] and moved["presses"]:
                 final = moved["presses"][-1]
                 self.window = final["window"]
                 focused = output_at(self.outputs, self.window[0] + self.window[2] // 2,
@@ -549,7 +568,7 @@ class CosmicSettingsWorkflow(Workflow):
                 total, _boxes = changed(self.baseline, placed) if placed is not None else (total, [])
                 print(f"  [cosmic] {len(moved['presses'])} MoveToOutput press(es): the settings window is now "
                       f"{self.window} on {focused.name if focused else None}", flush=True)
-            elif not moved["reached"]:
+            elif moved is not None and not moved["reached"]:
                 print(f"  [cosmic] MoveToOutput did not reach {wanted.name}: "
                       f"{[(entry['chord'], entry['window'], entry['on']) for entry in moved['presses']] or moved.get('note')}",
                       flush=True)
@@ -569,6 +588,13 @@ class CosmicSettingsWorkflow(Workflow):
                           "landed": focused.name if focused else None,
                           "launches": len(attempts), "attempts": attempts,
                           "compositor_restored_it": restored_placement,
+                          #: What was true before the chord, as its own observation: the dialog check and the page
+                          #: this app's window was on.  `MoveToOutput` goes to the focused window, so a placement
+                          #: claim without these two fields cannot be told apart from one that moved a dialog.
+                          "dialogs_before_page": dialogs,
+                          "page_before_chord": ({"page": "desktop", "success": bool(page_for_move.success),
+                                                 "summary": page_for_move.summary}
+                                                if page_for_move is not None else None),
                           "moved_by_chord": bool(moved and moved["reached"] and moved["presses"]),
                           "move": moved},
             "process_alive": alive,
@@ -860,17 +886,25 @@ class CosmicSettingsWorkflow(Workflow):
         after, _ = self._shoot(item_id, "verify", f"page-{page}")
         page_id = active_page()
         pixels = changed(frame, after)[0] if after is not None else 0
+        #: Three answers, not two.  A click on a sidebar row whose page is already open does not rewrite the stored
+        #: id: measured on 10.17.90.120 on 2026-12-30, with the `Wi-Fi` card showing, the click changed 0 px and left
+        #: `wifi` in the file, and a witness that only accepted `network-and-wireless` refused a desktop that was
+        #: already on that page - one level inside it.  Refusing that skipped every item on the page.
+        matched, kind = page_matches(page_id, expected)
         report = {"page": page, "label": label, "located": True, "ocr_line": lines[0]["line_words"],
                   "box": list(box), "aim": list(aim), "click": clicked,
-                  "active_page": page_id, "expected_id": expected,
-                  "witness_matches": page_id == expected, "changed_pixels": pixels}
+                  "active_page": page_id, "expected_id": expected, "witness_kind": kind,
+                  "witness_matches": matched, "changed_pixels": pixels}
         if self.artifacts is not None:
             self.artifacts.save_detection(item_id, "verify", report, step="navigate")
-        if report["witness_matches"]:
+        if matched:
             self.page = page
-            self.subpage = None
-        return WorkflowResult(bool(report["witness_matches"]), item_id,
-                              f"active_page={page_id!r} expected {expected!r}, {pixels} px changed",
+            if kind == "exact":
+                self.subpage = None
+            #: `deeper` leaves `subpage` as it was: the app is inside this page, somewhere below the row this click
+            #: aimed at, and pretending otherwise would lose the one fact the witness just gave.
+        return WorkflowResult(matched, item_id,
+                              f"active_page={page_id!r} expected {expected!r} ({kind}), {pixels} px changed",
                               report)
 
     # ------------------------------------------------------------------- acting
@@ -1544,16 +1578,33 @@ class CosmicSettingsWorkflow(Workflow):
         and the loop continues only if that press moved it.  Two presses that leave the box unchanged end the
         attempt, because a chord that does not move the window will not move it six times.  Nothing here trusts
         the input: the answer is always the measured box and the output under its centre.
+
+        **The chord goes to the focused window, not to the window this harness launched**, and that is not a
+        theoretical worry: measured on 10.17.90.120 on 2026-12-30 (bundle `20261230T204146Z-2841e9`), with the
+        login-keyring prompt on screen, three presses carried **the prompt** from HDMI-A-1 to eDP-1 while the
+        settings window did not move at all - seen from beside the box as a dialog sliding across the desk.  The
+        keyring answer that followed was typed into a window that a press meant for another one had just moved.
+        So the prompt is dealt with before the chord is touched, and a box measured after a press has to be the
+        launched window's own size to be followed, because `measure_window` re-derives a box from the largest
+        changed region and that region is not guaranteed to be this app.
         """
+        #: First the dialog, then the chord.  Cheap when the keyring is already unlocked: one property read.
+        dialog = self._keyring_watch(item_id=item_id)
         here = self.measure_window(item_id=item_id, step="05-move-before")
         if here["window"] is None:
-            return {"attempted": False, "reached": False, "presses": [], "start": here,
+            return {"attempted": False, "reached": False, "presses": [], "start": here, "dialogs": dialog,
                     "note": here.get("note") or "no window measured"}
         if here["on"] == wanted.name:
-            return {"attempted": False, "reached": True, "presses": [], "start": here}
+            return {"attempted": False, "reached": True, "presses": [], "start": here, "dialogs": dialog}
 
         presses: list[dict[str, Any]] = []
         box = here["window"]
+        #: The launched window's size, fixed for the whole attempt.  A window keeps its size when the compositor
+        #: moves it between outputs, so size - not position, not "whatever the diff found last" - is what says
+        #: whether a measured region is still this app.  Letting the reference roll forward with each measurement is
+        #: how a loop ends up chasing a dialog it has already mistaken for the window: the dialog stops moving, the
+        #: sizes agree, and the next press is reported as a successful placement.
+        launched_size = (box[2], box[3])
         for _ in range(max_presses):
             direction = self._direction_toward(box, wanted)
             modifiers, keysym = MOVE_TO_OUTPUT_CHORDS[direction][:-1], MOVE_TO_OUTPUT_CHORDS[direction][-1]
@@ -1564,17 +1615,41 @@ class CosmicSettingsWorkflow(Workflow):
             time.sleep(SETTLE["enter"])
             after = self.measure_window(item_id=item_id, step=f"06-move-{direction}-{len(presses) + 1}")
             moved = bool(after["window"]) and after["window"] != box
-            presses.append({"direction": direction, "chord": "+".join(MOVE_TO_OUTPUT_CHORDS[direction]),
-                            "window": after["window"], "on": after["on"], "moved": moved,
-                            "note": after.get("note")})
+            entry = {"direction": direction, "chord": "+".join(MOVE_TO_OUTPUT_CHORDS[direction]),
+                     "window": after["window"], "on": after["on"], "moved": moved,
+                     "note": after.get("note")}
+            #: A box of a different size is a different window - a dialog, a tooltip, the panel - and pressing the
+            #: chord again would send another focused-window shortcut to whatever is in front.  So the attempt ends
+            #: here, with both boxes in the record, rather than trying six times to move something that is not this
+            #: app.
+            if after["window"] and not self._same_window_size([0, 0, *launched_size], after["window"]):
+                entry["not_the_launched_window"] = {"was": list(box), "measured": list(after["window"]),
+                                                    "launched_size": list(launched_size)}
+                presses.append(entry)
+                break
+            presses.append(entry)
             if after["on"] == wanted.name:
-                return {"attempted": True, "reached": True, "presses": presses, "start": here}
+                return {"attempted": True, "reached": True, "presses": presses, "start": here, "dialogs": dialog}
             if not moved and len(presses) >= 2 and not presses[-2]["moved"]:
                 break
             if after["window"]:
                 box = after["window"]
-        return {"attempted": True, "reached": False, "presses": presses, "start": here,
-                "note": f"the chord did not put the window on {wanted.name}"}
+        foreign = [entry for entry in presses if entry.get("not_the_launched_window")]
+        return {"attempted": True, "reached": False, "presses": presses, "start": here, "dialogs": dialog,
+                "note": (f"{len(foreign)} press measured a box that is not the launched window's size: a different "
+                         "window moved, and this loop stopped rather than press into it again" if foreign
+                         else f"the chord did not put the window on {wanted.name}")}
+
+    @staticmethod
+    def _same_window_size(before: Sequence[int], after: Sequence[int]) -> bool:
+        """Whether two boxes are plausibly one window at another place: same size, within a few pixels.
+
+        The tolerance is not a guess at COSMIC's behaviour.  It is room for the frame and shadow edges the diff
+        includes - measured at 1-2 px between reads of the same window (`1057x797` and `1059x798` in bundle
+        `20261226T053021Z-9d8523`) - and it stays far below the size change of any window-to-dialog swap, which is
+        the confusion this guards.
+        """
+        return abs(after[2] - before[2]) <= 8 and abs(after[3] - before[3]) <= 8
 
     @staticmethod
     def _direction_toward(box: Sequence[int], wanted: Output) -> str:
