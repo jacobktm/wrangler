@@ -149,8 +149,8 @@ def test_a_history_pair_compares_through_the_same_call(tmp_path):
     store = Store(tmp_path / "store")
     add_run(store, "run-a", {"network.wifi": "passed", "dock.autohide": "passed"}, version="24.04~a")
     add_run(store, "run-b", {"network.wifi": "failed", "dock.autohide": "passed"}, version="24.04~b")
-    a = campaigns._run_brief(store, HOST, "run-a")
-    b = campaigns._run_brief(store, HOST, "run-b")
+    a = campaigns.run_brief(store, HOST, "run-a")
+    b = campaigns.run_brief(store, HOST, "run-b")
     direct = campaigns.compare_runs(store, a, b, MANIFEST)
     assert [row["n"] for row in direct["headline"]["regressions"]] == [1]
     assert direct["headline"]["counts"][words.PROVEN] == 1

@@ -498,26 +498,27 @@ def campaign_page(store: Store, ident: str, *, checklists: Path | None = None, a
     body.append("<h2>The two sides</h2>")
     body.append(facts([("baseline (A)", _side_facts(store, answer.get("baseline"), answer.get("baseline_missing"))),
                        ("candidate (B)", _side_facts(store, answer.get("candidate"), not answer.get("candidate")))]))
-    history_rows = answer.get("history") or []
-    if history_rows or answer.get("candidate"):
-        # Choosing which run is the baseline is a human decision, so it is offered here, on the campaign, and it
-        # records a choice rather than inventing one: the hub refuses a run whose checklist revision is not the one
-        # this hub is standing on, and says why on the campaign page.
+    own_runs = answer.get("history") or []
+    if answer.get("suite"):
+        # Choosing which run is the baseline is a human decision, so it is offered here, on the campaign.  It is
+        # offered even when the campaign has no runs of its own: a hub that already has runs from before campaigns
+        # existed gets its first baseline from those, and a campaign with nothing in it would otherwise be a page
+        # with no way to become comparable.
         body.append('<details class=admin><summary>Pick which run is the baseline</summary>'
                     '<p class=note>The comparison above is the picked baseline against the newest candidate.  '
                     'A run becomes the baseline only when a person chooses it, and the hub refuses a run measured '
                     'against a different revision of the checklist - comparing across two documents is how a '
                     'renamed checkbox turns into a phantom regression.</p>'
                     + _baseline_choices(store, ident, answer) + "</details>")
-    if history_rows:
-        body.append(f'<h3>Earlier runs on this branch ({len(history_rows)})</h3>')
+    if own_runs:
+        body.append(f'<h3>Earlier runs on this branch ({len(own_runs)})</h3>')
         rows = [[f'<a href="/runs/{esc(str(run.get("run_id")))}">{esc(str(run.get("run_id")))}</a>',
                  f'<span class=mono>{esc(run.get("version") or "not recorded")}</span>',
                  esc(str(store.machine(str(run.get("host") or "")).get("model") or "model not reported")),
                  _when(run.get("started")),
                  f'<a href="/campaigns/{esc(ident)}/compare?run={esc(str(run.get("run_id")))}">'
                  'compare this run with the baseline</a>']
-                for run in history_rows]
+                for run in own_runs]
         body.append(table(["run", "package version", "box", "started", "comparison"], rows))
         body.append('<p class=note>The comparison above is against the newest run. These stay listed because a fix '
                     'is only meaningful beside the run that found the problem.</p>')
@@ -586,31 +587,62 @@ def campaign_page(store: Store, ident: str, *, checklists: Path | None = None, a
 def _baseline_choices(store: Store, ident: str, answer: dict[str, Any]) -> str:
     """Every run this campaign could plausibly be measured against, each with the choice attached.
 
-    A radio-shaped list rather than one form, because the answer is per-run and each one has to be postable on its
-    own.  The currently picked run is marked, and a run whose bundle is not here is listed with that stated: a person
-    deciding which run is the baseline needs to know that the hub could not read it, not be offered a button that
-    fails for a reason the page never mentioned.
+    Two sections, because there are two kinds of candidate baseline.  The campaign's own runs are the ones it asked
+    for; the suite's other runs in this store are the ones the campaign never asked for and might still be the right
+    baseline - on a hub that has runs from before campaigns existed, that is where every baseline is.  Both go
+    through `choose_baseline`, which is the only place a baseline is decided, so the page cannot accept a run the
+    record layer would refuse.
     """
-    from hub import campaigns as campaign_records
-
-    runs = [run for run in ([answer.get("candidate")] + list(answer.get("history") or [])) if run]
-    if not runs:
-        return '<p class=note>No candidate run has been measured on this campaign yet, so there is nothing to pick.'
+    from hub import campaigns
     picked = str((answer.get("baseline") or {}).get("run_id") or "")
-    rows = []
-    for run in runs:
-        run_id = str(run.get("run_id") or "")
-        state = '<span class=note>this is the baseline</span>' if run_id == picked else (
-            f'<form method=post action="/campaigns/{esc(ident)}/baseline">'
-            f'<input type=hidden name=host value="{esc(str(run.get("host") or ""))}">'
-            f'<input type=hidden name=run_id value="{esc(run_id)}">'
-            '<button type=submit>Make this the baseline</button></form>')
-        rows.append([f'<a href="/runs/{esc(run_id)}">{esc(run_id)}</a>',
-                     f'<span class=mono>{esc(run.get("version") or "not recorded")}</span>',
-                     esc(str(store.machine(str(run.get("host") or "")).get("model") or "model not reported")),
-                     f'<code>{esc(str(run.get("checklist_digest") or "revision not recorded"))}</code>',
-                     "<span class=note>no bundle here, so no verdicts</span>" if not run.get("has_bundle") else state])
-    return table(["run", "package version", "box", "checklist revision it answered", "choice"], rows)
+    seen: set[str] = set()
+    own = []
+    # The picked baseline first: a person choosing a baseline needs to see what is currently chosen, not only the
+    # runs that could replace it.  A campaign whose baseline came from the store's older runs would otherwise show
+    # a picker with no sign that a choice had already been made.
+    for run in ([answer.get("baseline")] + [answer.get("candidate")] + list(answer.get("history") or [])):
+        # A requested baseline is a placeholder with no run behind it yet, and offering it as a choice would be a
+        # control that posts an empty run id.
+        if run and str(run.get("run_id") or "") and str(run.get("run_id") or "") not in seen:
+            seen.add(str(run.get("run_id") or ""))
+            own.append(run)
+    known = set(seen)
+    suite = str(answer.get("suite") or "")
+
+    def rows_for(runs: list[dict[str, Any]]) -> list[list[str]]:
+        out = []
+        for run in runs:
+            run_id = str(run.get("run_id") or "")
+            if run_id == picked:
+                state = '<span class=note>this is the baseline</span>'
+            elif not run.get("has_bundle"):
+                state = "<span class=note>no bundle here, so no verdicts</span>"
+            else:
+                state = (f'<form method=post action="/campaigns/{esc(ident)}/baseline">'
+                         f'<input type=hidden name=host value="{esc(str(run.get("host") or ""))}">'
+                         f'<input type=hidden name=run_id value="{esc(run_id)}">'
+                         '<button type=submit>Make this the baseline</button></form>')
+            out.append([f'<a href="/runs/{esc(run_id)}">{esc(run_id)}</a>',
+                        f'<span class=mono>{esc(run.get("version") or "not recorded")}</span>',
+                        esc(str(store.machine(str(run.get("host") or "")).get("model") or "model not reported")),
+                        f'<code>{esc(str(run.get("checklist_digest") or "revision not recorded"))}</code>',
+                        state])
+        return out
+
+    headers = ["run", "package version", "box", "checklist revision it answered", "choice"]
+    columns = [table(headers, rows_for(own), empty="this campaign has not measured a run yet")]
+    elsewhere = [campaigns.run_brief(store, str(run.get("host") or ""), str(run.get("run_id") or ""))
+                 for run in store.runs()
+                 if str(run.get("suite") or "") == suite and str(run.get("run_id") or "") not in known
+                 and store.read_manifest(str(run.get("host") or ""), str(run.get("run_id") or ""))]
+    if elsewhere:
+        shown = elsewhere[:12]
+        columns.append(f'<h4>Other runs of {esc(suite)} in this store ({len(elsewhere)})</h4>')
+        columns.append(table(headers, rows_for(shown)))
+        columns.append('<p class=note>These were never asked for by this campaign - a hub that has runs from before '
+                       'campaigns existed gets its baseline from here.  Making one the baseline records the choice '
+                       "and refuses the run if its checklist revision is not this hub's.</p>")
+    return "".join(columns)
 
 
 def _campaign_run_form(ident: str, answer: dict[str, Any]) -> str:
@@ -645,12 +677,31 @@ def campaign_new_form(store: Store, checklists: Path | None) -> str:
 
     The repository list is read out of the checklists this hub carries, so the form cannot offer a campaign for a
     package there is no contract for - and a campaign with no checklist could never answer anything.
+
+    The baseline question is on the same form, because acceptance criterion 3 asks for it there: either the campaign
+    starts by asking for a fresh baseline run, or it starts with a run this store already has.  Runs of every suite
+    are listed under their suite, and a mismatch is refused by `choose_baseline` rather than filtered out here - the
+    record layer is the only place a baseline is decided, so the form's job is to show the choices and let the rule
+    say no in words.
     """
     from hub import campaigns as campaign_records
 
     repos = campaign_records.known_repos(checklists)
     options = "".join(f'<option value="{esc(repo)}">{esc(repo)} ({esc(suite)})</option>'
                       for repo, suite in sorted(repos.items()))
+    by_suite: dict[str, list[str]] = {}
+    for run in store.runs():
+        run_id = str(run.get("run_id") or "")
+        suite = str(run.get("suite") or "")
+        if not run_id or not suite or not store.read_manifest(str(run.get("host") or ""), run_id):
+            continue
+        model = str(store.machine(str(run.get("host") or "")).get("model") or "model not reported")
+        when = _when(run.get("started"))
+        by_suite.setdefault(suite, []).append(
+            f'<option value="{esc(run_id)}">{esc(run_id)} - {esc(model)} - {esc(when)}</option>')
+    baseline_options = ['<option value="">request a fresh baseline run on the current release version</option>']
+    for suite in sorted(by_suite):
+        baseline_options.append(f'<optgroup label="{esc(suite)}">{"".join(by_suite[suite])}</optgroup>')
     return ('<details class=admin><summary>Start a campaign for a pull request</summary>'
             '<p class=note>A campaign is one pull request: the repository and its branch. The package, the suite and '
             'the checklist all follow from the repository, and a branch that already has a campaign is the same '
@@ -658,7 +709,11 @@ def campaign_new_form(store: Store, checklists: Path | None) -> str:
             '<form method=post action="/campaigns/new" class=grid>'
             f'<label>repository <select name=repo required>{options}</select></label>'
             '<label>branch <input name=branch required placeholder="the branch as it appears in the repository">'
-            '</label><button type=submit>Start the campaign</button></form></details>')
+            '</label>'
+            f'<label>which run is the baseline <select name=baseline_run>{"".join(baseline_options)}</select></label>'
+            '<p class=note>A run from another suite, or one measured against a different revision of the checklist, '
+            "is refused on the campaign page with the reason, rather than accepted and compared anyway.</p>"
+            '<button type=submit>Start the campaign</button></form></details>')
 
 
 def _hub_checklist_digest(checklists: Path | None) -> str:

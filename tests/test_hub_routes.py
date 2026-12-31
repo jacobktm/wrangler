@@ -264,6 +264,69 @@ class TestPostingACampaign:
             assert "/campaigns/pop-os_cosmic-settings-pr-2400" in url, url
             assert hub.store.campaign("pop-os_cosmic-settings-pr-2400").get("id")
 
+    def test_the_new_campaign_form_asks_which_run_is_the_baseline(self):
+        """Criterion 3: the baseline question is on the form that starts the campaign, not on a later page."""
+        with Served() as hub:
+            _status, html = hub.get("/campaigns")
+            assert 'name=baseline_run' in html, "the form has to carry the baseline choice, or creating a campaign " \
+                                                "on a hub that already has runs means re-running the suite first"
+            assert "request a fresh baseline run on the current release version" in html
+            assert "20261229T100000Z-baseaaaa" in html, "runs the store already has are offered as the baseline"
+
+    def test_a_new_campaign_can_start_with_a_baseline_that_was_already_measured(self):
+        """A run picked at creation is the campaign's baseline, recorded as a choice, and shown as such."""
+        with Served() as hub:
+            status, _html, url = hub.post("/campaigns/new", {"repo": "pop-os/cosmic-settings", "branch": "pr-2401",
+                                                             "baseline_run": "20261229T100000Z-baseaaaa"})
+            assert status == 200, status
+            record = hub.store.campaign("pop-os_cosmic-settings-pr-2401")
+            assert record["baseline"]["run_id"] == "20261229T100000Z-baseaaaa", record["baseline"]
+            assert record["baseline"]["source"] == "picked", "the comparison says a person chose this side"
+            assert "/campaigns/pop-os_cosmic-settings-pr-2401" in url
+            page = hub.get("/campaigns/pop-os_cosmic-settings-pr-2401")[1]
+            assert "this is the baseline" in page
+
+    def test_a_new_campaign_can_start_by_asking_for_a_fresh_baseline(self):
+        """The other half of criterion 3: no run offered means the campaign waits on a new one, and says so."""
+        with Served() as hub:
+            status, _html, _url = hub.post("/campaigns/new", {"repo": "pop-os/cosmic-settings", "branch": "pr-2402",
+                                                              "baseline_run": ""})
+            assert status == 200, status
+            record = hub.store.campaign("pop-os_cosmic-settings-pr-2402")
+            assert record["baseline"] == {"source": "requested"}, record["baseline"]
+            page = hub.get("/campaigns/pop-os_cosmic-settings-pr-2402")[1]
+            assert "a fresh baseline run was requested and has not been measured yet" in page
+
+    def test_a_campaign_starts_anyway_when_the_baseline_offered_is_refused(self):
+        """The pull request is real even when the run offered cannot be its side.
+
+        Refusing to create the campaign here would destroy the thing the person came to record; what the hub owes
+        them is the campaign plus the reason the baseline was not taken, on the page they are looking at.
+        """
+        with Served() as hub:
+            host, run_id = HOST_A, "20310101T000000Z-powersuite"
+            hub.store.save_run(host, run_id, {"host": host, "run_id": run_id, "suite": "system76-power",
+                                              "run_status": "finished"})
+            bundle = hub.store.run_dir(host, run_id) / "bundle"
+            bundle.mkdir(parents=True, exist_ok=True)
+            (bundle / "manifest.json").write_text(json.dumps({"status": "finished", "tests": []}), encoding="utf-8")
+            status, html, _url = hub.post("/campaigns/new", {"repo": "pop-os/cosmic-settings", "branch": "pr-2403",
+                                                             "baseline_run": run_id})
+            assert status == 400, status
+            assert "The campaign is started, but that run cannot be its baseline" in html
+            assert "system76-power" in html, "the refusal says which suite that run tested"
+            record = hub.store.campaign("pop-os_cosmic-settings-pr-2403")
+            assert record.get("id") and not record.get("baseline"), "the campaign exists, the baseline does not"
+
+    def test_a_baseline_named_that_is_not_in_the_store_says_so_on_the_campaign(self):
+        """A run id typed into the form is checked against the store before anything is claimed about it."""
+        with Served() as hub:
+            status, html, _url = hub.post("/campaigns/new", {"repo": "pop-os/cosmic-settings", "branch": "pr-2404",
+                                                             "baseline_run": "20310101T000000Z-nowhere"})
+            assert status == 400, status
+            assert "is not a run in this store" in html
+            assert hub.store.campaign("pop-os_cosmic-settings-pr-2404").get("id")
+
     def test_a_campaign_for_an_unknown_package_is_refused_on_the_page_not_in_a_log(self):
         """The refusal is the interface: it has to be where the person is, with the alternative named."""
         with Served() as hub:

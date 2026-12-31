@@ -366,8 +366,13 @@ def new_campaign(store: Store, *, repo: str, branch: str, suite: str, created: s
     return record
 
 
-def _run_brief(store: Store, host: str, run_id: str) -> dict[str, Any]:
-    """What a campaign keeps about a run it points at: identity, side, build, and the checklist revision."""
+def run_brief(store: Store, host: str, run_id: str) -> dict[str, Any]:
+    """What a campaign keeps about a run it points at: identity, side, build, and the checklist revision.
+
+    Public because it is how a page shows a run the way the record layer will see it.  A page that read `meta.json`
+    itself would show a version string the campaign never recorded, and the number a person chose on would not be
+    the number the choice was checked against.
+    """
     meta = store.read_meta(host, run_id) or {}
     build = meta.get("build") if isinstance(meta.get("build"), dict) else {}
     found = build.get("found") if isinstance(build.get("found"), dict) else {}
@@ -387,7 +392,7 @@ def add_candidate(store: Store, campaign_ident: str, *, host: str, run_id: str) 
     one stays in the record so the regression it found is still visible beside the fix.
     """
     record = store.campaign(campaign_ident)
-    brief = _run_brief(store, host, run_id)
+    brief = run_brief(store, host, run_id)
     if brief["suite"] != record.get("suite"):
         return {"ok": False, "campaign": record,
                 "reason": f"that run tested {brief['suite'] or 'no suite'}, and this campaign is about "
@@ -424,7 +429,7 @@ def choose_baseline(store: Store, campaign_ident: str, *, host: str, run_id: str
     records - so the comparison is between two named revisions, not a guess about what each run meant.
     """
     record = store.campaign(campaign_ident)
-    brief = _run_brief(store, host, run_id)
+    brief = run_brief(store, host, run_id)
     if brief["suite"] != record.get("suite"):
         return {"ok": False, "campaign": record,
                 "reason": f"that run tested {brief['suite'] or 'no suite'}, not {record.get('suite')}"}

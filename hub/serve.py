@@ -469,6 +469,12 @@ class Handler(BaseHTTPRequestHandler):
         Two answers are the minimum: the repository and the branch.  The suite is not asked for, because the
         checklist comes from the package and the hub already knows which package has one - asking would be a way of
         letting someone pair a pull request with the wrong contract.
+
+        A third answer is optional: the run to compare against.  Acceptance criterion 3 asks that a campaign can
+        start with a baseline already in the store, so a hub whose runs predate campaigns is not stuck re-running a
+        suite before it can compare anything.  The choice is handed to `choose_baseline` unchanged - if that refuses,
+        the campaign is still created (the pull request is real, and refusing to name it would lose the campaign) and
+        the page says in its own words that this campaign has no baseline and why the run offered could not be one.
         """
         outcome = campaigns.create_campaign(self.hub.store, repo=fields.get("repo") or "",
                                             branch=fields.get("branch") or "",
@@ -479,7 +485,35 @@ class Handler(BaseHTTPRequestHandler):
                 f"<div class=banner>{esc(outcome.get('reason') or '')}</div>",
                 current="/campaigns", crumbs=(("/campaigns", "Campaigns"), (None, "new campaign"))).encode())
             return
-        self._redirect(f"/campaigns/{outcome['id']}")
+        ident = outcome["id"]
+        run_id = (fields.get("baseline_run") or "").strip()
+        if not run_id:
+            from hub import campaigns as campaign_records
+
+            campaign_records.request_baseline(self.hub.store, ident)
+            self._redirect(f"/campaigns/{ident}")
+            return
+        found = self.hub.store.find_run(run_id)
+        if not found:
+            self._send(400, render.campaign_page(
+                self.hub.store, ident, checklists=self.hub.repo / "checklists",
+                notice=("The campaign is started, but that run is not a baseline",
+                        f"`{run_id}` is not a run in this store, so the campaign began with no baseline. "
+                        "Pick one from the run list on this page, or start a fresh baseline run from the form "
+                        "below.")).encode())
+            return
+        from hub import checklist as hub_checklist
+
+        choice = campaigns.choose_baseline(self.hub.store, ident, host=str(found[0].get("host") or ""),
+                                           run_id=run_id,
+                                           current_digest=hub_checklist.digest(self.hub.repo / "checklists") or "")
+        if choice.get("ok"):
+            self._redirect(f"/campaigns/{ident}")
+            return
+        self._send(400, render.campaign_page(
+            self.hub.store, ident, checklists=self.hub.repo / "checklists",
+            notice=("The campaign is started, but that run cannot be its baseline",
+                    str(choice.get("reason") or ""))).encode())
 
     def _campaign_start(self, campaign_ident: str, fields: dict[str, str]) -> None:
         """Ask for one side of a campaign's pair to be measured, and tie the job to the campaign.

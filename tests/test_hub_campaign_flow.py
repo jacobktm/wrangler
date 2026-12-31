@@ -277,6 +277,68 @@ class TestAChosenBaseline:
             "the refusal comes before the answer, because it is why there is no new answer"
 
 
+class TestACampaignAdoptsARunItNeverAskedFor:
+    """Criterion 3's other half: a baseline picked from history, on a hub that has runs from before campaigns.
+
+    Without this the redesign could not be adopted at all: every run in a live store predates campaigns, so a new
+    campaign would be a page with no comparison and no way to get one except by running the suite again.
+    """
+
+    def test_the_picker_lists_the_suites_other_runs_and_says_they_were_never_asked_for(self, tmp_path):
+        store = store_at(tmp_path)
+        campaign = campaigns.create_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                             checklists=CHECKLISTS)
+        host, run_id = "10.17.90.120", "20261228T060000Z-ancient"
+        store.save_run(host, run_id, {"host": host, "run_id": run_id, "suite": "cosmic-settings",
+                                      "run_status": "finished", "started": "2026-12-28T06:00:00+0000"})
+        (store.run_dir(host, run_id) / "bundle").mkdir(parents=True, exist_ok=True)
+        (store.run_dir(host, run_id) / "bundle" / "manifest.json").write_text(
+            json.dumps({"status": "finished", "tests": [{"id": "bluetooth.pairing", "status": "passed"}]}),
+            encoding="utf-8")
+        html = render.campaign_page(store, campaign["id"], checklists=CHECKLISTS)
+        assert "Other runs of cosmic-settings in this store (1)" in html
+        assert run_id in html
+        assert "never asked for by this campaign" in html, \
+            "the page says these runs are not the campaign's, rather than presenting them as if they were"
+
+    def test_choosing_one_of_those_runs_makes_it_the_baseline_if_the_revision_matches(self, tmp_path):
+        store = store_at(tmp_path)
+        campaign = campaigns.create_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                             checklists=CHECKLISTS)
+        from hub import checklist as hub_checklist
+
+        host, run_id = "10.17.90.120", "20261228T060000Z-ancient"
+        store.save_run(host, run_id, {"host": host, "run_id": run_id, "suite": "cosmic-settings",
+                                      "run_status": "finished", "started": "2026-12-28T06:00:00+0000",
+                                      "build": {"side": "baseline", "verdict": "matched"},
+                                      "checklist": {"digest": hub_checklist.digest(CHECKLISTS)}})
+        (store.run_dir(host, run_id) / "bundle").mkdir(parents=True, exist_ok=True)
+        (store.run_dir(host, run_id) / "bundle" / "manifest.json").write_text(
+            json.dumps({"status": "finished", "tests": [{"id": "bluetooth.pairing", "status": "passed"}]}),
+            encoding="utf-8")
+        outcome = campaigns.choose_baseline(store, campaign["id"], host=host, run_id=run_id,
+                                            current_digest=hub_checklist.digest(CHECKLISTS))
+        assert outcome["ok"], outcome
+        record = store.campaign(campaign["id"])
+        assert record["baseline"]["run_id"] == run_id and record["baseline"]["source"] == "picked"
+        html = render.campaign_page(store, campaign["id"], checklists=CHECKLISTS)
+        assert "this is the baseline" in html
+
+    def test_a_run_of_another_suite_is_never_offered(self, tmp_path):
+        """A system76-power run cannot be a cosmic-settings baseline, so it is not even put in the list."""
+        store = store_at(tmp_path)
+        campaign = campaigns.create_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                             checklists=CHECKLISTS)
+        host, run_id = "10.17.90.120", "20261228T060000Z-power"
+        store.save_run(host, run_id, {"host": host, "run_id": run_id, "suite": "system76-power",
+                                      "run_status": "finished"})
+        (store.run_dir(host, run_id) / "bundle").mkdir(parents=True, exist_ok=True)
+        (store.run_dir(host, run_id) / "bundle" / "manifest.json").write_text(
+            json.dumps({"status": "finished", "tests": []}), encoding="utf-8")
+        html = render.campaign_page(store, campaign["id"], checklists=CHECKLISTS)
+        assert run_id not in html, "the picker is scoped to the campaign's own checklist"
+
+
 class TestTheRunsOfOneCampaign:
     """`/history?campaign=` - the runs a campaign asked for, and a statement of how many there are."""
 
