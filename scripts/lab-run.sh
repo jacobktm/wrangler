@@ -330,3 +330,16 @@ fi
 # Everything after this point is the watcher: it requires the pointer to have **moved** from $BEFORE and requires that
 # bundle's report to exist, and says VERDICT: UNKNOWN otherwise.  The rules and their reasoning live in watch_run.sh.
 bash scripts/watch_run.sh "$HOST" "$LOG" "$BEFORE"
+watch_rc=$?
+
+# A run that reached its teardown left the box **unarmed**, and that state reads as a broken box: the cleanup restores
+# autologin and removes the sudoers grant, so ssh answers, there is no desktop, and a GUI run started now fails at the
+# session wait - a failure of the box's state, not of anything the product did.  Measured 2026-12-30 on both lab boxes
+# after the item-1 runs (`item1-settled-1406`, `item1-235-1412`): the log ended at its verdict and said nothing about
+# what state the box was in, so re-arming was something the next person had to remember.  The next `lab-run.sh` arms by
+# itself; this is the manual step, spelled out.  No passphrase is printed - the command names the variable.
+echo "recovery: if this run reached its cleanup, the box is back at the greeter - autologin restored, sudoers grant"
+echo "removed.  That is the run ending, not a fault, and a GUI run has to arm out of it.  By hand:"
+echo "  printf '%s\n' \"\$PASSPHRASE\" | ssh $HOST 'cd ~/gui-testing && bash scripts/arm_gui_session.sh'"
+echo "and the arm step of the next 'scripts/lab-run.sh' does the same thing on its own."
+exit "$watch_rc"

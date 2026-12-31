@@ -530,3 +530,21 @@ class TestItSaysWhatTheBoxWasToldAboutTheNetwork:
         assert "systemctl show" in text and "GUI_TESTING_HUB_ROOT" in text, (
             "the script must read the root and app path off the running unit")
         assert "refusing" in text.lower(), "a script that cannot tell which store to push from must say so"
+
+
+def test_the_driver_says_what_state_the_box_landed_in():
+    """A finished run leaves the box **unarmed**, and a log that stops at the verdict hides that.
+
+    Measured 2026-12-30 on both lab boxes after the item-1 runs: the teardown restored autologin and removed the
+    sudoers grant, so ssh answered, no desktop existed, and the driver's last line was a verdict.  Nothing said the
+    box had to be armed again, which is the shape a forgotten re-arm takes later: a session-wait failure in a run
+    whose product is fine.  Pinned as text rules - the reminder comes after the watcher, names the arm script and
+    the state it fixes, and never carries the passphrase.
+    """
+    text = DRIVER.read_text()
+    after = text[text.index("bash scripts/watch_run.sh"):]
+    assert "arm_gui_session.sh" in after, "the way back has to be spelled out beside the verdict, not remembered"
+    assert "greeter" in after and "sudoers" in after, "the reminder names the state, not only the command"
+    assert "$PASSPHRASE" in after, "the command is written with a variable, so it can be copied"
+    assert "system76" not in after, "the reminder may name the secret's variable, never its value"
+    assert 'exit "$watch_rc"' in after, "a printed reminder must not replace the watcher's exit status"
