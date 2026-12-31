@@ -634,3 +634,112 @@ class TestTheHubSurface:
         assert any(href == "/export" for _group, entries in NAV_GROUPS for href, _name in entries)
         html = export_index(Store(tmp_path / "store"), checklists=REPO / "checklists")
         assert 'href="/export"' in html or "QA exports" in html
+
+
+class TestThePerBundleExport:
+    """One bundle's own QA export: the contract marked from that bundle alone, and every gap given a reason.
+
+    The store-wide export answers "can this build go out?", and only the pair rule can answer that.  A person holding
+    one bundle is asking a different question - *which lines did this run settle, and which did it leave unspoken* -
+    and reusing the pair-rule file for that gets the wrong answer twice over: with one side measured nothing is
+    checked, so the report reads like a wall of failures, and if a mark were loosened instead, one run would be making
+    a release claim.  So the per-bundle file earns its marks from the bundle, and names the weaker rule above them.
+
+    It exists because the hub had no answer at all for the second question: a run page showed its own verdicts, and
+    the only checklist-shaped artifact was the pair export, which showed nothing settled for a run that had just
+    settled three things on one build.
+    """
+
+    def run_export(self, tmp_path, verdicts, run_id, **kwargs):
+        store = make_store(tmp_path, verdicts, **kwargs)
+        return store, qareport.run_export(store, HOST, run_id, SUITE, committed_manifest(), base=BASE, root=REPO)
+
+    def test_a_bundle_checks_what_it_recorded_and_the_file_names_the_weaker_rule(self, tmp_path):
+        """The line this run passed is checked here and unchecked in the pair export, and both say why."""
+        store, text = self.run_export(tmp_path, {"displays.rearrange_by_dragging": (None, "passed")}, RUN_B)
+        marked = [row for row in text.splitlines() if row.startswith("- [x]")]
+        assert len(marked) == 1 and "Plug in a second display" in marked[0], marked
+        assert "this run recorded passed" in marked[0]
+        assert "*this bundle's own verdicts, one build*" in marked[0], "the rule that earned the mark is named"
+        assert "not a release claim" in text and "/export/cosmic-settings" in text, text[:900]
+        pair = export(store)
+        assert "[x]" not in line(pair, "Plug in a second display"), \
+            "the pair export must not check what one side measured, even though this bundle's file can"
+
+    def test_every_line_this_bundle_left_unspoken_is_listed_with_its_reason(self, tmp_path):
+        """Four absences, four sentences, none of them silent.
+
+        This is the point of a per-run report: a run that selected three tests and passed one has still said nothing
+        about 39 lines, and a reviewer has to be able to tell *not selected* from *no test covers it* from *skipped*.
+        """
+        _store, text = self.run_export(tmp_path, {"displays.rearrange_by_dragging": (None, "passed"),
+                                                  "network.disconnect_is_witnessed": (None, "skipped"),
+                                                  "added.sound_output_volume": (None, "failed")}, RUN_B)
+        body = text.split("# Testing", 1)[1]
+        boxes = [row for row in body.splitlines() if row.lstrip().startswith("- [")]
+        assert len(boxes) == 40, len(boxes)
+        unchecked = [row for row in boxes if not row.lstrip().startswith("- [x]")]
+        assert all("  — " in row for row in unchecked), [row[:90] for row in unchecked if "  — " not in row][:3]
+        joined = "\n".join(boxes)
+        assert "this run skipped it" in joined, "a skip is a precondition not met - not a pass, not a gap"
+        assert "this run recorded **failed**" in joined
+        assert "nothing in this bundle recorded a verdict for this line" in joined
+        assert "no test covers this line" in joined
+        assert "Result: 1 of 40 lines settled by this bundle (36 upstream, 4 this project added)" in text, text[:900]
+
+    def test_another_bundle_s_verdict_does_not_reach_this_bundle_s_marks(self, tmp_path):
+        """Scoping is the claim: a pass filed by a different bundle cannot colour this file."""
+        verdicts = {"displays.rearrange_by_dragging": ("passed", "failed")}
+        _store, text = self.run_export(tmp_path, verdicts, RUN_B)
+        row = next(row for row in text.splitlines() if "Plug in a second display" in row
+                   and row.lstrip().startswith("- ["))
+        assert row.startswith("- [ ]"), row[:120]
+        assert "this run recorded **failed**" in row, row[:180]
+        _store, baseline = self.run_export(tmp_path, verdicts, RUN_A)
+        row = next(row for row in baseline.splitlines() if "Plug in a second display" in row
+                   and row.lstrip().startswith("- ["))
+        assert row.startswith("- [x]"), "the same line, the opposite answer, from the bundle that measured it"
+
+    def test_a_build_this_run_never_proved_is_stated_at_the_top(self, tmp_path):
+        """Marks stay, claims do not: an unverified run can report its own verdicts and must say what they attach to."""
+        _store, text = self.run_export(tmp_path, {"displays.rearrange_by_dragging": (None, "passed")},
+                                       RUN_B, build_verdict="mismatch")
+        assert "not proven" in text and "mismatch" in text, text[:900]
+        assert "- [x]" in text, "the bundle's own pass is still a fact about the bundle"
+
+    def test_the_per_bundle_file_keeps_upstream_s_words_and_ours_apart(self, tmp_path):
+        """Same fidelity rule as the pair export: upstream's document, then our section, neither spliced."""
+        _store, text = self.run_export(tmp_path, {"displays.rearrange_by_dragging": (None, "passed")}, RUN_B)
+        _document, upstream = checklist_doc.load(SUITE, REPO)
+        _additions, ours = checklist_doc.load_additions(SUITE, REPO)
+        upstream_part, added_part = text.split("# Testing", 1)[1].split("## Additions this project makes", 1)
+        marks_out = re.findall(r"^- \[( |x)\] (.+?)(?:  —|$)", upstream_part, flags=re.MULTILINE)
+        assert [words for _mark, words in marks_out] == [item.text for item in upstream]
+        added_marks = re.findall(r"^- \[( |x)\] (.+?)(?:  —|$)", added_part, flags=re.MULTILINE)
+        assert [words for _mark, words in added_marks] == [item.text for item in ours]
+
+    def test_the_route_exists_because_the_ladder_promises_it(self):
+        """A documented route that the handler does not serve is the defect this hub had with its search box."""
+        from hub import serve
+        from hub.render import LADDER
+
+        source = Path(serve.__file__).read_text(encoding="utf-8")
+        assert 'parts[3] == "checklist.md"' in source, "the ladder promises `/run/<box>/<id>/checklist.md`"
+        assert any(href.endswith("/checklist.md") for href, _clause in LADDER), \
+            "the ladder has to name it, or a reader cannot find it from anywhere"
+
+    def test_a_bundle_that_names_no_suite_gives_a_reason_rather_than_an_empty_file(self, tmp_path):
+        from hub.render import run_report_markdown
+
+        store = Store(tmp_path / "store")
+        store.save_run(HOST, "run-no-suite", {"host": HOST, "run_id": "run-no-suite", "suite": ""})
+        assert run_report_markdown(store, HOST, "run-no-suite", checklists=REPO / "checklists") is None, \
+            "no suite means no checklist to mark; the route turns `None` into the run page, which says which"
+
+    def test_the_run_page_links_its_own_export_and_says_what_a_mark_there_means(self, tmp_path):
+        from hub.render import run
+
+        store = make_store(tmp_path, {"displays.rearrange_by_dragging": (None, "passed")})
+        html = run(store, HOST, RUN_B)
+        assert f'href="/run/{HOST}/{RUN_B}/checklist.md"' in html, "the export is one click from the run"
+        assert "this run" in html and "pair" in html, "the link cannot promise a release claim"

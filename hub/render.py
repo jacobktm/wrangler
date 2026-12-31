@@ -60,6 +60,7 @@ LADDER = (
     ("/history", "the runs - one row per run, with its counts"),
     ("/run/<box>/<id>", "one run - what it settled, checkbox by checkbox"),
     ("/run/<box>/<id>/tests", "one run's test results - one row per test, the harness's own vocabulary"),
+    ("/run/<box>/<id>/checklist.md", "one run's own QA export - the checklist marked from that bundle alone"),
     ("/bundle/<box>/<id>/", "the files that are the proof, folder by folder"),
 )
 
@@ -806,6 +807,35 @@ def report_markdown(store: Store, suite: str, *, checklists: Path | None = None)
     if manifest.get("_unreadable"):
         return None
     return qareport.export(store, suite, manifest, base=_resource_base(store), root=directory.parent)
+
+
+def run_report_markdown(store: Store, host: str, run_id: str, *,
+                        checklists: Path | None = None) -> str | None:
+    """One bundle's QA export as markdown: the contract, marked from **that bundle's** verdicts.
+
+    The store-wide export answers "can this build go out?" and only the pair rule can answer that.  A reviewer
+    holding one bundle needs a different question answered - *which lines did this run actually settle, and which did
+    it leave unspoken* - and borrowing the pair-rule export for that would either check nothing (one side is never a
+    pair) or overstate (one run is never a release).  So this file earns its marks from the bundle alone and says so
+    in its first lines, with the weaker rule spelled out above the marks.
+
+    `None` when the bundle names no suite or the manifest cannot be read; the route says which, rather than 404.
+    """
+    from hub import checklist, qareport
+
+    try:
+        meta = store.read_meta(host, run_id)
+    except Exception:
+        return None
+    suite = str((meta or {}).get("suite") or "")
+    if not suite:
+        return None
+    directory = checklist_dir(store, checklists)
+    manifest = checklist.load_manifest(directory, suite)
+    if manifest.get("_unreadable"):
+        return None
+    return qareport.run_export(store, host, run_id, suite, manifest, base=_resource_base(store),
+                               root=directory.parent)
 
 
 def checklist_item(store: Store, suite: str, number: str, *, checklists: Path | None = None) -> str:
@@ -2408,6 +2438,10 @@ def run(store: Store, host: str, run_id: str) -> str:
         ("vision model", esc(f'{dut.get("provider")} · {dut.get("address")}:{dut.get("port")} · '
                              f'{dut.get("model")}' if dut.get("provider") else "not recorded")),
         ("measured against", _checklist_cell(meta.get("checklist"))),
+        ("this run's own QA export",
+         f'<a href="/run/{esc(host)}/{esc(run_id)}/checklist.md">the checklist, marked from this bundle alone</a>'
+         ' <span class=note>a checked box there means <b>this run</b> recorded a pass for that line; a release claim '
+         'needs both sides of the pair, which is <a href="/export">the QA export</a></span>'),
         ("build this run is a claim about", _build_cell(meta.get("build"))),
         ("sections the hub does not model",
          ", ".join(f'<code>{esc(section)}</code>' for section in (dut.get("box_sections_kept") or []))

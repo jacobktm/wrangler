@@ -106,6 +106,17 @@ class Handler(BaseHTTPRequestHandler):
             self._page(render.export_page(store, parts[1], checklists=self.hub.repo / "checklists"))
         elif parts[0] == "box" and len(parts) == 2:
             self._page(render.box(store, parts[1]))
+        elif parts[0] == "run" and len(parts) == 4 and parts[3] == "checklist.md":
+            # One bundle's own QA export: the contract, marked from this bundle's verdicts alone, with every line it
+            # did not settle left unchecked and the reason beside it.  Text rather than a page for the same reason
+            # `/export/<suite>.md` is text - a reviewer wants the checklist, not chrome around it.  A bundle that
+            # names no suite, or a manifest that cannot be read, goes back to the run page, which says which.
+            markdown = render.run_report_markdown(store, parts[1], parts[2],
+                                                  checklists=self.hub.repo / "checklists")
+            if markdown is None:
+                self._page(render.run(store, parts[1], parts[2]))
+            else:
+                self._send(200, markdown.encode("utf-8"), "text/markdown; charset=utf-8")
         elif parts[0] == "run" and len(parts) == 3:
             self._page(render.run(store, parts[1], parts[2]))
         elif parts[0] == "jobs":

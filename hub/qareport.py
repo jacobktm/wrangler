@@ -221,6 +221,158 @@ def decide(rows: list[dict[str, Any]]) -> dict[int, tuple[str, str, str]]:
     return out
 
 
+def decide_run(rows: list[dict[str, Any]]) -> dict[int, tuple[str, str, str]]:
+    """The same three-part answer, from **one bundle's** verdicts instead of a pair's.
+
+    The shape is deliberately identical to `decide`, and the rule labels are deliberately different: the mark means
+    something weaker here, and an export that let it mean the same thing would be a release claim made by one run.
+    """
+    kids = children_of(rows)
+    marks = {int(row["n"]): run_line_state(row) for row in rows}
+    out: dict[int, tuple[str, str, str]] = {}
+    for row in rows:
+        n = int(row["n"])
+        if n in kids:
+            child_marks = [marks[child][0] for child in kids[n]]
+            proven = sum(1 for mark in child_marks if mark == "x")
+            out[n] = ("x" if child_marks and proven == len(child_marks) else " ",
+                      f"{proven} of {len(child_marks)} sub-items settled by this run",
+                      "a parent line, decided by its sub-items")
+            continue
+        mark, note = marks[n]
+        rule = "this bundle's own verdicts, one build" if row.get("item_ids") else "no coverage"
+        out[n] = (mark, note, rule)
+    return out
+
+
+def run_line_state(row: dict[str, Any]) -> tuple[str, str]:
+    """One checkbox's mark and sentence, as far as a single bundle can speak.
+
+    Four absences, four sentences - the same discipline as the store-wide export, because "the run did not select
+    it", "the run measured and could not tell", "the run skipped it" and "nothing in this project covers this line"
+    are four different facts, and a reviewer who cannot tell them apart starts fixing the wrong one.
+    """
+    if not row.get("item_ids"):
+        observed = row.get("observed") or []
+        if observed:
+            return " ", ("no test settles this line; these ids only looked at the area and settle nothing: "
+                         + ", ".join(f"`{name}`" for name in observed))
+        if row.get("mode") == "manual":
+            return " ", "a check a person makes by hand, by decision - a run cannot settle it"
+        return " ", "no test covers this line"
+    verdict = str(row.get("verdict") or "")
+    if verdict == "passed":
+        return "x", "this run recorded passed"
+    if verdict == "failed":
+        return " ", "this run recorded **failed**"
+    if verdict == "skipped":
+        return " ", "this run skipped it - the precondition was not met, so the control was never exercised"
+    if verdict in ("unknown", "error"):
+        return " ", f"this run measured and could not tell ({verdict})"
+    return " ", "nothing in this bundle recorded a verdict for this line"
+
+
+def run_rows_for(store: Store, host: str, run_id: str, manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    """The checklist joined to one bundle's verdicts only.
+
+    `store.item_index()` is whole-store by design; this narrows the same index to the bundle being read, so the join
+    rules, the ids and the provenance of each line are exactly the ones the store-wide export uses.  Manual entries
+    are left out on purpose: a person's verdict belongs to a moment and an operator, not to this bundle.
+    """
+    index = {name: [entry for entry in entries
+                    if entry.get("run_id") == run_id and entry.get("host") == host]
+             for name, entries in store.item_index().items()}
+    return checklist.rows(manifest, {name: entries for name, entries in index.items() if entries})
+
+
+def run_header(store: Store, host: str, run_id: str, suite: str, manifest: dict[str, Any],
+               rows: list[dict[str, Any]], states_map: dict[int, tuple[str, str, str]]) -> list[str]:
+    """What a per-bundle export is, in its first lines: one run, one build, and a weaker mark than the pair's."""
+    meta = store.read_meta(host, run_id) or {}
+    build = meta.get("build") if isinstance(meta.get("build"), dict) else {}
+    found = build.get("found") if isinstance(build.get("found"), dict) else {}
+    installed = str((found.get(suite) or {}).get("installed") or "") if isinstance(found.get(suite), dict) else ""
+    proven = sum(1 for mark, _note, _rule in states_map.values() if mark == "x")
+    upstreams = sum(1 for row in rows if row.get("upstream", True))
+    ours = len(rows) - upstreams
+    composition = f" ({upstreams} upstream, {ours} this project added)" if ours else ""
+    out = [
+        "# Regression checklist - one run",
+        "",
+        f"Run `{run_id}` on `{host}`, suite `{suite}`, selection "
+        f"`{meta.get('selection') or '(whole suite - nothing was filtered)'}`.",
+        f"Checklist: <{blob(manifest)}> (document sha256 `{manifest.get('document_sha256')}`).",
+    ]
+    if manifest.get("additions_sha256"):
+        out += ["", f"Additions: `docs/additions/{suite}.md` (sha256 `{manifest['additions_sha256']}`) - "
+                    f"{ours} line(s) this project added, joined by the same quote rule and marked as ours below."]
+    out += ["",
+            "**What a checked box means here:** this bundle recorded a passing verdict for that line.  That is a "
+            "weaker claim than the QA export's, and it is not a release claim - one run measured one build, and the "
+            "release claim is the pair rule on `/export/" + suite + "`.",
+            "",
+            "Build this run is a claim about: "
+            + (f"`{installed}`" if build.get("verdict") == "matched" and installed else
+               f"**not proven** (the run's own package answer gave `{build.get('verdict') or 'nothing'}`)")
+            + (f", side {build.get('side')}" if build.get("side") else ""),
+            f"Result: {proven} of {len(rows)} lines settled by this bundle{composition}.",
+            "",
+            "## Checklist",
+            ""]
+    return out
+
+
+def run_export(store: Store, host: str, run_id: str, suite: str, manifest: dict[str, Any], *,
+               base: str = "", root: Path | None = None) -> str:
+    """One bundle's QA export: the contract, marked from that bundle's verdicts, every line accounted for."""
+    rows = run_rows_for(store, host, run_id, manifest)
+    states_map = decide_run(rows)
+    out = "\n".join(run_header(store, host, run_id, suite, manifest, rows, states_map)) + "\n"
+    out += _marked_documents(suite, rows, states_map, base=base, root=root)
+    return out
+
+
+def _marked_documents(suite: str, rows: list[dict[str, Any]], states_map: dict[int, tuple[str, str, str]], *,
+                      base: str = "", root: Path | None = None) -> str:
+    """Both documents, marked: upstream's, then ours, each by the states of whichever export is asking.
+
+    Split out because the store-wide export and a per-bundle export differ in **how a mark is earned** and must not
+    differ in anything else - not the wording, not the order, not which section our lines land in.
+    """
+    def mark_for(row_n: int, slug: str, into: dict[str, tuple[str, str]]) -> None:
+        state = states_map.get(row_n)
+        if not state:
+            return
+        mark, note, rule = state
+        row = next((item for item in rows if int(item["n"]) == row_n), None)
+        links = evidence_links(row, suite, base=base) if row else []
+        pieces = [note] if note else []
+        if rule not in ("pair rule", "no coverage"):
+            pieces.append(f"*{rule}*")
+        suffix = ("  — " + "; ".join(pieces)) if pieces else ""
+        into[slug] = (mark, suffix + (" · " + " · ".join(links) if links else ""))
+
+    document = checklist_doc.load(suite, root or ROOT)[0]
+    lines = checklist_doc.parse(document)
+    states: dict[str, tuple[str, str]] = {}
+    for line in lines:
+        mark_for(line.n, line.slug, states)
+    out = checklist_doc.reemit(document, states) + "\n"
+
+    additions_document, addition_lines = checklist_doc.load_additions(suite, root or ROOT)
+    if addition_lines:
+        offset = len(lines)  # the manifest numbers our lines after upstream's, in the same order
+        addition_states: dict[str, tuple[str, str]] = {}
+        for line in addition_lines:
+            mark_for(offset + line.n, line.slug, addition_states)
+        out += ("\n## Additions this project makes\n\n"
+                "The lines below are **not upstream's**: they are claims this project's tests settle that "
+                f"`TESTING.md` never asks, from `docs/additions/{suite}.md`. Same marks, same rules, and their "
+                "checkbox pages say so too.\n\n"
+                + checklist_doc.reemit(additions_document, addition_states) + "\n")
+    return out
+
+
 def evidence_links(row: dict[str, Any], suite: str, *, base: str = "") -> list[str]:
     """The links behind one checkbox, in the order a reviewer opens them.
 
@@ -315,46 +467,10 @@ def header(store: Store, suite: str, manifest: dict[str, Any], rows: list[dict[s
 
 def export(store: Store, suite: str, manifest: dict[str, Any], *, base: str = "", root: Path | None = None) -> str:
     """The upstream document, marked and linked - then ours - the text meant for a pull request or a QA review."""
-    document = checklist_doc.load(suite, root or ROOT)[0]
-    lines = checklist_doc.parse(document)
     rows = rows_for(store, suite, manifest)
     states_map = decide(rows)
-
-    def mark_for(row_n: int, slug: str, into: dict[str, tuple[str, str]]) -> None:
-        """One checkbox's mark, sentence, rule and links, keyed by slug for whichever document holds it."""
-        state = states_map.get(row_n)
-        if not state:
-            return
-        mark, note, rule = state
-        row = next((item for item in rows if int(item["n"]) == row_n), None)
-        links = evidence_links(row, suite, base=base) if row else []
-        pieces = [note] if note else []
-        if rule not in ("pair rule", "no coverage"):
-            pieces.append(f"*{rule}*")
-        suffix = ("  — " + "; ".join(pieces)) if pieces else ""
-        into[slug] = (mark, suffix + (" · " + " · ".join(links) if links else ""))
-
-    states: dict[str, tuple[str, str]] = {}
-    for line in lines:
-        mark_for(line.n, line.slug, states)
-    marked = checklist_doc.reemit(document, states)
-    out = "\n".join(header(store, suite, manifest, rows, states_map, base=base)) + "\n" + marked + "\n"
-
-    # Our own lines, in a section that says whose they are.  They are not spliced into upstream's document - a
-    # reviewer pasting this into a pull request must never mistake an added claim for the vendor's - but they are
-    # exported and marked by the same rules, because a run that settled them deserves to say so.
-    additions_document, addition_lines = checklist_doc.load_additions(suite, root or ROOT)
-    if addition_lines:
-        offset = len(lines)  # the manifest numbers additions after upstream's lines, in the same order
-        addition_states: dict[str, tuple[str, str]] = {}
-        for line in addition_lines:
-            mark_for(offset + line.n, line.slug, addition_states)
-        out += ("\n## Additions this project makes\n\n"
-                "The lines below are **not upstream's**: they are claims this project's tests settle that "
-                f"`TESTING.md` never asks, from `docs/additions/{suite}.md`. Same marks, same rules, and their "
-                "checkbox pages say so too.\n\n"
-                + checklist_doc.reemit(additions_document, addition_states) + "\n")
-    return out
+    out = "\n".join(header(store, suite, manifest, rows, states_map, base=base)) + "\n"
+    return out + _marked_documents(suite, rows, states_map, base=base, root=root)
 
 
 def summary(store: Store, suite: str, manifest: dict[str, Any]) -> dict[str, Any]:
