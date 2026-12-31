@@ -196,7 +196,13 @@ class TestTheSettingsNameANetworkAndAWayBackIn:
             assert not helper.SSID_RE.match(bad) and not hubconfig._SSID_RE.match(bad), bad
         # 63 is the longest a WPA passphrase may be, so the boundary is worth naming in the pin: 64 is refused
         # by both, and a hub that accepted one the helper refuses would store a key that cannot be used.
-        for psk in ("a-test-key-8", "a-lab-passphrase-placeholder-" * 2, "0" * 63):  # hygiene: allow - key-shaped fixtures
+        #
+        # The values are shaped for length, not for secrecy, and one of them used to be a 48-character hex blob.
+        # Sitting next to a variable named `psk`, that is exactly what a secret scanner is built to notice: it
+        # reported this pin as a leaked `generic-api-key`, and the argument that it was only a fixture had to be made
+        # by a human reading the line.  A value that reads as a placeholder on its face is the cheaper answer - the
+        # pin tests the same boundaries either way, and this file is now worse at holding a real key than it was.
+        for psk in ("a-test-key-8", ("a-lab-passphrase-placeholder-" * 2)[:48], "0" * 63):
             assert helper.PSK_RE.match(psk) and hubconfig._PSK_RE.match(psk), psk
 
     def test_the_hub_and_the_helper_agree_on_a_saved_connection_name(self):
