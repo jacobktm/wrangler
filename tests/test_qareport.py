@@ -442,7 +442,9 @@ class TestTheEvidenceLinks:
         store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")})
         row = line(export(store), "Displays can be rearranged via dragging")
         assert f"/checklist/{SUITE}/17" in row, row
-        assert f"/item?name=displays.rearrange_by_dragging" in row, row
+        assert (f"/bundle/{HOST}/{RUN_A}/items/displays.rearrange_by_dragging/" in row
+                or f"/bundle/{HOST}/{RUN_B}/items/displays.rearrange_by_dragging/" in row), \
+            "the id links into the bundle folder that recorded it - one click, not an item page in between"
         assert f"/run/{HOST}/{RUN_A}" in row and f"/run/{HOST}/{RUN_B}" in row, row
 
     def test_an_unmarked_line_still_links_its_checkbox_page(self, tmp_path):
@@ -468,7 +470,7 @@ class TestTheEvidenceLinks:
         store = make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed"),
                                       "bluetooth.affordances": ("passed", "passed")})
         store.create_manual({"id": "man-x", "operator": "jacob", "state": "open", "items": []})
-        served = ("/checklist/", "/item?name=", "/run/", "/manual/", "/resources/", "/bundle/")
+        served = ("/checklist/", "/run/", "/history/manual/", "/resources/", "/bundle/")
         hub_links, outside = 0, []
         for target in re.findall(r"\]\((https?://[^)\s]+)\)", export(store)):
             if target.startswith(BASE):
@@ -667,7 +669,8 @@ class TestThePerBundleExport:
         assert len(marked) == 1 and "Plug in a second display" in marked[0], marked
         assert "this run recorded passed" in marked[0]
         assert "*this bundle's own verdicts, one build*" in marked[0], "the rule that earned the mark is named"
-        assert "not a release claim" in text and "/export/cosmic-settings" in text, text[:900]
+        assert ("not a release claim" in text
+                and "pair rule on the export of the campaign this run belongs to" in text), text[:900]
         pair = export(store)
         assert "[x]" not in line(pair, "Plug in a second display"), \
             "the pair export must not check what one side measured, even though this bundle's file can"

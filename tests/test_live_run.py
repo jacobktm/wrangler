@@ -206,3 +206,36 @@ def test_live_state_reaches_the_campaign_pages_rather_than_its_own_page(tmp_path
     html = render.campaigns_home(store, checklists=pathlib.Path(__file__).resolve().parents[1] / "checklists")
     assert "no campaign claimed" in html, "an unclaimed run in flight has to be visible from the front door"
     assert "job-in-flight" not in html, "the home page names how many are in flight, not a job table"
+
+
+def test_a_campaign_page_shows_its_own_job_and_its_watcher_lines(tmp_path):
+    """Section 8's other half: the live state moves to the pages that own the job.
+
+    The old page listed jobs by when they were started; a person watching *their pull request* wants the lines on
+    the campaign they started, with the same wording the old page used - including the sentence that keeps an empty
+    watcher output from reading as a dead run.
+    """
+    from hub import campaigns
+
+    store = Store(pathlib.Path(tmp_path) / "store")
+    record = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                    suite="cosmic-settings")
+    job = _in_flight(store)
+    store.update_job(job["id"], campaign=record["id"])
+    html = render.campaign_page(store, record["id"])
+    assert "watcher output" in html and "poll 7" in html, "the campaign page carries its own watcher lines"
+    assert "http-equiv=refresh" in html, "and refreshes while the job is in flight"
+    assert "no separate" not in html  # the page does not defer watching to another page
+
+
+def test_a_box_page_shows_what_is_in_flight_on_it(tmp_path):
+    """The box page is where "is this machine busy, and with what" gets answered, next to its runs."""
+    store = Store(pathlib.Path(tmp_path) / "store")
+    _in_flight(store)
+    html = render.box(store, "10.17.91.235")
+    assert "Requests for this box" in html
+    assert "poll 7" in html, "the watcher lines for this box, on this box's page"
+    assert "http-equiv=refresh" in html, "and it refreshes while something is running on it"
+    html = render.box(store, "10.17.90.120")
+    assert "never been asked to do anything on this box" in html
+    assert "http-equiv=refresh" not in html, "an idle box's page does not refresh itself"

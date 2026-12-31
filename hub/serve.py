@@ -174,6 +174,10 @@ class Handler(BaseHTTPRequestHandler):
             self._page(render.resources(store))
         elif parts[0] == "running":
             self._page(render.running(store))
+        elif parts[0] == "history" and len(parts) == 3 and parts[1] == "manual":
+            # Legacy manual entries are history: readable, never an input surface.  New observations are recorded
+            # by a session inside a campaign (`/sessions/<id>`), where the side's run supplies the attribution.
+            self._page(render.manual_entry(store, parts[2], read_only=True))
         elif parts[0] == "history":
             query = parse_qs(parsed.query)
             self._page(render.history(store, query=_one(query, "query"), host=_one(query, "host"),

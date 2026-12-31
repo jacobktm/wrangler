@@ -416,6 +416,30 @@ class TestManualSessionsOverHttp:
             assert "No manual session with that id" in html
 
 
+class TestALegacyManualEntryOverHttp:
+    """The old `/manual` entries under history: readable, and not a form.
+
+    Section 8 says existing manual entries without build attribution stay readable in history, marked unattributed,
+    and never count toward proven.  What the router adds to that is a shape: the entry is addressed from history,
+    and the page that shows it has no way to record anything, because recording now happens in a session attached
+    to a campaign side.
+    """
+
+    def test_the_entry_is_readable_under_history_and_offers_no_verdict_form(self):
+        with Served() as hub:
+            hub.store.create_manual({"id": "man-old", "box": "10.17.90.120", "operator": "jacob",
+                                     "state": "open",
+                                     "items": [{"item": "touchpad.two_finger_scroll", "verdict": "passed",
+                                                "note": "as expected"}]})
+            status, html = hub.get("/history/manual/man-old")
+            assert status == 200
+            assert "touchpad.two_finger_scroll" in html and "as expected" in html
+            assert 'name="verdict:' not in html, "a readable entry is not an input surface"
+            assert "never counts toward proven" in html
+            status, html = hub.get("/history")
+            assert "man-old" in html and "Manual entries recorded outside a campaign" in html
+
+
 class TestComparingAnyTwoRuns:
     """Criterion 5: any two runs of one checklist, per checkbox, through the same machinery a campaign uses."""
 

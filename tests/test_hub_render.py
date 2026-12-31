@@ -17,7 +17,8 @@ import pathlib
 import pytest
 
 from hub import render
-from hub.render import (box, boxes, checklist_item, checklist_page, config_page, directory_listing, history, index,
+from hub.render import (box, boxes, campaigns_home, campaign_page, checklist_item, checklist_page, config_page,
+                        directory_listing, history, index,
                         item, items, jobs,
                         manual_entry, manual_list, resources, run, start)
 from hub.store import Store
@@ -94,7 +95,7 @@ class TestTheRunPageTellsTheTruth:
         manifest["tests"].append({"id": "power.profiles", "status": "not_run", "summary": "cut short"})
         add_run(store, "10.17.90.120", "r1", manifest=manifest)
         html = run(store, "10.17.90.120", "r1")
-        row = html.split('<a href="/item?name=power.profiles">')[1]
+        row = html.split('<code>power.profiles</code>')[1]
         assert "b-not_run" in row[:400] and "b-passed" not in row[:400]
 
     def test_each_item_row_links_to_its_files_and_to_its_folder(self, store):
@@ -106,10 +107,21 @@ class TestTheRunPageTellsTheTruth:
         assert "no files recorded" in html, "the item with no evidence says so instead of showing a blank cell"
 
     def test_an_item_that_failed_earlier_shows_the_run_that_recorded_it(self, store):
+        """The non-pass is a claim about one run, and the box page links straight to that run.
+
+        This pin used to follow an item link from the run page to a cross-run item history page.  Section 8 retired
+        that page: an item's evidence lives under the run that recorded it, one click away.  What still has to be
+        true - and what this now checks on the page about the box - is that seeing a failed item immediately names
+        and links the run whose bundle holds the evidence, rather than leaving the reader to go find it.
+        """
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
         add_run(store, "10.17.91.235", "r2", manifest=FAILING)
-        html = run(store, "10.17.90.120", "r1")
-        assert '/item?name=sound.volume' in html, "every verdict links to the item's own history"
+        html = box(store, "10.17.91.235")
+        row = html.split('<code>sound.volume</code>')[1]
+        assert "/run/10.17.91.235/r2" in html.split('<code>sound.volume</code>')[0][-120:], \
+            "the failed item links to the run that recorded it"
+        assert "/bundle/10.17.91.235/r2/items/sound.volume/" in row[:600], \
+            "and the evidence folder is on the same row: one click from verdict to evidence"
 
     def test_the_path_the_evidence_crossed_is_recorded_next_to_the_durations(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST,
@@ -333,7 +345,9 @@ class TestTheStoreIsBrowseable:
     def test_a_box_page_links_the_items_it_last_failed(self, store):
         add_run(store, "10.17.91.235", "r2", manifest=FAILING)
         html = box(store, "10.17.91.235")
-        assert "sound.volume" in html and "/item?name=sound.volume&amp;host=10.17.91.235" in html
+        assert "sound.volume" in html and "/run/10.17.91.235/r2" in html
+        assert "/bundle/10.17.91.235/r2/items/sound.volume/" in html, \
+            "the row carries its evidence folder too: the verdict is one click from what proves it"
         html = box(store, "192.168.0.9")
         assert "No runs collected from this box" in html
 
@@ -448,33 +462,39 @@ class TestTheRestOfTheHub:
     def test_jobs_never_render_a_password(self, store):
         store.create_job({"id": "job-1", "host": "10.17.90.120", "suite": "cosmic-settings",
                           "password": "not-a-real-key", "state": "done"})
-        html = jobs(store)
+        html = box(store, "10.17.90.120")
         assert "not-a-real-key" not in html and "job-1" in html
 
     def test_a_live_job_refreshes_and_a_finished_one_does_not(self, store):
         store.create_job({"id": "job-2", "host": "10.17.90.120", "state": "running"})
-        assert "http-equiv=refresh" in jobs(store)
+        assert "http-equiv=refresh" in box(store, "10.17.90.120")
+        assert "http-equiv=refresh" in campaigns_home(store), \
+            "a run in flight that no campaign claimed is still something in flight on a box"
         store.update_job("job-2", state="done")
-        assert "http-equiv=refresh" not in jobs(store)
-        assert "This page does not push" in index(store)
+        assert "http-equiv=refresh" not in box(store, "10.17.90.120")
+        assert "http-equiv=refresh" not in campaigns_home(store), (
+            "a finished job stops refreshing anything: a self-refreshing page about nothing makes a stale "
+            "snapshot look like a live feed")
 
     def test_resources_are_listed_with_hashes_so_a_cached_copy_can_be_compared(self, store):
         (store.resource_dir() / "probe-noise-a.mp3").write_bytes(b"noise")
-        html = resources(store)
+        html = config_page(store, store.load_config())
         assert "probe-noise-a.mp3" in html and "sha256" in html
-        assert "not set on the Settings page" in html, "a box with no base URL falls back, and the page says so"
+        assert "not set on this page" in html, "a box with no base URL falls back, and the page says so"
 
-    def test_the_manual_page_states_that_manual_is_a_decision_not_a_gap(self, store):
+    def test_a_legacy_manual_entry_is_history_and_says_what_it_cannot_prove(self, store):
         store.create_manual({"id": "m1", "box": "10.17.90.120", "operator": "jacob", "state": "open",
                              "items": [{"item": "touchpad.two_finger_scroll", "verdict": "passed",
                                         "note": "as expected"}]})
-        html = manual_list(store)
-        assert "two_finger_scroll" in html and "passed by the observer" in html
-        assert "never merged into their counts" in html
-        html = manual_entry(store, "m1")
-        assert 'name="verdict:touchpad.two_finger_scroll"' in html and "Close this entry" in html
-        store.update_manual("m1", state="closed")
-        assert "Close this entry" not in manual_entry(store, "m1")
+        html = history(store)
+        assert "m1" in html and "Manual entries recorded outside a campaign" in html
+        assert "never counts them toward proven" in html, "the listing itself says what these entries cannot settle"
+        html = manual_entry(store, "m1", read_only=True)
+        assert 'name="verdict:touchpad.two_finger_scroll"' not in html, \
+            "the entry is readable history, not a form: recording happens in a session inside a campaign"
+        assert "Close this entry" not in html
+        assert "never counts toward proven" in html and "manual session" in html, \
+            "and the page names the surface that replaced it"
 
     def test_directory_listings_link_every_file(self, store):
         html = directory_listing("items", "/bundle/h/r/items/x", ["after.png", "before.png"])
@@ -507,7 +527,7 @@ class TestAnInterruptedJobHasAWayBack:
         """
         store.create_job({"id": "job-3", "host": "10.17.90.120", "state": "abandoned",
                           "run_name": "hub-1-10-17-90-120"})
-        html = jobs(store)
+        html = box(store, "10.17.90.120")
         assert "/jobs/job-3/recover" in html, \
             "the row must offer the action that actually asks the box for the run this job named"
         assert "method=post" in html, "recover is a POST on the hub, so a GET link would do nothing"
@@ -520,7 +540,7 @@ class TestAnInterruptedJobHasAWayBack:
                           "run_name": "hub-2-10-17-90-120",
                           "error": "the hub process that claimed this job is no longer running; the suite it "
                                    "launched may still be on the box - that box's bundle is the record"})
-        html = jobs(store)
+        html = box(store, "10.17.90.120")
         assert "the hub process that claimed this job is no longer running" in html, \
             "a reader must be able to see why the job stopped without going to the code that said it"
         assert "abandoned" in html, "and the state stays labelled as lost track, never as a failed product run"

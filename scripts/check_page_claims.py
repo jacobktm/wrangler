@@ -188,6 +188,15 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
     # sentence checked.
     {"needle": "an unchecked box is not necessarily a failure", "routes": ("export",), "source": "hub/render.py",
      "stem": "an unchecked box is not necessarily a"},
+    # Where the retired pages' content now lives (section 8): the sentences have to be on the pages that received
+    # them, or the migration is a deletion wearing a migration's clothes.
+    {"needle": "Manual entries recorded outside a campaign", "routes": ("history",), "source": "hub/render.py",
+     "note": "legacy manual entries stay readable in history, marked unattributed"},
+    {"needle": "never counts them toward proven", "routes": ("history",), "source": "hub/render.py"},
+    {"needle": "Requests for this box", "routes": ("box",), "source": "hub/render.py",
+     "note": "the jobs page's rows live on the box they were run on"},
+    {"needle": "Files the boxes fetch", "routes": ("settings",), "source": "hub/render.py",
+     "note": "the resource list moved under the page that sets the base URL it names"},
 ]
 
 #: Copy this project owns, but on a page whose content depends on what the store knows about a machine.  Checked
@@ -235,6 +244,11 @@ STATIC_ABSENT: list[dict[str, str]] = [
             "queue a run that no campaign owns"},
     {"needle": "action=/submit", "route": "history",
      "why": "/history is the record, not the switch"},
+    # The legacy manual entry under history is readable history, not an input surface: a verdict form there would
+    # invite new observations that carry no build attribution, which is exactly what section 8 says must not grow.
+    {"needle": 'name="verdict:', "route": "history",
+     "why": "recording what a person saw happens in a session attached to a campaign side, where the attribution "
+            "comes from the run"},
     # The compare page asks before it answers.  Rendering counts for a pair nobody named would be the hub answering
     # a question that was not asked, which is the defect class this whole page exists to avoid.
     {"needle": "checkboxes have a comparison that is an answer", "route": "compare",
@@ -375,6 +389,16 @@ def offline_pages() -> dict[str, str]:
 
     fixture_campaign = campaign_records.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
                                                     suite="cosmic-settings", created="2026-12-29T17:40:00+0000")
+    # A legacy manual entry and a finished job for the first box, because the history page's manual-entry section,
+    # the box page's request rows and the settings page's resource list are all conditional on the store holding
+    # one.  A claim about a section the offline fixture never fills would be checked against an absence.
+    store.create_manual({"id": "man-20261228-scroll", "box": "10.17.90.120", "operator": "jacob",
+                         "state": "closed",
+                         "items": [{"item": "touchpad.two_finger_scroll", "verdict": "passed",
+                                    "note": "as expected"}]})
+    store.create_job({"id": "job-20261229T150657Z-cosmic-settings-candidate-1.12.0-93fdf5e",
+                      "host": "10.17.90.120", "suite": "cosmic-settings", "state": "done"})
+    (store.resource_dir() / "probe-noise-a.mp3").write_bytes(b"offline probe audio")
     document = store.load_config()
     # A declared pair, because the export's build columns and its count claims only exist when the hub has been
     # told what the two sides are; without this the page renders its "not declared" sentence and the claims below

@@ -290,8 +290,8 @@ def run_header(store: Store, host: str, run_id: str, suite: str, manifest: dict[
                     f"{ours} line(s) this project added, joined by the same quote rule and marked as ours below."]
     out += ["",
             "**What a checked box means here:** this bundle recorded a passing verdict for that line.  That is a "
-            "weaker claim than the QA export's, and it is not a release claim - one run measured one build, and the "
-            "release claim is the pair rule on `/export/" + suite + "`.",
+            "weaker claim than a campaign's export, and it is not a release claim - one run measured one build, "
+            "and the release claim is the pair rule on the export of the campaign this run belongs to.",
             "",
             "Build this run is a claim about: "
             + (f"`{installed}`" if build.get("verdict") == "matched" and installed else
@@ -359,13 +359,22 @@ def evidence_links(row: dict[str, Any], suite: str, *, base: str = "") -> list[s
     """The links behind one checkbox, in the order a reviewer opens them.
 
     Three kinds, kept distinct because they answer different questions: the checkbox's own page (what is asked, and
-    how this project checks it), one link per bundle id whose verdict settles it, and the run that recorded each
-    side's verdict - which is where the witnesses and screenshots live.  A person's manual verdict is linked too,
-    and labelled as theirs.
+    how this project checks it), one link per bundle id whose verdict settles it - straight into the folder of that
+    run's evidence, because a verdict that takes two clicks to check is a verdict nobody checks - and the run that
+    recorded each side's verdict, which is where the witnesses and screenshots live.  A person's manual verdict is
+    linked too, labelled as theirs, and to the history entry behind it rather than to a live form: that entry is
+    readable evidence, not an input surface.
     """
     links = [f"[this checkbox]({base}/checklist/{suite}/{row['n']})"]
     for name in row.get("item_ids") or []:
-        links.append(f"[`{name}`]({base}/item?name={name})")
+        folder_links = [f"[`{name}` in the {builds.SIDE_LABEL[side].split(' · ')[0]} bundle]"
+                        f"({base}/bundle/{entry['host']}/{entry['run_id']}/items/{name}/)"
+                        for side in builds.SIDES
+                        if (entry := (row.get("sides") or {}).get(side) or {})
+                        and entry.get("run_id") and entry.get("host")]
+        # A name with no run behind it is stated, not linked: a link into a folder this hub has never received
+        # is a click that leads to "not found", which reads like the evidence was deleted rather than never sent.
+        links.extend(folder_links or [f"`{name}`"])
     for side in builds.SIDES:
         entry = (row.get("sides") or {}).get(side) or {}
         if entry.get("run_id") and entry.get("host"):
@@ -373,7 +382,7 @@ def evidence_links(row: dict[str, Any], suite: str, *, base: str = "") -> list[s
             links.append(f"[{short} run `{entry['run_id']}`]({base}/run/{entry['host']}/{entry['run_id']})")
     for record in row.get("manual") or []:
         links.append(f"[manual verdict by {record.get('operator') or 'a person'}]"
-                     f"({base}/manual/{record.get('entry')})")
+                     f"({base}/history/manual/{record.get('entry')})")
     return links
 
 
