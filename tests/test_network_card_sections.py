@@ -198,3 +198,96 @@ class TestOpeningTheCardNeverPressesTheSwitch:
 
         assert not out.success, "a click that did not reach the card cannot satisfy a card page"
         assert out.data["how"] == "not open", out.data["how"]
+
+
+class TestTheCardHasToStopMovingBeforeAPointIsAimedAtIt:
+    """A row's coordinates are only good while the card is not rescanning, and that is checkable.
+
+    Measured on 10.17.90.120 on 2026-12-30, bundle `20261230T205852Z-39b4e8`, frames
+    `items/network.forget_and_join_again/debug/009-…` and `010-…` about a second apart.  In the first, the row drawn at
+    y 425 was one network and the wanted one sat at y 425 too; in the second, **the same slot held a different
+    network** and the wanted row had moved 147 px.  The harness re-read and re-based its aim by 294 px, clicked, and
+    joined a neighbour that takes the same passphrase.  Re-reading does not remove this race - the list moves again
+    inside the second a re-read takes - so the card is asked whether it has stopped, and a card that has not gets no
+    click.  The names below are this repository's synthetic fixtures; the **distances** are the box's.
+    """
+
+    #: Two reads of the same card, a second apart, in the shape of the measured pair: same slot, different network.
+    READ_ONE = [row("7 TestNet Connect", 425), row("7a TestNetFront-2.4G Connect", 302),
+                row("7a TestNetT20 Connect", 327)]
+    READ_TWO = [row("7 TestNet Connect", 278), row("7a TestNetFront-2.4G Connect", 425),
+                row("7a TestNetT20 Connect", 351)]
+
+    def test_a_row_that_changed_place_changes_the_signature(self):
+        assert network_page.list_signature(self.READ_ONE) != network_page.list_signature(self.READ_TWO)
+
+    def test_the_measured_pair_is_not_a_settled_pair(self):
+        shift, same = network_page.row_shift(self.READ_ONE, self.READ_TWO)
+        assert shift >= 147, f"the wanted row moved 147 px between these reads; this says {shift}"
+        assert shift > network_page.SETTLE_TOLERANCE_PX
+
+    def test_ocr_jitter_on_an_unchanged_card_is_not_a_moved_row(self):
+        """Two reads 1-2 px apart are the same card, or no aim would ever be allowed."""
+        jitter = [row(text, y + 2) for text, y in ((r["text"], r["y"]) for r in self.READ_ONE)]
+        shift, same = network_page.row_shift(self.READ_ONE, jitter)
+        assert same and shift <= network_page.SETTLE_TOLERANCE_PX, (shift, same)
+
+    def test_a_network_that_appeared_or_vanished_means_the_scan_changed(self):
+        """The survivors can sit perfectly still while the scan is still arriving."""
+        gone = self.READ_ONE[:2]
+        shift, same = network_page.row_shift(self.READ_ONE, gone)
+        assert same is False, (shift, same)
+
+    def test_the_tolerance_sits_between_ocr_jitter_and_one_row_of_pitch(self):
+        """Rows on this card are ~24 px apart, so anything near a pitch is a row that changed place."""
+        assert network_page.SETTLE_TOLERANCE_PX <= 8, network_page.SETTLE_TOLERANCE_PX
+        assert network_page.SETTLE_TOLERANCE_PX >= 2, "measured box jitter between reads is 1-2 px"
+
+    def test_no_point_is_aimed_until_the_card_has_settled(self):
+        """Ordering inside `reconnect_row`: settling first, then the coordinates, then the click."""
+        import inspect
+
+        body = inspect.getsource(network_page.reconnect_row)
+        settle_at = body.index("wait_for_settled_list(workflow, item_id=item_id)")
+        click_at = body.index("workflow._click_frame(")
+        assert settle_at < click_at, "the click is aimed before the card is asked whether it has stopped moving"
+        assert 'if not settled["settled"]:' in body, (
+            "a card that never settles has to produce a refusal, not a click on the best guess available")
+        refusal = body.split('if not settled["settled"]:', 1)[1].split("\n", 6)
+        assert '"clicked": False' in "".join(refusal), refusal
+
+    def test_the_read_that_proved_the_card_settled_is_the_one_the_click_uses(self):
+        """Reading again after settling only makes the coordinates older before the click."""
+        import inspect
+
+        body = inspect.getsource(network_page.reconnect_row)
+        assert 'settled.get("read") or read_rows(' in body, (
+            "the settle check's second read is the freshest read there is; throwing it away re-stales the aim")
+
+    def test_a_card_that_keeps_moving_reports_the_wait_and_sends_nothing(self, monkeypatch):
+        reads = {"n": 0}
+
+        def alternating(*_args, **_kwargs):
+            reads["n"] += 1
+            return {"rows": list(self.READ_ONE if reads["n"] % 2 else self.READ_TWO), "readable": True}
+
+        monkeypatch.setattr(network_page, "read_rows", alternating)
+        out = network_page.wait_for_settled_list(object(), item_id="x", wait_s=0.0, budget_s=0.05)
+        assert out["settled"] is False, out
+        assert out["reads"] >= 2, out
+        assert out["max_shift_px"] >= 147, out
+        assert out["note"].startswith("the card was still reordering"), out["note"]
+
+    def test_a_card_that_agrees_twice_is_reported_settled_with_that_read(self, monkeypatch):
+        """The settled read comes back, because it is the freshest coordinates there are."""
+        reads = {"n": 0}
+
+        def steady(*_args, **_kwargs):
+            reads["n"] += 1
+            return {"rows": list(self.READ_TWO), "readable": True}
+
+        monkeypatch.setattr(network_page, "read_rows", steady)
+        out = network_page.wait_for_settled_list(object(), item_id="x", wait_s=0.0, budget_s=1.0)
+        assert out["settled"] is True, out
+        assert out["max_shift_px"] == 0 and out["reads"] == 2, out
+        assert out["read"]["rows"] == self.READ_TWO, "the caller must be able to aim with this read"

@@ -93,6 +93,15 @@ NOT_FOUND_WAIT_S = 5.0
 #: is not there" on a card that was still scanning would be the harness being impatient; a hunt with no ceiling would
 #: turn a missing network into a hung run, and a hung run reports nothing at all.
 DETECT_BUDGET_S = 300.0
+#: How long to wait for the card to **stop reordering** before a click is aimed at it, and how much a row may move
+#: between two reads for the pair to count as agreement.  The numbers come from the join that went wrong on
+#: 10.17.90.120 on 2026-12-30 (bundle `20261230T205852Z-39b4e8`): consecutive reads a second apart put different
+#: networks in the same slot, and the aimed-at row had moved 147 px, so a re-read taken seconds before the click was
+#: already stale.  `SETTLE_TOLERANCE_PX` sits above the 1-2 px OCR box jitter of an unchanged card and far below the
+#: ~24 px row pitch that means a row changed place.
+SETTLE_WAIT_S = 3.0
+SETTLE_BUDGET_S = 18.0
+SETTLE_TOLERANCE_PX = 4
 #: The blank-card wait is the same rule, because an empty list is the extreme case of the network not being there.
 #: (These two pairs are separate names on purpose: the numbers agree today, and "the whole card is empty" and "the
 #: card has rows but not this one" are still different findings in a report.)
@@ -956,6 +965,60 @@ def _connect_links(rows: list[dict[str, Any]], ssid: str,
             for entry in row["words"] if entry.word.lower() == "connect"]
 
 
+def list_signature(rows: list[dict[str, Any]]) -> list[tuple[str, int]]:
+    """The card as `(row text, y)` pairs, sorted: a shape that changes when the list reorders."""
+    return sorted((str(row.get("text", "")), int(row.get("y", 0))) for row in rows)
+
+
+def row_shift(previous: list[dict[str, Any]], current: list[dict[str, Any]]) -> tuple[int, bool]:
+    """How far rows moved between two reads, and whether the same rows are present.
+
+    Rows are matched by their text, because the text is what a row's identity is to the reader of this page.  The
+    second answer matters as much as the first: a network appearing or vanishing means the **scan** changed, and a
+    card whose scan is changing is not a card whose coordinates can be trusted, however little the survivors moved.
+    """
+    before = {str(row.get("text", "")): int(row.get("y", 0)) for row in previous}
+    after = {str(row.get("text", "")): int(row.get("y", 0)) for row in current}
+    shared = set(before) & set(after)
+    shift = max((abs(before[key] - after[key]) for key in shared), default=0)
+    return shift, set(before) == set(after)
+
+
+def wait_for_settled_list(workflow, *, item_id: str, wait_s: float = SETTLE_WAIT_S,
+                          budget_s: float = SETTLE_BUDGET_S) -> dict[str, Any]:
+    """Read the card until two consecutive reads agree, or the budget runs out.  Sends no input.
+
+    This is the rule the join of 2026-12-30 was missing.  The same bundle's two frames
+    `items/network.forget_and_join_again/debug/009-…` and `010-…`, about a second apart, show the **same slot** holding
+    different networks: the row drawn at y 425 was one network in the first read and a different one in the next, and
+    the network being aimed at had moved 147 px between those reads; the aim that followed was re-based by 294 px and
+    still landed on another network's `Connect`.  A re-read before the click cannot fix that, because the list moves
+    again inside the time a re-read takes.  What the card can be asked is whether it has stopped moving, and the
+    answer is two reads that agree.
+
+    The tolerance is not a guess at COSMIC's layout: `SETTLE_TOLERANCE_PX` is room for the OCR box jitter measured
+    between reads of an unchanged card (1-2 px), and far below the 24 px row pitch that means a row changed place.
+    """
+    started = time.monotonic()
+    history: list[dict[str, Any]] = []
+    previous = read_rows(workflow, item_id=item_id, scroll=False)
+    reads = 1
+    while time.monotonic() - started < budget_s:
+        time.sleep(wait_s)
+        current = read_rows(workflow, item_id=item_id, scroll=False)
+        reads += 1
+        shift, same = row_shift(previous.get("rows", []), current.get("rows", []))
+        history.append({"read": reads, "shift_px": shift, "same_rows": same})
+        if same and shift <= SETTLE_TOLERANCE_PX:
+            return {"settled": True, "reads": reads, "waited_s": round(time.monotonic() - started, 1),
+                    "max_shift_px": shift, "history": history[-4:], "read": current}
+        previous = current
+    return {"settled": False, "reads": reads, "waited_s": round(time.monotonic() - started, 1),
+            "max_shift_px": max((entry["shift_px"] for entry in history), default=0), "history": history[-4:],
+            "note": (f"the card was still reordering after {reads} reads over "
+                     f"{round(time.monotonic() - started, 1)}s")}
+
+
 def reconnect_row(workflow, ssid: str, psk: str, *, item_id: str) -> dict[str, Any]:
     """Click the `Connect` that belongs to one named network's own row, and offer the key if the page asks.
 
@@ -1045,7 +1108,22 @@ def reconnect_row(workflow, ssid: str, psk: str, *, item_id: str) -> dict[str, A
     #: join, so the list is read again here and the click uses the fresh coordinates.  If the fresh read no longer
     #: shows exactly one `Connect` in this network's own row, nothing is clicked: the row is not where it was.
     #: (`network.ensure_expected_network` catches the case that still slips through, and repairs it.)
-    fresh = read_rows(workflow, item_id=item_id, ssid=ssid, scroll=False)
+    #:
+    #: **A re-read is not enough on its own, and the run of 2026-12-30 is the proof.**  Its frames, a second apart,
+    #: put different networks in the same slot and moved the target row 147 px; the fresh coordinates were re-based by
+    #: 294 px and the click still joined another network, because the list moved again inside the time the re-read
+    #: takes.  So the card is first asked to stop moving: two reads that agree, or no click at all.
+    settled = wait_for_settled_list(workflow, item_id=item_id)
+    if not settled["settled"]:
+        return {"clicked": False, "settling": {key: settled[key] for key in ("reads", "waited_s", "max_shift_px")},
+                "settling_history": settled["history"], "spilled_rows": spilled_from_first,
+                "scan_neighbours": len(neighbours),
+                "note": (f"the card was still reordering after {settled['reads']} reads over {settled['waited_s']}s "
+                         f"(largest row shift {settled['max_shift_px']} px): no click was sent, because which network "
+                         "sits at these coordinates is not knowable while the list is moving")}
+    #: The read that proved the card had settled is the freshest one there is, so it is also the one the coordinates
+    #: come from: reading again would only make them older before the click.
+    fresh = settled.get("read") or read_rows(workflow, item_id=item_id, ssid=ssid, scroll=False)
     fresh_neighbours = scan_neighbours()
     #: Kept for the record: the rows that read as the name and were dropped for naming a neighbour, from **this**
     #: read.  `_matching` marks a dropped row on the row itself and leaves it out of its answer, so the mark is read
@@ -1069,6 +1147,9 @@ def reconnect_row(workflow, ssid: str, psk: str, *, item_id: str) -> dict[str, A
                                     item_id=item_id)
     report = {"clicked": bool(clicked.get("commands")), "aim": list(aim), "row": candidates[0]["row"],
               "list_moved_before_click": moved, "re_aim": shift, "click": clicked,
+              #: How much waiting this click stands on: a click aimed at coordinates from a card that had just been
+              #: read twice in agreement is a different claim from one aimed at a single read.
+              "settling": {key: settled[key] for key in ("reads", "waited_s", "max_shift_px")},
               "scan_neighbours": len(neighbours), "spilled_rows": spilled_from_first}
     if not neighbours:
         #: Its own field, not the `note`: this report's note belongs to the typing step, and a statement that the guard
