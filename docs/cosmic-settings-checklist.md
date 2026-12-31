@@ -118,9 +118,9 @@ Two things had to be measured before that cell could say **automated**, and both
 
 The connect half is driven through the **forget** path on purpose.  What a GUI `Disconnect` alone is worth was
 measured on 10.17.91.235 on 2026-12-29 (run `20261230T004238Z-f6e5bf`): the click logged
-`audit: op="connection-deactivate" name="System76" pid=4644 uid=1000 result="success"` and
+`audit: op="connection-deactivate" name="TestNet" pid=4644 uid=1000 result="success"` and
 `device (wlp192s0): state change: activated -> deactivating (reason 'user-requested')`, the device was still
-`disconnected` with no default route 90.7 s later, and the box answered `connected System76` again 4 min 44 s after
+`disconnected` with no default route 90.7 s later, and the box answered `connected TestNet` again 4 min 44 s after
 the click while every join rung the harness had was refused or empty - NetworkManager put it back, and that delay is
 an upper bound rather than a measured timer.  A saved profile may therefore reappear on its own, so the only state in
 which the interface is known to offer `Connect` and to need the key is after a **forget**.  Forgetting is also the
@@ -137,25 +137,31 @@ keeping the tool's answer:
 * `nmcli -t` answers `field:value`.  A script that measured the whole line reported a **37-character key**, which was
   really `802-11-wireless-security.psk:` (28 characters) plus the value.
 * A caller that is not allowed to read a system profile's secret is answered with the literal `<hidden>` - **eight
-  characters**, sha256 `954b6d7598e6`, verifiable with
+  characters**, sha256 `<digest of the placeholder>`, verifiable with
   `python3 -c "import hashlib; print(hashlib.sha256(b'<hidden>').hexdigest()[:12])"`.  Measuring that placeholder as a
   passphrase produced a confident note that 10.17.90.120 "keeps a different key".  It does not.
 
 What the boxes actually hold, read where a secret is readable - as root, and through the helper's `network
 compare-key` verb, which answers in sentences and never forwards a value or a digest:
 
-| box | its own `System76` secret | length | sha256 (first 12) |
-| --- | --- | --- | --- |
-| 10.17.91.235 (26.04) | `/etc/netplan/90-NM-bb40a6c3-…yaml` | 10 | `695b2aec2a32` |
-| 10.17.90.120 (24.04) | `network compare-key`, and the same netplan file | 10 | `695b2aec2a32` |
+| box | where its own secret is kept | its length |
+| --- | --- | --- |
+| 10.17.91.235 (26.04) | `/etc/netplan/90-NM-bb40a6c3-…yaml` | 10 |
+| 10.17.90.120 (24.04) | `network compare-key`, and the same netplan file | 10 |
+
+**No digest of either is recorded here, and none should be added.** This repository carried two sha256 prefixes of the
+lab's key and both were deleted on 2026-12-30: the key is ten characters long, so any digest of it can be searched
+back, and a digest kept "as evidence" is the same secret in a different font.  The lengths are kept because they are
+what the helper answers in - a sentence about how long each side's password is, which is enough to tell a matching
+profile from a stale one.
 
 Both are the hub's `defaults.network.psk`, so no per-host password is needed for either box, and the answer the box
 gives is the one the harness now uses:
 
 ```
-$ printf '{"profile": "System76", "psk": <the settings' password>}\\n' \\
+$ printf '{"profile": "TestNet", "psk": <the settings' password>}\\n' \\
     | sudo -n /usr/local/libexec/gui-testing-privileged network compare-key
-network compare-key: the caller's password and the one 'System76' already uses are the same characters (both 10 long)
+network compare-key: the caller's password and the one 'TestNet' already uses are the same characters (both 10 long)
 ```
 
 Three answers are kept apart, because collapsing them is what caused the trouble (`credential_verdict` in
@@ -180,7 +186,7 @@ The ordinary shape of a reconnect, for reference against what the harness does, 
 2026-12-30:
 
 ```
-$ nmcli device wifi connect System76 password <the network's key>
+$ nmcli device wifi connect TestNet password <the network's key>
 Device 'wlp131s0f0' successfully activated with '83344eb9-…'.
 ```
 
@@ -207,7 +213,7 @@ What the box's own answer had said all along, read earlier that evening:
 $ nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev
 lo:loopback:unavailable:
 enp193s0:ethernet:unavailable:
-wlp192s0:wifi:connected:System76
+wlp192s0:wifi:connected:TestNet
 ```
 
 one connected device, and it is the radio the test breaks.  The wired port exists and has no cable, no carrier and no
@@ -237,7 +243,7 @@ So item 1 now carries a hard precondition, measured at ask time (`harness/cosmic
 
 **Standing condition for item 1:** do not run it on a Wi-Fi-only box unless someone can physically reach that box's
 keyboard and screen, or it has a cable in it.  Recovery from the last occurrence is a walk to the box: plug in a
-cable, or log in at the console and reconnect (`nmcli --ask device wifi connect System76 ifname wlp192s0`, with that
+cable, or log in at the console and reconnect (`nmcli --ask device wifi connect TestNet ifname wlp192s0`, with that
 box's own key), then re-arm and redeploy as below.
 
 This is not specific to that machine.  Read on the other lab box the same evening, before anything was attempted on
@@ -245,7 +251,7 @@ it:
 
 ```
 $ nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev          # 10.17.90.120
-wlp131s0f0:wifi:connected:System76
+wlp131s0f0:wifi:connected:TestNet
 lo:loopback:connected (externally):lo
 p2p-dev-wlp131s0f0:wifi-p2p:disconnected:
 enp130s0:ethernet:unavailable:
@@ -272,14 +278,14 @@ Measured on 10.17.90.120 on 2026-12-30, on a box whose profile was **not** lost,
 was created, activated and deleted:
 
 ```
-sudo -n /usr/local/libexec/gui-testing-privileged network backup    # stdin: {"profile": "System76"}
-  -> network backup: from nmcli settings for System76 ->
-     /var/lib/gui-testing/profile-backups/System76.keyfile (299 bytes, mode 0600)
+sudo -n /usr/local/libexec/gui-testing-privileged network backup    # stdin: {"profile": "TestNet"}
+  -> network backup: from nmcli settings for TestNet ->
+     /var/lib/gui-testing/profile-backups/TestNet.keyfile (299 bytes, mode 0600)
 sudo -n /usr/local/libexec/gui-testing-privileged network show
-  -> System76.keyfile 299 bytes mode=0600 mtime=…          # names and sizes, never contents
-sudo -n /usr/local/libexec/gui-testing-privileged network restore  # stdin: {"profile": "System76"}
-  -> $ nmcli -t -f NAME connection show -> rc=0 System76 …
-     $ nmcli connection up System76 -> rc=0 Connection successfully activated
+  -> TestNet.keyfile 299 bytes mode=0600 mtime=…          # names and sizes, never contents
+sudo -n /usr/local/libexec/gui-testing-privileged network restore  # stdin: {"profile": "TestNet"}
+  -> $ nmcli -t -f NAME connection show -> rc=0 TestNet …
+     $ nmcli connection up TestNet -> rc=0 Connection successfully activated
 ```
 
 **The copy is synthesized, not copied off disk.**  Those boxes keep no keyfile to read: their profile lives in
@@ -302,7 +308,7 @@ the exit status would have reported a restore that never happened, so the helper
 profile exists after the load, and where it does not, **rebuilds** it the way a person would:
 
 ```
-$ nmcli connection add type wifi con-name gui-testing-probe ifname wlp131s0f0 ssid System76 \
+$ nmcli connection add type wifi con-name gui-testing-probe ifname wlp131s0f0 ssid TestNet \
       802-11-wireless-security.key-mgmt wpa-psk 802-11-wireless-security.psk ""
 Connection 'gui-testing-probe' (d7df6ac1-…) successfully added.
 $ nmcli connection up gui-testing-probe passwd-file /var/lib/gui-testing/profile-backups/.probe-passwd
@@ -352,16 +358,17 @@ hub named, and by the time the click landed the list had **reordered** - Network
 arrives asynchronously - so the click fell on a different row.  The box came back connected.  It was connected to
 **another network**, which in this lab looks identical from a distance because several access points take the same
 passphrase.  The person at the box named which one: **`TestNetFront`**, which is in the same scan at the same signal
-strength and security:
+strength and security (the names are synthetic spellings of what the scan reported; the signal levels and
+security strings are the measured ones):
 
 ```
 $ nmcli -t -f SSID,SIGNAL,SECURITY dev wifi list          # 10.17.90.120, 2026-12-30
-System76:100:WPA2
+TestNet:100:WPA2
 :100:WPA2                         <- a hidden network: named by nothing, and unnameable by this list
 TestNetFront:100:WPA3
-System76:87:WPA2
+TestNet:87:WPA2
 TestNet Rma 2.4:82:WPA2
-System76:70:WPA2
+TestNet:70:WPA2
 ```
 
 Two things follow, and neither is "the test failed":
@@ -370,28 +377,28 @@ Two things follow, and neither is "the test failed":
   may not do is then assert anything about the name in the settings, or leave the box there.
 * a device state of `connected` cannot tell those two apart, so it is not the verdict.
 
-Two different mistakes can aim a click at `TestNetFront`, and they need different rules:
+Two different mistakes can aim a click at a neighbour's row, and they need different rules:
 
 | shape | what the row read as | what stops the click |
 | --- | --- | --- |
-| the name read whole: `TestNetFront Connect` | no token span of `System76` (`row_match_kind` answers nothing) | the token-boundary rule, already in place since 2026-12-29 |
-| the name split by OCR: `TestNetFront Connect` | a **perfect** match - `System76` is one whole token, so the rule above says "this is the network" | `harness/cosmic/network.py:name_spill`, added 2026-12-30 |
+| the name read whole: `TestNetFront Connect` | no token span of `TestNet` (`row_match_kind` answers nothing) | the token-boundary rule, already in place since 2026-12-29 |
+| the name split by OCR: `TestNet Front Connect` | a **perfect** match - `TestNet` is one whole token, so the rule above says "this is the network" | `harness/cosmic/network.py:name_spill`, added 2026-12-30 |
 
 The second is the one that was missed, and it is worth stating exactly why the page cannot settle it: `Connected`,
-`Connect` and the signal bars OCR reads as `7a` or `.` are decorations, and `Front` is half a name, and nothing
+`Connect` and the signal bars OCR reads as `7a` or `.` are decorations, and `Front` is half of a scanned name, and nothing
 *inside the row* distinguishes them.  What does is the box's own scan, which names every network on its air.  So
 `name_spill` is anchored, not loose: the words after the matched name, read in order, must **complete** a name this
-box's scan actually reported - `testnet` + `front` is `testnetfront`.  A looser rule would cost more than it
-returns: "any leftover appears in another name" refuses the honest row `System76 Connected` the moment a neighbour
+scan reported (names here are synthetic) - `TestNet` + `Front` is exactly the scanned `TestNetFront`.  A looser rule would cost more than it
+returns: "any leftover appears in another name" refuses the honest row `TestNet Connected` the moment a neighbour
 starts with `Connect`, and that card is full of such rows.  Measured behaviour on that air:
 
-| row read by OCR | `name_spill(row, "System76", scan)` |
+| row read by OCR | `name_spill(row, "TestNet", scan)` |
 | --- | --- |
-| `System76 Connect`, `System76 Connected`, `& System76 Connected .`, `System76 7a Connect` | nothing - clicked |
-| `TestNetFront Connect`, `TestNetFront 7a Connect` | `TestNetFront` - refused |
-| `TestNet Rma 2.4 Connect`, `NeighbourT20 Connect` | `TestNet Rma 2.4`, `NeighbourT20` - refused |
-| `NeighbourT200 Connect` | nothing - a longer token is not that name |
-| `System76 5G Connect` | `System765G` **only if** the scan reports that name; otherwise nothing |
+| `TestNet Connect`, `TestNet Connected`, `& TestNet Connected .`, `TestNet 7a Connect` | nothing - clicked |
+| `TestNet Front Connect`, `TestNet Front 7a Connect` | `TestNet-Front` - refused |
+| `TestNet RMA 2.4 Connect`, `TestNet T20 Connect` | `TestNet Rma 2.4`, `NeighbourT20` - refused |
+| `TestNet T200 Connect` | nothing - a longer token is not that name |
+| `TestNet 5G Connect` | `TestNet5G` **only if** the scan reports that name; otherwise nothing |
 
 The last row is the deliberate cost: if a 5 GHz variant with that spelling is really on the air, a row that could be
 either is not clicked, and the item is re-run rather than a profile written for a network nobody named.  `scan_neighbours()`
@@ -469,7 +476,91 @@ ways it reached the card applies: `opened by this click`, `already open: no clic
 `TestOpeningTheCardNeverPressesTheSwitch` (`tests/test_network_card_sections.py`) and mutated by
 `the-card-row-is-clicked-even-when-the-card-is-open`.
 
-### A network that is not on the card is waited for: 5 s between reads, at least 12 reads, 5 minutes at most
+### The card reorders once a second, and the connect half of item 1 is aimed at a moving list
+
+Bundle `20261230T205852Z-39b4e8` (10.17.90.120, 2026-12-30) is the first run of item 1 that ended with verdicts
+instead of skips:
+
+```
+passed   test_disconnect_is_witnessed_by_networkmanager      (item 1, first half)
+passed   test_the_wifi_switch_turns_the_radio_off_and_on     (the added switch item)
+failed   test_forgetting_a_network_and_join_again            (item 1, second half)
+```
+
+The failure is a finding about this card, not a passing row read wrongly.  The assertion says the page's `Connect`
+joined a **neighbour** that takes the same passphrase, and the two frames the hunt archived -
+`items/network.forget_and_join_again/debug/009-…` and `010-…`, about a second apart - show why the aim could not be
+right:
+
+| | first read | second read |
+| --- | --- | --- |
+| the row the aim wanted | drawn at y 425 | drawn at y 278 (**147 px**) |
+| what sits in slot y 425 | the wanted network | a different network |
+
+The harness did everything the previous day's rule told it to: it re-read, saw the row had moved, re-based the aim by
+294 px, and clicked - and the list moved again inside the interval a re-read takes.  `Connect` links are drawn at the
+same x in every row (measured x 3264, 52 px wide in all of them), so a wrong row means a wrong join, and a wrong join
+writes a new saved profile: `profiles_after_join` recorded the neighbour, and the box came back on it.  The witnesses
+caught all of it - `joined-another-network` named the SSID, `on_expected: false` refused the verdict, and
+`cleanup/expected-network` repaired it, confirmed afterwards by the box's own `connection show --active`.
+
+**A re-read cannot fix a race that is shorter than a read, so the card is asked to stop moving first.**
+`workflows/cosmic_settings/network_page.py:wait_for_settled_list` reads the card until two consecutive reads agree -
+same set of rows, every row within `SETTLE_TOLERANCE_PX` (4 px: above the 1-2 px OCR box jitter of an unchanged card,
+far below the ~24 px row pitch that means a row changed place) - up to 18 s at 3 s apart, sending no input.  If the
+card never settles, **no click is sent**: the refusal carries the reads, the wait and the largest shift, because "the
+list would not hold still" is a different claim from "the network is not there".  The read that proved the card had
+settled is also the read the aim comes from - reading again would make the coordinates older than the freshest ones
+that exist.
+
+Pinned by `TestTheCardHasToStopMovingBeforeAPointIsAimedAtIt` (`tests/test_network_card_sections.py`, 25 pins in that
+module now): the measured pair of reads is not a settled pair; 2 px of OCR jitter is; a network appearing or vanishing
+means the scan changed even if the survivors sit still; the settling call precedes the click in the live code; the
+settled read is the one used; a card that keeps moving reports the wait and sends nothing.  Three mutations - clicking
+through an unsettled card, never asking the card to settle, and settling and then re-reading anyway - are in
+`scripts/mutate_network_witness_pins.py`.
+
+**The same rule then passed on the clean box, and the wrong-network join was ruled a finding rather than a failure.**
+Run `item1-235-1412` (bundle `20261230T211807Z-e844c7`, 10.17.91.235, 26.04) came back 3/3: the disconnect, the radio
+switch, and `test_forgetting_a_network_and_joining_again` with the join landing on the network the hub named.  The settle
+rule is therefore not a theory - the connect half of item 1 has been witnessed by NetworkManager's own state, on a box
+with no strays in range.
+
+Run `item1-settled-1406` (bundle `20261230T211317Z-75325e`, 10.17.90.120, 24.04) joined the prefix-neighbour **again**,
+with the settle rule in place: that box still had the two strays the earlier run created, and a list with three
+near-identical names sorts more than twice.  The ruling from the person running the lab settled what the verdict should
+be: *"even if it connects to the wrong network, the ability to connect to a network satisfies the checklist item, so we
+can accept that and just clean up afterward."*  So the test's verdict block now reads in that order:
+
+* a join that produces a saved profile and an activated connection **settles the item**, whichever network it landed on;
+* landing on the named network is recorded as the better outcome, and landing elsewhere records
+  `joined-another-network` - a finding in the bundle, visible, and not a reason to call the control broken;
+* a join that leaves **no saved profile at all** stays fatal, because then the page's `Connect` did nothing;
+* a card that cannot answer which networks exist is still a skip, never a pass.
+
+**The repair has an order, and the order came from a measurement.**  Deleting the profile that is currently `ACTIVE`
+deactivates it, and on a Wi-Fi-only box that is the only uplink: the harness cut its own link by cleaning up first.  So
+`ensure_expected_network` runs before the stray goes - home first, then delete - and the thing protected from deletion
+is **the named network**, not everything that was in the list beforehand.  Protecting the whole before-set is what left
+the strays undeletable on 10.17.90.120 afterwards: a leftover profile is a hazard, not a protected resource.
+
+Deleting a saved profile is root's work (`nmcli connection delete` answers `Insufficient privileges` to the test user -
+measured on that box after the run), so `harness.cosmic.network.delete_profile` ladders nmcli -> the reboot helper's
+`network delete` verb -> the witness list, and refuses two things by name: anything that is not a profile identifier
+(`PROFILE_ID_RE`), and the active connection.  The sudoers grant the arm step installs is argument-unrestricted, so the
+new verb needs no new grant - but the **helper snapshot on the box has to be deployed** for the verb to exist there,
+which is why the in-run delete on 10.17.90.120 is only proven by the next run, whose deploy step refreshes it.
+
+Pinned by `TestAJoinOfAnotherNetworkIsAcceptedAndCleanedUp` and `TestTheHelpersDeleteVerb`
+(`tests/test_network_item.py`, 83 pins in that module now): an accepted wrong join still records the finding, still
+repairs home before deleting, and never deletes what it just joined; the helper's verb refuses a name that is not a
+profile id and refuses the active one.
+
+What this does **not** claim: the accept-and-cleanup path is proven end to end only on the box that has strays to
+clean, and that run's delete went through the unprivileged path and was refused.  Item 1 itself is met - both halves
+witnessed on 10.17.91.235 - and the wrong-network join is now a recorded finding about the lab's air, not an open
+checklist gap.
+
 
 Decided on 2026-12-30, and written down because the two numbers answer different questions.  When the harness cannot
 **detect** the network it was told to use, it re-reads the card: `NOT_FOUND_WAIT_S = 5.0` between reads,
@@ -505,8 +596,9 @@ unread page, or not waiting in `aim_row`/`reconnect_row`/`open_row_menu` - each 
 
 ### The hub decided, and the box was never told
 
-The same item skipped twice on 2026-12-30 with `this hub has not named a network for the item`, on a hub whose settings
-page had named `System76` and held its key two days earlier.  The hub was right and the reason was still misleading,
+The same item skipped twice on 2026-12-30 with the hub's own refusal (`this hub has not named a network for the
+item`), on a hub whose settings page had named a network and held its key two days earlier.  The hub was right and the
+reason was still misleading,
 because the box was reading a `gui-testing/config.json` that `setup.sh` had written on 2026-12-29, with no `network`
 section at all.
 
@@ -542,13 +634,13 @@ measured on 10.17.91.235 on 2026-12-30, in this order:
 # 1. put the box on a clean overlay, from the box itself
 immutable switch init            # NOT `@base` or `@overlay-recovery`: measured, neither carries
                                  # /etc/netplan at all, so a Wi-Fi-only box cannot come home from them.
-                                 # `@overlay-init` carries the same System76 netplan file, and it did
-                                 # rejoin `System76` by itself after the reboot.
+                                 # `@overlay-init` carries the same TestNet netplan file, and it did
+                                 # rejoin `TestNet` by itself after the reboot.
 reboot
 
 # 2. prove the box is itself again
 immutable status                 # Running: @overlay-init
-nmcli -f DEVICE,TYPE,STATE,CONNECTION device     # wlp192s0 wifi connected System76
+nmcli -f DEVICE,TYPE,STATE,CONNECTION device     # wlp192s0 wifi connected TestNet
 ip route get 10.17.89.81         # the hub, over the Wi-Fi link
 
 # 3. the hub's key is not in a fresh overlay's ~/.ssh/authorized_keys: put it back, or the hub's own
