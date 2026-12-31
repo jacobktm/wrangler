@@ -28,6 +28,10 @@ So the checklist's source of truth is the upstream document itself, and the pars
 Coverage is joined to a line by an **exact quote** in the covering test's own docstring (see
 `scripts/checklist_join.py`), never by position and never by similar wording.  A line whose coverage cannot be
 matched that way records a gap and exports unchecked with a stated reason.
+
+This project's own claims - tests that settle something no upstream box asks - live in a separate document per
+suite (`ADDITIONS`) and are marked as ours in the manifest.  They join by the same quote rule; they can never
+impersonate an upstream line, because upstream's copies are the only thing `UPSTREAM` and its digest speak about.
 """
 
 from __future__ import annotations
@@ -139,6 +143,28 @@ def load(suite: str, root: Path = Path(".")) -> tuple[str, list[Line]]:
     """The vendored copy of a suite's upstream document, and its lines."""
     copy = Path(root) / UPSTREAM[suite]["copy"]
     document = copy.read_text(encoding="utf-8")
+    return document, parse(document)
+
+
+#: The additions this project makes to each suite's checklist, read by the same parser.  Upstream stays upstream:
+#: the `UPSTREAM` copies remain byte- and digest-pinned, and an addition carries `"upstream": false` in the
+#: manifest so no export can pass one off as the vendor's own claim.  An addition joins by the same quote rule as
+#: an upstream line, and it may not duplicate one - two checkboxes for the same claim means only one of them is
+#: the contract, and the join has to sit on that one.
+ADDITIONS = {
+    "cosmic-settings": "docs/additions/cosmic-settings.md",
+}
+
+
+def load_additions(suite: str, root: Path = Path(".")) -> tuple[str, list[Line]]:
+    """This project's own lines for a suite: empty when the suite has none, and never a paraphrase of upstream."""
+    relative = ADDITIONS.get(suite)
+    if not relative:
+        return "", []
+    path = Path(root) / relative
+    if not path.is_file():
+        return "", []
+    document = path.read_text(encoding="utf-8")
     return document, parse(document)
 
 

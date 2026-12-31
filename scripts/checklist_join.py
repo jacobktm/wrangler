@@ -17,15 +17,19 @@ The rules this generator obeys:
 
 1. **Upstream is the checklist.**  The lines come from `docs/upstream/<suite>-TESTING.md`, verbatim, with
    upstream's `### Section` / `#### Subsection` headings and its nesting preserved.  Nothing is reworded, because
-   the QA export has to be the document a reviewer already knows.
+   the QA export has to be the document a reviewer already knows.  A second document, `docs/additions/<suite>.md`,
+   holds the claims this project's tests settle that upstream never asks about; it is parsed by the same parser,
+   joined by the same quote rule, digested separately, and every line it contributes is marked
+   `"upstream": false` in the manifest.  An addition may not duplicate an upstream line - the join belongs on the
+   contract, not on a copy of it.
 2. **A join is a quotation, not a guess.**  An item id joins to a checkbox line only when the covering test
    *names that line*: either an explicit `CHECKLIST = {<upstream text>: [<ids>]}` declaration in the test module,
    or the line's text appearing verbatim (whitespace-collapsed) in the module docstring.  Similar wording is not a
    join.  Position is never a join.
 3. **A line with no join says so.**  It is recorded in `join_gaps` with the reason, exported unchecked with the
    reason printed beside it.  An unjoined line is a coverage gap the lab can act on; a wrong join is a false proof.
-4. **A declared id that matches no upstream line is an error, not a warning** - it means someone wrote a join
-   against a line that does not exist, which is the failure mode this whole rebuild exists to stop.
+4. **A declared id that matches no line - upstream's or ours - is an error, not a warning** - it means someone wrote
+   a join against a checkbox that does not exist, which is the failure mode this whole rebuild exists to stop.
 
 usage: python3 scripts/checklist_join.py [suite ...]        # rewrite the manifests
        python3 scripts/checklist_join.py --check            # fail if a manifest is out of date
@@ -34,6 +38,7 @@ usage: python3 scripts/checklist_join.py [suite ...]        # rewrite the manife
 from __future__ import annotations
 
 import ast
+import dataclasses
 import json
 import re
 import sys
@@ -117,24 +122,26 @@ def _item_ids(source: str) -> set[str]:
     return {name for name in _ID.findall(source) if not _NOT_AN_ID.search(name)}
 
 
-def _decisions(suite: str) -> dict[tuple[str, str], dict[str, Any]]:
-    """The human layer for one suite, keyed by (section, upstream line text).
+def _decisions(suite: str, all_lines: list[checklist_doc.Line] | None = None
+               ) -> dict[tuple[str, str], dict[str, Any]]:
+    """The human layer for one suite, keyed by (section, line text).
 
     `checklists/decisions.json` holds what only a person decides - a checkbox's mode and the reason, the plain
-    language line, the manual join key.  It is keyed by upstream's own words with `n` beside it, and this function
-    is where a stale entry is caught rather than applied: an entry naming a line that is not in the document, or
-    whose `n` does not point at the line its text names, stops the build.  Applying such an entry would put a
-    person's decision on the wrong checkbox, which is the class of fault the positional join used to allow.
+    language line, the manual join key.  It is keyed by the line's own words with `n` beside it, and this function
+    is where a stale entry is caught rather than applied: an entry naming a line that is not in the checklist
+    (upstream's or ours), or whose `n` does not point at the line its text names, stops the build.  Applying such
+    an entry would put a person's decision on the wrong checkbox, which is the class of fault the positional join
+    used to allow.
     """
     path = ROOT / "checklists" / "decisions.json"
     if not path.is_file():
         return {}
     document = json.loads(path.read_text(encoding="utf-8"))
-    lines = checklist_doc.parse(checklist_doc.load(suite, ROOT)[0])
+    lines = all_lines if all_lines is not None else checklist_doc.parse(checklist_doc.load(suite, ROOT)[0])
     by_key: dict[tuple[str, str], Any] = {}
     for line in lines:
         if (line.section, line.text) in by_key:
-            raise SystemExit(f"{suite}: upstream has two identical lines {line.text!r} in section "
+            raise SystemExit(f"{suite}: the checklist has two identical lines {line.text!r} in section "
                              f"{line.section!r}, which a text-keyed decision cannot address")
         by_key[(line.section, line.text)] = line
     out: dict[tuple[str, str], dict[str, Any]] = {}
@@ -164,9 +171,11 @@ def _decisions(suite: str) -> dict[tuple[str, str], dict[str, Any]]:
 def _spoke_for_itself(suite: str) -> set[str]:
     """Suite tests that carry a `CHECKLIST`/`CHECKLIST_OBSERVED` assignment, even an empty one.
 
-    A module may legitimately answer "nothing on the checklist": `test_display_overlap_gap.py` reproduces a
-    compositor bug, and its ids are registered in `checklists/beyond-checklist.json` with the reason.  The gate is
-    that every module **answers**, not that every test is checklist coverage.
+    A module may legitimately answer "nothing on the checklist" - the empty pair is a valid reply, and evidence-only
+    ids belong in `checklists/beyond-checklist.json` instead.  What is not allowed is silence: measured 2026-12-29,
+    two panel-slider tests and a display-overlap reproduction passed and recorded while naming no line at all; they
+    now settle their own lines in the additions document.  The gate is that every module **answers**, not that every
+    test is checklist coverage.
     """
     out: set[str] = set()
     for path in (ROOT / "tests" / suite).rglob("*.py"):
@@ -188,39 +197,56 @@ def _beyond_checklist() -> set[str]:
 
 
 def join(suite: str) -> dict[str, Any]:
-    """The manifest for one suite: upstream's lines, and the coverage each one can prove."""
+    """The manifest for one suite: upstream's lines, then ours, and the coverage each one can prove."""
     document, lines = checklist_doc.load(suite, ROOT)
+    additions_document, addition_lines = checklist_doc.load_additions(suite, ROOT)
+    # An addition may not duplicate an upstream line: the same claim would then sit in two checkboxes, and only
+    # one of them is the contract `check_upstream.py` watches.  The join belongs on the upstream one.
+    upstream_texts = {_collapse(line.text) for line in lines}
+    duplicates = sorted({line.text for line in addition_lines if _collapse(line.text) in upstream_texts})
+    if duplicates:
+        raise SystemExit(f"{suite}: the additions document repeats upstream's line(s) "
+                         + "; ".join(repr(text) for text in duplicates)
+                         + " - delete the addition and join the upstream line instead")
+    # Additions continue the numbering (display order only - `slug` is the key) and carry a provenance marker,
+    # so a reader of the manifest can tell which claims upstream wrote and which are ours.
+    all_lines = [*lines, *[dataclasses.replace(line, n=len(lines) + offset, provenance={"upstream": False})
+                           for offset, line in enumerate(addition_lines, start=1)]]
     declared = _declared_by_suite(suite)
-    decided = _decisions(suite)
+    decided = _decisions(suite, all_lines)
     manifest: dict[str, Any] = {
         "suite": suite,
         "source": checklist_doc.UPSTREAM[suite]["url"],
         "copy": checklist_doc.UPSTREAM[suite]["copy"],
         "document_sha256": checklist_doc.digest(document),
+        # This project's own lines, digested separately: the upstream digest keeps naming only the contract, and
+        # a report can still say which additions revision it was measured against.
+        "additions_sha256": checklist_doc.digest(additions_document) if additions_document else "",
         "join_rule": "an id joins a line only when a test quotes that line verbatim or declares it in CHECKLIST",
         "items": [],
         "join_gaps": {"lines_without_coverage": [], "ids_not_attributed": [], "ambiguous": []},
     }
     covered: set[str] = set()
     claims = [(name, claim) for name, info in declared.items() for claim in info["claims"]]
-    # A declaration that names no upstream line is an error, not a warning: it means someone wrote a join against a
-    # checkbox that does not exist, which is the failure mode this generator exists to catch.  Silently matching
-    # nothing would leave the test's coverage invisible and the checklist quietly short.
+    # A declaration that names no line - upstream's or ours - is an error, not a warning: it means someone wrote
+    # a join against a checkbox that does not exist, which is the failure mode this generator exists to catch.
+    # Silently matching nothing would leave the test's coverage invisible and the checklist quietly short.
     unmatched = sorted({text for _name, (text, _sections, test) in claims
-                        if not any(_collapse(text) == _collapse(line.text) for line in lines)})
+                        if not any(_collapse(text) == _collapse(line.text) for line in all_lines)})
     if unmatched:
-        raise SystemExit(f"{suite}: a test declares coverage of a line that is not in "
-                         f"{checklist_doc.UPSTREAM[suite]['copy']}: " + "; ".join(repr(text) for text in unmatched))
+        raise SystemExit(f"{suite}: a test declares coverage of a line that is in neither "
+                         f"{checklist_doc.UPSTREAM[suite]['copy']} nor the additions document: "
+                         + "; ".join(repr(text) for text in unmatched))
     # A line upstream writes twice ("Switching from Integrated to NVIDIA" under `### CLI` and again under
     # `### GNOME Shell`) cannot be joined by an unscoped declaration: the join would settle both, and one of them
     # would be a proof the test never offered.
     ambiguous = sorted({text for _name, (text, sections, _test) in claims
-                        if not sections and sum(1 for line in lines if _collapse(line.text) == _collapse(text)) > 1})
+                        if not sections and sum(1 for line in all_lines if _collapse(line.text) == _collapse(text)) > 1})
     if ambiguous:
         raise SystemExit(f"{suite}: a test names {', '.join(repr(text) for text in ambiguous)}, which upstream "
                          f"writes in more than one section; say which one the test settles with "
                          f"CHECKLIST_SCOPE = (\"CLI\",) or (\"GNOME Shell\",)")
-    for line in lines:
+    for line in all_lines:
         named = {name: info for name, info in declared.items()
                  if any(_matches(line, claim) for claim in info["claims"])}
         ids = sorted(name for name, info in named.items() if info["settles"])
@@ -242,6 +268,10 @@ def join(suite: str) -> dict[str, Any]:
         manifest["items"].append({
             "n": line.n, "slug": line.slug, "checkbox": line.text, "section": line.section,
             "subsection": line.subsection, "parent": line.parent, "depth": line.depth,
+            # Whose claim this is: upstream's words, or ours (from the additions document).  An export that marks
+            # boxes must not let one of ours be read as the vendor's, and a reviewer skimming the manifest should
+            # not have to know which document each line came from.
+            "upstream": bool(line.provenance.get("upstream", True)),
             "items": ids, "observed": observed, "join_by": join_by,
             "test": tests[0] if len(tests) == 1 else "", "tests": tests,
             "join_method": "declared" if ids else ("observed only" if observed else ""),
@@ -321,7 +351,11 @@ def _declared_by_suite(suite: str) -> dict[str, dict[str, Any]]:
     stronger claim wins, because `CHECKLIST` is the assertion that its verdict settles it.
     """
     out: dict[str, dict[str, Any]] = {}
-    upstream_lines = [item.text for item in checklist_doc.parse(checklist_doc.load(suite, ROOT)[0])]
+    checklist_lines = [item.text for item in checklist_doc.parse(checklist_doc.load(suite, ROOT)[0])]
+    # The quote-join path speaks to this project's added lines too: a module with no `CHECKLIST` declaration that
+    # quotes one of ours verbatim has made the same claim, in the same way.
+    _additions_document, additions = checklist_doc.load_additions(suite, ROOT)
+    checklist_lines += [item.text for item in additions]
 
     def record(name: str, text: str, test: str, settles: bool, sections: frozenset = frozenset()) -> None:
         entry = out.setdefault(name, {"lines": set(), "tests": set(), "settles": False, "claims": []})
@@ -356,7 +390,7 @@ def _declared_by_suite(suite: str) -> dict[str, dict[str, Any]]:
         doc = _collapse(ast.get_docstring(tree) or "")
         if not doc:
             continue
-        for text in upstream_lines:
+        for text in checklist_lines:
             if _collapse(text) in doc:
                 for ident in _item_ids(source):
                     record(ident, text, test, True, scope_default)
@@ -399,7 +433,9 @@ def main(argv: list[str]) -> int:
         manifest = join(suite)
         path = out_dir / f"{suite}.json"
         gaps = manifest["join_gaps"]
-        print(f"{suite}: {len(manifest['items'])} upstream lines, "
+        added_lines = sum(1 for item in manifest["items"] if not item["upstream"])
+        print(f"{suite}: {len(manifest['items'])} lines"
+              f"{f' ({added_lines} ours, added to the checklist by this project)' if added_lines else ''}, "
               f"{sum(1 for item in manifest['items'] if item['items'])} with joined coverage, "
               f"{len(gaps['lines_without_coverage'])} without, "
               f"{len(gaps['ids_not_attributed'])} id(s) joined to no line, "

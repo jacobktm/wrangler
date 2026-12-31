@@ -284,6 +284,9 @@ def rows(manifest: dict[str, Any], index: dict[str, list[dict[str, Any]]],
         hand = [record for name in keys for record in manual_items.get(name, [])]
         out.append({
             "n": item.get("n"), "section": item.get("section"), "checkbox": item.get("checkbox"),
+            # Whose line this is.  Upstream's `TESTING.md` is the contract; the lines this project added join the
+            # checklist through `docs/additions/` and must never render as though the vendor wrote them.
+            "upstream": bool(item.get("upstream", True)),
             # The upstream hierarchy, carried through: `### Section` / `#### Subsection` and upstream's own nesting
             # are how a reader finds a line again in an export, and `hub.qareport` needs `depth`/`parent` to tell a
             # parent checkbox ("Laptop with switchable graphics:") from the claims nested under it.
@@ -326,6 +329,10 @@ def counts(rows: list[dict[str, Any]]) -> dict[str, int]:
     out["failed"] = sum(1 for row in rows if row.get("verdict") == "failed")
     out["manual entries"] = sum(len(row.get("manual") or []) for row in rows)
     out["checklist items"] = len(rows)
+    # Counted apart because they are claimed apart: "40 checkboxes" read next to a vendor's TESTING.md invites the
+    # reader to believe upstream wrote 40 of them.  It wrote 36; the rest are this project's claims.
+    out["upstream lines"] = sum(1 for row in rows if row.get("upstream", True))
+    out["added by this project"] = len(rows) - out["upstream lines"]
     sides = [(row.get("sides") or {}) for row in rows]
     out["paired on both builds"] = sum(1 for side in sides if side.get("baseline") and side.get("candidate"))
     out["baseline (A) only"] = sum(1 for side in sides if side.get("baseline") and not side.get("candidate"))

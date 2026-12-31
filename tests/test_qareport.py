@@ -257,7 +257,8 @@ class TestTheMarkingRule:
                                       "added.sound_input_volume": ("passed", "failed"),
                                       "added.sound_volumes_independent": ("passed", "failed")})
         report = qareport.summary(store, SUITE, committed_manifest())
-        assert report["total"] == 36, report["total"]
+        assert report["total"] == 40, report["total"]
+        assert report["ours"] == 4, "the manifest's added lines are not counted apart from upstream's"
         assert report["proven"] == 1, report["proven"]
         assert [row["n"] for row in report["regressions"]] == [19], report["regressions"]
 
@@ -268,19 +269,21 @@ class TestUpstreamStructureSurvives:
     """The export is the contract, so the contract has to come back out unchanged but for its marks."""
 
     def test_an_export_with_nothing_recorded_checks_no_box_and_explains_every_line(self, tmp_path):
-        """Zero evidence still makes a useful report: 36 empty boxes, each with the reason it is empty.
+        """Zero evidence still makes a useful report: 40 empty boxes, each with the reason it is empty.
 
         This is the state the hub is in today for most of the checklist, and it is the state most likely to be
         misread as "the build failed".  Nothing is checked, every line says why, and the header counts it as zero.
+        Forty, not 36: the 36 upstream boxes plus the 4 this project added, and the header keeps those two numbers
+        apart so a reviewer never reads our count as the contract's.
         """
         store = make_store(tmp_path, {})
         header, rest = export(store).split("# Testing", 1)
         assert "- [x]" not in rest, "an export with no evidence has no right to check a box"
         unchecked = [row for row in rest.splitlines() if row.lstrip().startswith("- [ ]")]
-        assert len(unchecked) == 36, len(unchecked)
+        assert len(unchecked) == 40, len(unchecked)
         assert all("  — " in row for row in unchecked), \
             [row for row in unchecked if "  — " not in row][:3]
-        assert "Result: 0 of 36 checkboxes proven" in header, header
+        assert "Result: 0 of 40 checkboxes proven on this pair (36 upstream, 4 this project added)" in header, header
 
     def test_headings_and_subsections_survive_into_the_export(self, tmp_path):
         """`### Desktop` and `#### Dock` are how a reader finds a line again; flattening them loses the map."""
@@ -293,13 +296,22 @@ class TestUpstreamStructureSurvives:
             assert heading in exported, heading
 
     def test_the_checkboxes_are_upstream_words_in_upstream_order(self, tmp_path):
-        """Word for word, number for number - the fidelity claim of the whole export, checked on the export itself."""
+        """Word for word, number for number - the fidelity claim of the whole export, checked on the export itself.
+
+        The check is done on the upstream part of the file, and separately on the section this project added:
+        splicing our four lines into upstream's document would break this, and so would losing one of theirs.
+        """
         exported = export(make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")}))
         _document, upstream = checklist_doc.load(SUITE, REPO)
-        marks_out = re.findall(r"^- \[( |x)\] (.+?)(?:  —|$)", exported.split("# Testing", 1)[1],
-                               flags=re.MULTILINE)
+        _additions, ours = checklist_doc.load_additions(SUITE, REPO)
+        body = exported.split("# Testing", 1)[1]
+        upstream_part, added_part = body.split("## Additions this project makes", 1)
+        marks_out = re.findall(r"^- \[( |x)\] (.+?)(?:  —|$)", upstream_part, flags=re.MULTILINE)
         assert len(marks_out) == len(upstream), (len(marks_out), len(upstream))
         assert [text for _mark, text in marks_out] == [item.text for item in upstream]
+        added_marks = re.findall(r"^- \[( |x)\] (.+?)(?:  —|$)", added_part, flags=re.MULTILINE)
+        assert [text for _mark, text in added_marks] == [item.text for item in ours], \
+            "the added lines are exported as ours, in the additions document's own words and order"
 
     def test_nesting_survives(self, tmp_path):
         """system76-power indents 13 claims under each switchable-graphics parent; the export keeps the indent."""
@@ -491,7 +503,7 @@ class TestTheHubSurface:
 
         html = export_page(make_store(tmp_path, {"displays.rearrange_by_dragging": ("passed", "passed")}),
                            SUITE, checklists=REPO / "checklists")
-        assert "1 of 36 checkboxes are proven" in html, html[:600]
+        assert "1 of 40 checkboxes are proven" in html, html[:600]
         assert 'href="/checklist/cosmic-settings/17"' in html, "markdown links have to become real anchors"
         assert "☑" in html and "Plug in a second display" in html
 
@@ -512,15 +524,25 @@ class TestTheHubSurface:
         assert markdown.count("- [ ]") == html.count("class=qamark>☐"), "same, for the lines still open"
 
     def test_the_markdown_starts_at_the_header_and_ends_with_the_document(self, tmp_path):
-        """It is a file someone pastes: a header that names the pair, then the checklist, nothing else."""
+        """It is a file someone pastes: a header that names the pair, then the checklist, nothing else.
+
+        "Nothing else" includes not burying our own lines in the contract: upstream's document ends where upstream
+        wrote it, and the lines this project added follow it in a section that says whose they are.
+        """
         from hub.render import report_markdown
 
         markdown = report_markdown(make_store(tmp_path, {}), SUITE, checklists=REPO / "checklists")
         assert markdown.startswith("# Regression checklist")
         assert "# Testing" in markdown
-        last = markdown.rstrip().splitlines()[-1]
+        upstream_part = markdown.split("## Additions this project makes", 1)[0]
+        last = upstream_part.rstrip().splitlines()[-1]
         assert "Changing hostname works (check terminal prompt)." in last, last
         assert "/checklist/cosmic-settings/36" in last, "the last line of the contract is still linked"
+        final = markdown.rstrip().splitlines()[-1]
+        assert "Displays cannot be made to overlap" in final, final
+        section = markdown.split("## Additions this project makes", 1)[1]
+        assert "not upstream" in " ".join(section.splitlines()[:4]).lower(), \
+            "the added section has to say, on its first lines, that these are not the vendor's boxes"
 
     def test_the_page_links_are_relative_and_the_file_links_are_absolute(self, tmp_path):
         """Same evidence, two audiences: the reader is on the hub, the pull request is not.
@@ -574,8 +596,11 @@ class TestTheHubSurface:
                 heading = f"{line.section} › {line.subsection}" if line.subsection else line.section
                 if heading not in headings:
                     headings.append(heading)
-        assert html.count('<div class=qagroup><h3>') == len(headings), \
-            f"{html.count('<div class=qagroup><h3>')} groups rendered, upstream has {len(headings)}"
+        # One more group than upstream has: ours, headed and labelled as ours, after upstream's last section.
+        expected_groups = len(headings) + (1 if checklist_doc.load_additions(SUITE, REPO)[1] else 0)
+        assert html.count('<div class=qagroup><h3>') == expected_groups, \
+            f"{html.count('<div class=qagroup><h3>')} groups rendered, the checklist has {expected_groups}"
+        assert "<h3>Additions this project makes</h3>" in html, "the added lines get their own heading, not a splice"
 
     def test_a_suite_with_no_manifest_says_which_file_is_missing(self, tmp_path):
         """Not an empty checklist: a statement about the hub's own files, worded that way, in both renderings."""

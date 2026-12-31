@@ -21,7 +21,9 @@ The rules these pins hold:
   docstring. Similar wording is not a join, and no position is ever a join;
 * `CHECKLIST_OBSERVED` means "looked at the area, settles nothing", and an observed-only line can never be proven;
 * a stale or impossible join is refused at generation time rather than rendered;
-* an uncovered checkbox must say why, in a person's words.
+* an uncovered checkbox must say why, in a person's words;
+* the claims this project adds to the checklist live in `docs/additions/`, are marked `"upstream": false`, join by
+  the same quote rule, may never repeat an upstream line, and cannot move the upstream digest.
 """
 from __future__ import annotations
 
@@ -242,6 +244,58 @@ class TestTheHumanLayer:
             assert not manifest["join_gaps"]["unexplained"], manifest["join_gaps"]["unexplained"]
 
 
+class TestTheAdditionsAreOursAndJoinedTheSameWay:
+    """Our own claims, in a document of ours, joined by the same quote rule - and never dressed as upstream's.
+
+    Upstream's copy stays the contract: byte-pinned, digest-pinned, `n`-numbered first.  What `docs/additions/`
+    adds are the claims this project's tests settle and `TESTING.md` never asks - and the two rules that keep
+    that honest: an addition joins only when a test *names it*, exactly like an upstream line; and it may not
+    **repeat** an upstream line, because then two checkboxes carry one claim and only one of them is watched
+    against drift.  These four went missing once for real: two panel-slider tests and a display-overlap
+    reproduction passed for days while answering no line at all.
+    """
+
+    LINE = "Able to turn the Wi-Fi radio off and back on."
+    DOC = f"### Network & Wireless\n\n#### Wi-Fi\n\n- [ ] {LINE}\n"
+
+    def test_a_declared_added_line_joins_and_is_marked_ours(self, tmp_path, monkeypatch):
+        source = f'CHECKLIST = {{"{self.LINE}": ["added.network_wifi_switch"]}}\n'
+        monkeypatch.setattr(checklist_join, "ROOT", fixture_repo(tmp_path, source, additions=self.DOC))
+        item = [i for i in checklist_join.join("cosmic-settings")["items"] if i["checkbox"] == self.LINE]
+        assert len(item) == 1, "the added line is not in the manifest"
+        assert item[0]["upstream"] is False, "an addition that reads as upstream is a forged claim"
+        assert item[0]["items"] == ["added.network_wifi_switch"]
+        assert item[0]["join_method"] == "declared"
+
+    def test_an_addition_repeating_an_upstream_line_is_refused(self, tmp_path, monkeypatch):
+        """Two boxes for one claim, one of them drifting: the join belongs on the contract, not the copy."""
+        source = 'CHECKLIST = {"Display mirroring works.": ["displays.mirroring"]}\n'
+        monkeypatch.setattr(checklist_join, "ROOT",
+                            fixture_repo(tmp_path, source, additions="### Displays\n\n- [ ] Display mirroring works.\n"))
+        refused(lambda: checklist_join.join("cosmic-settings"), "repeats upstream")
+
+    def test_a_declaration_matching_no_line_anywhere_is_still_refused(self, tmp_path, monkeypatch):
+        """Adding a document must not soften the old refusal: a name that matches nothing still stops the build."""
+        source = 'CHECKLIST = {"Able to turn the moon off.": ["displays.moon"]}\n'
+        monkeypatch.setattr(checklist_join, "ROOT", fixture_repo(tmp_path, source, additions=self.DOC))
+        refused(lambda: checklist_join.join("cosmic-settings"), "in neither")
+
+    def test_additions_are_numbered_after_upstream_and_the_contract_digest_is_theirs_alone(self, tmp_path,
+                                                                                          monkeypatch):
+        """Upstream keeps its numbers and its digest; ours continue the count and are digested separately."""
+        monkeypatch.setattr(checklist_join, "ROOT", fixture_repo(tmp_path, "", additions=self.DOC))
+        manifest = checklist_join.join("cosmic-settings")
+        upstream = [i for i in manifest["items"] if i["upstream"]]
+        ours = [i for i in manifest["items"] if not i["upstream"]]
+        assert [i["n"] for i in upstream] == list(range(1, len(upstream) + 1))
+        assert len(upstream) == 36 and len(ours) == 1
+        assert ours[0]["n"] == 37
+        document, _lines = checklist_doc.load("cosmic-settings", tmp_path)
+        assert manifest["document_sha256"] == checklist_doc.digest(document), \
+            "the upstream digest moved: an addition changed what the contract is"
+        assert manifest["additions_sha256"] == checklist_doc.digest(self.DOC)
+
+
 class TestTheCommittedManifests:
     """Not fixtures: the files the hub actually serves, right now."""
 
@@ -260,12 +314,44 @@ class TestTheCommittedManifests:
     def test_every_suite_test_answers_the_join_question(self):
         """The gate that would have caught the drift: a test whose verdicts reach the store and never a checkbox.
 
-        A module may answer "nothing on the checklist" - `test_display_overlap_gap.py` reproduces a compositor bug
-        and its ids are registered in `checklists/beyond-checklist.json` - but it has to answer.
+        A module may answer "nothing on the checklist" - the empty declaration pair is a valid reply, with its
+        evidence ids in `checklists/beyond-checklist.json` - but it has to answer.  The four claim-shaped tests
+        that once answered nothing now settle their own lines in the additions document.
         """
         for suite in checklist_doc.UPSTREAM:
             manifest = checklist_join.join(suite)
             assert not manifest["join_gaps"]["tests_joining_nothing"], manifest["join_gaps"]["tests_joining_nothing"]
+
+    def test_the_added_lines_are_marked_and_carry_their_tests(self):
+        """The four claims this project added to the checklist, as the hub actually serves them."""
+        manifest = json.loads((REPO / "checklists" / "cosmic-settings.json").read_text(encoding="utf-8"))
+        ours = [item for item in manifest["items"] if not item["upstream"]]
+        assert {item["items"][0] for item in ours} == {
+            "added.network_wifi_switch", "added.panel_size_slider", "added.panel_opacity_slider",
+            "added.display_overlap_gap"}, "the added lines or their joins moved without this pin knowing"
+        for item in ours:
+            assert item["join_method"] == "declared" and item["mode"] == "automated", item["checkbox"]
+            assert item["items"] and item["friendly"] and item["coverage_friendly"], item["checkbox"]
+        upstream = [item for item in manifest["items"] if item["upstream"]]
+        assert [item["n"] for item in upstream] == list(range(1, 37)), "upstream's numbering moved"
+
+    def test_the_upstream_digest_ignores_our_additions(self):
+        """Two digests, two documents: what a run cites as the contract cannot silently grow our claims."""
+        document, _lines = checklist_doc.load("cosmic-settings", REPO)
+        manifest = json.loads((REPO / "checklists" / "cosmic-settings.json").read_text(encoding="utf-8"))
+        assert manifest["document_sha256"] == checklist_doc.digest(document)
+        additions = (REPO / checklist_doc.ADDITIONS["cosmic-settings"]).read_text(encoding="utf-8")
+        assert manifest["additions_sha256"] == checklist_doc.digest(additions)
+
+    def test_an_id_joined_to_a_line_is_not_also_declared_beyond(self):
+        """A stale beyond-declaration hides a real join; the friendly gate says it, and the manifests pin it."""
+        beyond = {key for key in json.loads((REPO / "checklists" / "beyond-checklist.json")
+                                            .read_text(encoding="utf-8")) if not key.startswith("_")}
+        for suite in checklist_doc.UPSTREAM:
+            manifest = json.loads((REPO / "checklists" / f"{suite}.json").read_text(encoding="utf-8"))
+            joined = {str(name) for item in manifest["items"] for name in item["items"]}
+            stale = joined & beyond
+            assert not stale, f"{suite}: {sorted(stale)} are joined to lines and declared to answer none"
 
     def test_a_committed_join_names_a_test_file_that_carries_the_id(self):
         """The same rule the old table needed, from the other side: an id is credited to a file that contains it.
@@ -334,7 +420,7 @@ class TestTheManualJoinStillWorks:
 # --- helpers ---------------------------------------------------------------------------------------------
 
 def fixture_repo(tmp_path: Path, source: str, *, suite: str = "cosmic-settings",
-                 decisions: dict | None = None) -> Path:
+                 decisions: dict | None = None, additions: str | None = None) -> Path:
     """A throwaway repo: the upstream copies, one test module, and optionally a decisions file.
 
     The joiner is pointed at this tree rather than at this repository, so the refusal pins can create a bad join
@@ -353,6 +439,10 @@ def fixture_repo(tmp_path: Path, source: str, *, suite: str = "cosmic-settings",
     if decisions is not None:
         (tmp_path / "checklists").mkdir(parents=True, exist_ok=True)
         (tmp_path / "checklists" / "decisions.json").write_text(json.dumps(decisions), encoding="utf-8")
+    if additions is not None:
+        target = tmp_path / "docs" / "additions" / f"{suite}.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(additions, encoding="utf-8")
     return tmp_path
 
 

@@ -1,10 +1,12 @@
-"""The Panel page's sliders - **not** a `cosmic-settings/TESTING.md` checkbox.
+"""The Panel page's sliders - answering lines this project **added** to the checklist.
 
 The checklist in <https://github.com/pop-os/cosmic-settings/blob/master/TESTING.md> has 36 boxes and none of
 them covers a control whose state is a position: nothing asks whether the panel size slider's handle shows the
-size the panel is actually drawn at, or whether moving it changes the panel.  Those boxes were added here on
-2026-12-23 at the request of the person running the lab, after a probe moved the size slider toward `Small`
-and the desktop got **bigger**, and the measurement that followed found the reason:
+size the panel is actually drawn at, or whether moving it changes the panel.  So those claims are their own
+lines in `docs/additions/cosmic-settings.md`, joined by the `CHECKLIST` declaration below - added coverage, not
+upstream boxes.  They were added here on 2026-12-23 at the request of the person running the lab, after a probe
+moved the size slider toward `Small` and the desktop got **bigger**, and the measurement that followed found
+the reason:
 
 > the page loads with that slider in the wrong position - the actual config thinks the slider should be all
 > the way to small but it actually started in the middle, you moved it to a point between small and the
@@ -13,8 +15,8 @@ and the desktop got **bigger**, and the measurement that followed found the reas
 which the harness then measured on Pop!_OS 24.04: the row drew its disc at **ratio 0.751 of the groove** while
 the value in force was `size=S`.
 
-Because these are added coverage rather than checklist items, their item ids live in an `added.*` namespace so
-a coverage table can never be read as claiming checkbox coverage for them.
+The ids live in an `added.*` namespace, and they join the added lines above and nowhere else: a coverage table
+can never read them as settling one of upstream's 36 boxes.
 
 The three questions, and how each is answered without assuming anything about how a slider should look:
 
@@ -37,7 +39,8 @@ import pytest
 from harness.cosmic.state import (CONFIG_ROOT, STATE_ROOT, diff_config, run_witness,
                                   snapshot_config)
 
-#: Which lines of the upstream checklist this file is evidence for, written as the upstream text verbatim.
+#: Which checklist lines this file settles, written verbatim - upstream's text for an upstream line, this
+#: project's own additions document for ours.
 #:
 #: `scripts/checklist_join.py` joins coverage to a checkbox only through a declaration like this one or an exact
 #: quote in the docstring - never by row position.  A positional join is what once put
@@ -47,7 +50,11 @@ from harness.cosmic.state import (CONFIG_ROOT, STATE_ROOT, diff_config, run_witn
 #: `CHECKLIST` means the listed ids' verdicts settle the line.  `CHECKLIST_OBSERVED` means they looked at the
 #: area and settle nothing - an affordance being present is not a device reconnecting - and only `CHECKLIST`
 #: entries can mark a checkbox proven in the QA export.
-CHECKLIST = {}
+CHECKLIST = {
+    "Moving the Panel size slider resizes the panel, and the handle shows the size the panel is drawn at.":
+        ["added.panel_size_slider"],
+    "The Panel opacity slider changes the panel's transparency.": ["added.panel_opacity_slider"],
+}
 
 CHECKLIST_OBSERVED = {}
 

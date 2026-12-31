@@ -39,9 +39,19 @@ def test_the_manifests_still_match_the_documents_they_came_from():
         assert not manifest.get("_unreadable"), manifest
         document, lines = checklist_doc.load(suite, REPO)
         assert len(lines) == expected, f"{suite}: upstream has {len(lines)} checkbox lines, expected {expected}"
-        assert [item["checkbox"] for item in manifest["items"]] == [line.text for line in lines], suite
+        # Upstream's lines and ours are compared against their own documents: the guard catches a hand-edited
+        # manifest either way, and it catches an added line pretending to be upstream's (or the reverse).
+        theirs = [item for item in manifest["items"] if item.get("upstream", True)]
+        ours = [item for item in manifest["items"] if not item.get("upstream", True)]
+        assert [item["checkbox"] for item in theirs] == [line.text for line in lines], suite
+        additions_document, addition_lines = checklist_doc.load_additions(suite, REPO)
+        assert [item["checkbox"] for item in ours] == [line.text for line in addition_lines], \
+            f"{suite}: the manifest's added lines are not the ones in docs/additions/{suite}.md"
         assert manifest["document_sha256"] == checklist_doc.digest(document), \
             f"{suite}: the manifest was generated from a different revision of the document than the copy in the tree"
+        assert manifest.get("additions_sha256", "") == (
+            checklist_doc.digest(additions_document) if additions_document else ""), \
+            f"{suite}: the additions digest does not name the additions document in the tree"
 
 
 def test_every_manifest_declares_a_mode_the_hub_knows():
@@ -157,6 +167,36 @@ def test_the_counts_add_up_and_name_what_they_counted():
     assert tally["checklist items"] == 3
     assert tally["automated"] == 1 and tally["manual"] == 1 and tally["not-automated"] == 1
     assert tally["failed"] == 1 and tally["with a verdict"] == 1
+
+
+def test_our_added_lines_are_labelled_as_ours_everywhere_the_hub_shows_a_line():
+    """A line we wrote must never read as a line Pop!_OS wrote, in the data or on the page.
+
+    The additions join the checklist by the same rules as upstream's lines, which is what makes them useful and
+    also what makes them easy to mistake for the contract: same manifest, same pages, same marks.  So the marker
+    travels with the line - `upstream: false` from the manifest through `rows()` into the table, and the counts
+    keep the two totals apart.
+    """
+    manifest = checklist.load_manifest(MANIFESTS, "cosmic-settings")
+    rows = checklist.rows(manifest, {})
+    ours = [row for row in rows if not row["upstream"]]
+    assert len(ours) == 4 and all(row["item_ids"] for row in ours), \
+        "the added lines reach the row view marked, and each still carries its test's id"
+    tally = checklist.counts(rows)
+    assert tally["checklist items"] == 40 and tally["upstream lines"] == 36 \
+        and tally["added by this project"] == 4, tally
+
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Store(Path(tmp) / "store")
+        index_html = checklist_page(store, checklists=MANIFESTS)
+        detail_html = checklist_page(store, checklists=MANIFESTS, suite="cosmic-settings")
+    assert index_html.count("4 line(s) this project added") == 1, \
+        "the list of checklists cites the additions and their digest beside the contract's"
+    assert detail_html.count("our line, not upstream") == 4, detail_html.count("our line, not upstream")
+    assert "40 checkbox(es) (36 upstream, 4 this project added)" in detail_html, \
+        "the detail page splits its own count instead of letting 40 read as the vendor's"
 
 
 def test_a_manifest_whose_join_cannot_be_accounted_for_says_so_on_the_coverage_page(tmp_path):
@@ -297,7 +337,11 @@ def test_a_run_names_the_checklist_revision_it_was_measured_against():
 
     record = _checklist_record(REPO)
     assert record["digest"], "the hub tree has manifests, so a run must be able to name them"
-    assert record["suites"]["cosmic-settings"]["items"] == 36
+    # 36 upstream lines plus the four this project added, counted apart: the run's claim is against a named
+    # contract *and* a named set of our own additions.
+    cosmic = record["suites"]["cosmic-settings"]
+    assert cosmic["items"] == 40 and cosmic["added"] == 4, cosmic
+    assert record["suites"]["system76-power"] == {"items": 37}, "a suite with no additions carries no `added` key"
     missing = _checklist_record(REPO / "no-such-directory")
     assert missing["suites"] == {} and "no checklists directory" in missing["note"], \
         "a missing tree is recorded as missing, never as zero items"

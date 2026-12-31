@@ -29,7 +29,8 @@ from harness.cosmic.rows import content_box
 from harness.gui.locate import locate
 from harness.gui.ocr import OcrUnavailable, words_in_region
 
-#: Which lines of the upstream checklist this file is evidence for, written as the upstream text verbatim.
+#: Which checklist lines this file settles, written verbatim - upstream's text for an upstream line, this
+#: project's own additions document for ours.
 #:
 #: `scripts/checklist_join.py` joins coverage to a checkbox only through a declaration like this one or an exact
 #: quote in the docstring - never by row position.  A positional join is what once put
@@ -39,7 +40,7 @@ from harness.gui.ocr import OcrUnavailable, words_in_region
 #: `CHECKLIST` means the listed ids' verdicts settle the line.  `CHECKLIST_OBSERVED` means they looked at the
 #: area and settle nothing - an affordance being present is not a device reconnecting - and only `CHECKLIST`
 #: entries can mark a checkbox proven in the QA export.
-CHECKLIST = {}
+CHECKLIST = {"Displays cannot be made to overlap by dragging one onto another.": ["added.display_overlap_gap"]}
 
 CHECKLIST_OBSERVED = {}
 

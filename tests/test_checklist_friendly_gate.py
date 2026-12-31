@@ -179,8 +179,12 @@ class TestAnAddedTestCannotStayInvisibleToTheChecklist:
         total, problems = checker.check(ROOT / "checklists")
         assert not problems, "\n".join(problems)
         assert total >= 70
-        for name in ("added.panel_size_slider", "added.panel_opacity_slider", "added.display_overlap_gap"):
-            assert name in found and name in declared, f"{name} should be declared, not silently dropped"
+        for name in ("added.panel_size_slider", "added.panel_opacity_slider", "added.display_overlap_gap",
+                     "added.network_wifi_switch"):
+            assert name in found and name not in declared, (
+                f"{name} settles its own added line in docs/additions/ now; a beyond-declaration would hide the join")
+        for name in ("added.window_placement", "added.sound_rows"):
+            assert name in found and name in declared, f"{name} is evidence, not a claim: it owes a declaration"
         for name in ("added.sound_output_volume", "added.sound_amplification_switch"):
             assert name in found and name not in declared, \
                 f"{name} answers a checkbox (items 19 and 21) and must not be parked as beyond the checklist"

@@ -3,6 +3,7 @@
   "source": "https://raw.githubusercontent.com/pop-os/system76-power/master/TESTING.md",
   "copy": "docs/upstream/system76-power-TESTING.md",
   "document_sha256": "a112cf9b27801a0f",
+  "additions_sha256": "",
   "join_rule": "an id joins a line only when a test quotes that line verbatim or declares it in CHECKLIST",
   "items": [
     {
@@ -13,6 +14,7 @@
       "subsection": "",
       "parent": "",
       "depth": 0,
+      "upstream": true,
       "items": [
         "cli.power_profiles_can_be_queried_and_set"
       ],
@@ -46,6 +48,7 @@
       "subsection": "",
       "parent": "",
       "depth": 0,
+      "upstream": true,
       "items": [
         "cli.graphics_transition"
       ],
@@ -77,6 +80,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.laptop_switchable_graphics_can_be_queried"
       ],
@@ -108,6 +112,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.graphics_transition.integrated_to_nvidia"
       ],
@@ -139,6 +144,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.graphics_transition.integrated_to_hybrid"
       ],
@@ -170,6 +176,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.graphics_transition.integrated_to_compute"
       ],
@@ -201,6 +208,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.graphics_transition.nvidia_to_integrated"
       ],
@@ -232,6 +240,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.graphics_transition.nvidia_to_hybrid"
       ],
@@ -263,6 +272,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.graphics_transition.nvidia_to_compute"
       ],
@@ -294,6 +304,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.graphics_transition.hybrid_to_integrated"
       ],
@@ -325,6 +336,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.graphics_transition.hybrid_to_nvidia"
       ],
@@ -356,6 +368,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.graphics_transition.hybrid_to_compute"
       ],
@@ -387,6 +400,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.graphics_transition.compute_to_integrated"
       ],
@@ -418,6 +432,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.graphics_transition.compute_to_nvidia"
       ],
@@ -449,6 +464,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.graphics_transition.compute_to_hybrid"
       ],
@@ -480,6 +496,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.graphics_power"
       ],
@@ -511,6 +528,7 @@
       "subsection": "",
       "parent": "",
       "depth": 0,
+      "upstream": true,
       "items": [
         "gui.power_profile_transition.balanced_to_battery",
         "gui.power_profile_transition.balanced_to_performance",
@@ -562,6 +580,7 @@
       "subsection": "",
       "parent": "",
       "depth": 0,
+      "upstream": true,
       "items": [
         "cli.profile_reflected",
         "gui.applet_reflect.cli_change"
@@ -598,6 +617,7 @@
       "subsection": "",
       "parent": "",
       "depth": 0,
+      "upstream": true,
       "items": [
         "brightness.balanced_max"
       ],
@@ -629,6 +649,7 @@
       "subsection": "",
       "parent": "",
       "depth": 0,
+      "upstream": true,
       "items": [
         "brightness.battery_max"
       ],
@@ -660,6 +681,7 @@
       "subsection": "",
       "parent": "",
       "depth": 0,
+      "upstream": true,
       "items": [
         "brightness.balanced_min"
       ],
@@ -691,6 +713,7 @@
       "subsection": "",
       "parent": "",
       "depth": 0,
+      "upstream": true,
       "items": [
         "brightness.daemon_restart"
       ],
@@ -722,6 +745,7 @@
       "subsection": "",
       "parent": "",
       "depth": 0,
+      "upstream": true,
       "items": [
         "cli.brightness_restart"
       ],
@@ -753,6 +777,7 @@
       "subsection": "",
       "parent": "",
       "depth": 0,
+      "upstream": true,
       "items": [
         "gui.graphics_transitions"
       ],
@@ -784,6 +809,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "gui.graphics_transitions"
       ],
@@ -815,6 +841,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "gui.graphics_transitions"
       ],
@@ -846,6 +873,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "gui.graphics_transitions"
       ],
@@ -877,6 +905,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "gui.graphics_transitions"
       ],
@@ -908,6 +937,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "gui.graphics_transitions"
       ],
@@ -939,6 +969,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "gui.graphics_transitions"
       ],
@@ -970,6 +1001,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "gui.graphics_transitions"
       ],
@@ -1001,6 +1033,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "gui.graphics_transitions"
       ],
@@ -1032,6 +1065,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "gui.graphics_transitions"
       ],
@@ -1063,6 +1097,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "gui.graphics_transitions"
       ],
@@ -1094,6 +1129,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "gui.graphics_transitions"
       ],
@@ -1125,6 +1161,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "gui.graphics_transitions"
       ],
@@ -1156,6 +1193,7 @@
       "subsection": "",
       "parent": "Laptop with switchable graphics:",
       "depth": 1,
+      "upstream": true,
       "items": [
         "cli.graphics_transition"
       ],

@@ -442,6 +442,11 @@ def _checklist_summary(rows: list[dict[str, Any]]) -> str:
     not_pass = [row for row in settled if row.get("verdict") in NOT_A_PASS]
     uncovered = [row for row in rows if not row.get("item_ids") and not row.get("manual_ids")]
     parts = [f"{len(rows)} checkbox(es)"]
+    # Whose checkboxes: a page that says "40" under a heading naming a 36-line vendor document invites a wrong
+    # reading, so the page splits its own number.
+    ours = sum(1 for row in rows if not row.get("upstream", True))
+    if ours:
+        parts[0] += f" ({len(rows) - ours} upstream, {ours} this project added)"
     parts.append(f"{len(settled)} with a verdict" + (f", {len(not_pass)} of them not a pass" if not_pass else ""))
     if uncovered:
         parts.append(f"{len(uncovered)} that no test or manual entry claims")
@@ -473,12 +478,16 @@ def _checklist_table(rows: list[dict[str, Any]], suite: str) -> str:
             line = esc(friendly) if friendly else \
                 f'{esc(row.get("checkbox") or "")}<span class=note> (no plain-language description in the ' \
                 'manifest for this item)</span>'
+            # Whose line this is: upstream's contract, or a claim this project added to it.  The two read the
+            # same way on the page, so the page has to say - a reviewer must never take our line for Pop!_OS's.
+            ours = ("" if row.get("upstream", True) else
+                    ' <span class=note>our line, not upstream\'s</span>')
             chip = ""
             if row.get("coverage_friendly"):
                 chip = ' <span class=note>our own test - <a href="/checklist/' \
                        f'{esc(suite)}/{esc(row.get("n"))}">how it checks it</a></span>'
             body.append([f'<span class=n>{esc(row.get("n"))}</span>',
-                         f'{line}{chip}<br><span class=note>{esc(why)}</span>',
+                         f'{line}{ours}{chip}<br><span class=note>{esc(why)}</span>',
                          badge(word),
                          f'<a href="/checklist/{esc(suite)}/{esc(row.get("n"))}">detail</a>'])
         tables.append(table(["#", "what this checks", "state", ""], body))
@@ -532,6 +541,10 @@ def checklist_page(store: Store, *, checklists: Path | None = None, suite: str =
                         f'<a href="{esc(qareport.blob(manifest))}">upstream <code>TESTING.md</code></a>'
                         f'<br><span class=note>document sha256 '
                         f'<code>{esc(str(manifest.get("document_sha256") or "not recorded"))}</code></span>')
+            if manifest.get("additions_sha256"):
+                ours = sum(1 for _row in rows if not _row.get("upstream", True))
+                citation += (f'<br><span class=note>+ {ours} line(s) this project added '
+                             f'(sha256 <code>{esc(str(manifest["additions_sha256"]))}</code>)</span>')
             rows_html.append([
                 f'<a href="/checklist/{esc(name)}"><b>{esc(name)}</b></a>',
                 citation,
@@ -631,6 +644,10 @@ def export_page(store: Store, suite: str, *, checklists: Path | None = None) -> 
     moves while a version names one set of bytes.  Nothing here is a verdict the store did not record: an empty box
     always carries its reason, and the reasons keep apart "no test covers this", "no verdict recorded", "only one
     build measured", "not comparable", and "this is a regression".
+
+    Lines this project added to the checklist appear last, in a group headed "Additions this project makes", with the
+    additions digest in the facts above them.  They are marked by exactly the same rules - they are not a softer
+    tier of claim - and they are kept out of upstream's sections so nobody reads one as the vendor's box.
     """
     from hub import builds, checklist, qareport
 
@@ -642,11 +659,14 @@ def export_page(store: Store, suite: str, *, checklists: Path | None = None) -> 
     report = qareport.summary(store, suite, manifest)
     body = [f'<p class=lede>{report["proven"]} of {report["total"]} checkboxes are proven on this pair. '
             'An empty box always says why.</p>']
-    body.append('<dl class=facts>'
-                + "".join(f'<dt>{esc(builds.SIDE_LABEL[side])}</dt><dd>{esc(qareport.side_label(report["sides"][side], suite))}</dd>'
-                          for side in builds.SIDES)
-                + f'<dt>checklist document</dt><dd><code>{esc(report["document_sha256"])}</code> — '
-                  f'<a href="{esc(report["blob"])}">{esc(report["blob"])}</a></dd></dl>')
+    facts = [f'<dt>{esc(builds.SIDE_LABEL[side])}</dt><dd>{esc(qareport.side_label(report["sides"][side], suite))}</dd>'
+             for side in builds.SIDES]
+    facts.append(f'<dt>checklist document</dt><dd><code>{esc(report["document_sha256"])}</code> — '
+                 f'<a href="{esc(report["blob"])}">{esc(report["blob"])}</a></dd>')
+    if report["additions_sha256"]:
+        facts.append(f'<dt>our additions</dt><dd>{report["ours"]} line(s), marked in their own section below — '
+                     f'<code>{esc(report["additions_sha256"])}</code></dd>')
+    body.append("<dl class=facts>" + "".join(facts) + "</dl>")
     if report["regressions"]:
         body.append(banner(f"{len(report['regressions'])} regression(s) on this pair",
                            "Passed on the baseline, failed on the candidate: "
@@ -672,23 +692,19 @@ def _export_list(suite: str, report: dict[str, Any], *, root: Path, base: str = 
     Each line is three rows of type, not one long sentence: the claim at reading size, then why it is or is not
     proven, then the links.  Inline made a 36-line checklist read as one 760-word paragraph, and a reviewer
     scanning for the unchecked ones could not find them.
+
+    The lines this project added (`docs/additions/<suite>.md`) are listed after upstream's, in a group labelled as
+    ours.  They are not spliced into upstream's sections: the page, like the markdown export, has to keep the
+    vendor's contract and our claims apart, or a reviewer reads one of ours as a box Pop!_OS wrote.
     """
     from hub import checklist_doc, qareport
 
     _document, lines = checklist_doc.load(suite, root)
     by_n = {int(row["n"]): row for row in report["rows"]}
-    states_map = report["states"]
-    out: list[str] = []
-    heading_shown, open_group = "", False
-    for line in lines:
-        heading = f"{line.section} › {line.subsection}" if line.subsection else line.section
-        if line.depth == 0 and heading != heading_shown:
-            if open_group:
-                out.append("</ul></div>")
-            heading_shown, open_group = heading, True
-            out.append(f'<div class=qagroup><h3>{esc(heading)}</h3><ul class="qa-list">')
-        mark, note, rule = states_map.get(line.n, (" ", "", ""))
-        row = by_n.get(line.n)
+
+    def item(line, row_n: int) -> str:
+        mark, note, rule = report["states"].get(row_n, (" ", "", ""))
+        row = by_n.get(row_n)
         links = qareport.evidence_links(row, suite, base=base) if row else []
         parts = [f'<li class="qa{" qachecked" if mark == "x" else ""}" '
                  f'style="margin-left:{line.depth * 20}px">',
@@ -700,8 +716,29 @@ def _export_list(suite: str, report: dict[str, Any], *, root: Path, base: str = 
         if links:
             parts.append('<span class=qalinks>' + " · ".join(_as_anchor(link) for link in links) + "</span>")
         parts.append("</li>")
-        out.append("".join(parts))
-    if open_group:
+        return "".join(parts)
+
+    out: list[str] = []
+    heading_shown, open_group = "", False
+    for line in lines:
+        heading = f"{line.section} › {line.subsection}" if line.subsection else line.section
+        if line.depth == 0 and heading != heading_shown:
+            if open_group:
+                out.append("</ul></div>")
+            heading_shown, open_group = heading, True
+            out.append(f'<div class=qagroup><h3>{esc(heading)}</h3><ul class="qa-list">')
+        out.append(item(line, line.n))
+    _additions_document, addition_lines = checklist_doc.load_additions(suite, root)
+    if addition_lines:
+        if open_group:
+            out.append("</ul></div>")
+        out.append('<div class=qagroup><h3>Additions this project makes</h3>'
+                   '<p class=note>Not upstream&#39;s boxes: claims this project&#39;s tests settle that '
+                   f'<code>TESTING.md</code> never asks, from <code>docs/additions/{esc(suite)}.md</code>. '
+                   'Same marks, same join rule, and their own digest in the header above.</p><ul class=qa-list>')
+        offset = len(lines)  # the manifest numbers our lines after upstream's, in the same order
+        for line in addition_lines:
+            out.append(item(line, offset + line.n))
         out.append("</ul></div>")
     return "".join(out)
 

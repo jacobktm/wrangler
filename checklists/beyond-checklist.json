@@ -16,8 +16,5 @@
   "added.touchpad_page": "a dump of the touchpad page's rows as a probe reads them, recorded as evidence for the touchpad items; it asserts nothing by itself",
   "added.sound_rows": "the Sound page's rows as read, recorded as evidence for the volume and balance items; it asserts nothing by itself",
   "added.sound_page_rows": "the Sound page's rows as read, recorded as evidence beside the volume item's own verdict; it asserts nothing by itself",
-  "added.window_placement": "where a window landed after a tiling or drag action, which is the witness other items read rather than a claim of its own",
-  "added.panel_size_slider": "the panel's size slider: COSMIC Settings' TESTING.md lists no panel-size checkbox, so this test covers a control the checklist never asks about",
-  "added.panel_opacity_slider": "the panel's opacity slider: the upstream checklist has no transparency checkbox, so this test answers a question the checklist does not ask",
-  "added.display_overlap_gap": "the gap left between two displays after rearranging them; the checklist asks only that rearranging by dragging works, and this measures the geometry more finely than that line does"
+  "added.window_placement": "where a window landed after a tiling or drag action, which is the witness other items read rather than a claim of its own"
 }

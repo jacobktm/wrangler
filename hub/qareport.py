@@ -39,6 +39,11 @@ Two situations in the upstream document need a rule of their own, and the export
 No verdict is invented or softened here.  A line with no test, a line with no recorded verdict, and a line whose
 harness run faulted are three different states and get three different sentences - and a line whose coverage only
 *observed* the area says that too, because an affordance being present is not a device reconnecting.
+
+Lines this project **added** to the checklist (`docs/additions/<suite>.md`) are exported too - in a final section
+titled "Additions this project makes", marked by the same rules and labelled as ours.  They are never spliced into
+upstream's text: a reviewer pasting this into a pull request must never read one of our claims as a box the vendor
+wrote, and the header cites the additions digest beside the contract's.
 """
 
 from __future__ import annotations
@@ -272,9 +277,14 @@ def header(store: Store, suite: str, manifest: dict[str, Any], rows: list[dict[s
         "# Regression checklist",
         "",
         f"Checklist: <{blob(manifest)}> (document sha256 `{manifest.get('document_sha256')}`).",
-        "",
-        "A box is marked when the pair rule settles it: passed on both builds, or failed on the baseline and "
-        "passing on the candidate. Everything else is left unchecked with its reason beside the line.",
+    ]
+    if manifest.get("additions_sha256"):
+        ours = sum(1 for row in rows if not row.get("upstream", True))
+        out += ["", f"Additions: `docs/additions/{suite}.md` (sha256 `{manifest['additions_sha256']}`) - "
+                    f"{ours} line(s) this project added, joined by the same quote rule and marked as ours below."]
+    out += ["",
+            "A box is marked when the pair rule settles it: passed on both builds, or failed on the baseline and "
+            "passing on the candidate. Everything else is left unchecked with its reason beside the line.",
         "",
         "| side | build it was measured on | runs |",
         "| --- | --- | --- |",
@@ -284,8 +294,11 @@ def header(store: Store, suite: str, manifest: dict[str, Any], rows: list[dict[s
         runs = sorted({run for info in (entry.get("seen") or {}).values() for run in info["runs"]})
         out.append(f"| {builds.SIDE_LABEL[side]} | {side_label(entry, suite)} | "
                    + (", ".join(f"`{run}`" for run in runs) if runs else "none") + " |")
-    out += ["", f"Result: {proven} of {len(rows)} checkboxes proven on this pair; {len(regressions)} regression(s).",
-            ""]
+    upstreams = sum(1 for row in rows if row.get("upstream", True))
+    ours = len(rows) - upstreams
+    composition = f" ({upstreams} upstream, {ours} this project added)" if ours else ""
+    out += ["", f"Result: {proven} of {len(rows)} checkboxes proven on this pair{composition}; "
+                f"{len(regressions)} regression(s).", ""]
     if regressions:
         out += ["**Regressions** - passed on the baseline, failed on the candidate:", ""]
         out += [f"- line {row['n']}: {row['checkbox']} ([evidence]({base}/checklist/{suite}/{row['n']}))"
@@ -301,27 +314,47 @@ def header(store: Store, suite: str, manifest: dict[str, Any], rows: list[dict[s
 
 
 def export(store: Store, suite: str, manifest: dict[str, Any], *, base: str = "", root: Path | None = None) -> str:
-    """The upstream document, marked and linked: the text meant for a pull request or a QA review."""
+    """The upstream document, marked and linked - then ours - the text meant for a pull request or a QA review."""
     document = checklist_doc.load(suite, root or ROOT)[0]
     lines = checklist_doc.parse(document)
     rows = rows_for(store, suite, manifest)
     states_map = decide(rows)
 
-    states: dict[str, tuple[str, str]] = {}
-    for line in lines:
-        state = states_map.get(line.n)
+    def mark_for(row_n: int, slug: str, into: dict[str, tuple[str, str]]) -> None:
+        """One checkbox's mark, sentence, rule and links, keyed by slug for whichever document holds it."""
+        state = states_map.get(row_n)
         if not state:
-            continue
+            return
         mark, note, rule = state
-        row = next((item for item in rows if int(item["n"]) == line.n), None)
+        row = next((item for item in rows if int(item["n"]) == row_n), None)
         links = evidence_links(row, suite, base=base) if row else []
         pieces = [note] if note else []
         if rule not in ("pair rule", "no coverage"):
             pieces.append(f"*{rule}*")
         suffix = ("  — " + "; ".join(pieces)) if pieces else ""
-        states[line.slug] = (mark, suffix + (" · " + " · ".join(links) if links else ""))
+        into[slug] = (mark, suffix + (" · " + " · ".join(links) if links else ""))
+
+    states: dict[str, tuple[str, str]] = {}
+    for line in lines:
+        mark_for(line.n, line.slug, states)
     marked = checklist_doc.reemit(document, states)
-    return "\n".join(header(store, suite, manifest, rows, states_map, base=base)) + "\n" + marked + "\n"
+    out = "\n".join(header(store, suite, manifest, rows, states_map, base=base)) + "\n" + marked + "\n"
+
+    # Our own lines, in a section that says whose they are.  They are not spliced into upstream's document - a
+    # reviewer pasting this into a pull request must never mistake an added claim for the vendor's - but they are
+    # exported and marked by the same rules, because a run that settled them deserves to say so.
+    additions_document, addition_lines = checklist_doc.load_additions(suite, root or ROOT)
+    if addition_lines:
+        offset = len(lines)  # the manifest numbers additions after upstream's lines, in the same order
+        addition_states: dict[str, tuple[str, str]] = {}
+        for line in addition_lines:
+            mark_for(offset + line.n, line.slug, addition_states)
+        out += ("\n## Additions this project makes\n\n"
+                "The lines below are **not upstream's**: they are claims this project's tests settle that "
+                f"`TESTING.md` never asks, from `docs/additions/{suite}.md`. Same marks, same rules, and their "
+                "checkbox pages say so too.\n\n"
+                + checklist_doc.reemit(additions_document, addition_states) + "\n")
+    return out
 
 
 def summary(store: Store, suite: str, manifest: dict[str, Any]) -> dict[str, Any]:
@@ -340,6 +373,8 @@ def summary(store: Store, suite: str, manifest: dict[str, Any]) -> dict[str, Any
         "no_coverage": [row for row in rows if not row.get("item_ids")],
         "sides": facts,
         "document_sha256": manifest.get("document_sha256") or "",
+        "additions_sha256": manifest.get("additions_sha256") or "",
+        "ours": sum(1 for row in rows if not row.get("upstream", True)),
         "source": manifest.get("source") or "",
         "blob": blob(manifest),
     }

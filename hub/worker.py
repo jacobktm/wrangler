@@ -517,8 +517,17 @@ def _checklist_record(repo: Path) -> dict[str, Any]:
         if path.stem.startswith("_") or path.stem == "decisions":
             continue
         manifest = checklist.load_manifest(directory, path.stem)
-        suites[path.stem] = ({"unreadable": manifest["_unreadable"]} if manifest.get("_unreadable")
-                             else {"items": len(manifest.get("items") or [])})
+        if manifest.get("_unreadable"):
+            suites[path.stem] = {"unreadable": manifest["_unreadable"]}
+            continue
+        items = manifest.get("items") or []
+        entry: dict[str, Any] = {"items": len(items)}
+        # Counted apart because they are claimed apart: the upstream digest names the vendor's contract, and our
+        # added lines - same join rules, different author - are named by the additions digest.
+        ours = sum(1 for item in items if not item.get("upstream", True))
+        if ours:
+            entry["added"] = ours
+        suites[path.stem] = entry
     return {"digest": checklist.digest(directory), "suites": suites}
 
 
