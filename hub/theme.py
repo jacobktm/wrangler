@@ -218,28 +218,31 @@ document.addEventListener('input', function (e) {
 });
 """
 
-#: The nav, in three groups, because a flat list of ten equal words tells a reader nothing about where to start.
+#: The nav, in workflow order, as the redesign spec (issue #1, section 4) asks for it.
 #:
 #: Asked on 2026-12-29 - "the way the data is organized is garbage ... we need a more organized presentation and
-#: organizational hierarchy" - and the nav was part of that: `Checklist`, `Coverage`, `Items`, `Runs`, `Boxes`,
-#: `Jobs`, `Manual` on one line, all the same size, as if they were seven views of one thing rather than three
-#: questions.  They aren't: *what does the project claim*, *what happened on the machines*, and *how is the hub
-#: set up*.  The groups name the question, and everything on the hub hangs off one of them.
+#: organizational hierarchy" - and the old nav was part of that: `Checklist`, `Coverage`, `Items`, `Runs`, `Boxes`,
+#: `Jobs`, `Manual` on one line, as if they were seven views of one thing.  They were, and the redesign names what
+#: replaced them: the work itself - the campaign you are testing, the checklist it answers, the boxes it runs on,
+#: the runs that came before - and then the hub's own setup.
 #:
-#: `NAV` stays as the flat sequence the groups are built from: `/` is separate because it is the top of the ladder
-#: rather than one rung, and pins and the claims gate read it as the set of reachable pages.
+#: Every label matches its URL, which is acceptance criterion 8's first half: a nav item called `Runs` pointing at
+#: `/history` is a page that renamed itself and left the nav behind.
+#:
+#: `NAV` stays as the flat sequence the groups are built from: `/campaigns` is separate because it is the top of the
+#: ladder rather than one rung, and pins and the claims gate read it as the set of reachable pages.
 NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
-    ("results", (("/checklist", "Checklists"), ("/export", "QA exports"), ("/coverage", "Coverage"),
-                 ("/items", "Items"), ("/manual", "Manual checks"))),
-    # `Start a run` is in the nav bar, not at the bottom of a page: asked on 2026-12-30, a control that needs
-    # scrolling for is a control people stop using, and a switch at the top of the reading page is the wrong fix.
-    ("the lab", (("/start", "Start a run"), ("/running", "Running now"), ("/history", "Runs"),
-                 ("/boxes", "Boxes"), ("/jobs", "Jobs"))),
-    ("the hub", (("/resources", "Resources"), ("/settings", "Settings"))),
+    ("work", (("/campaigns", "Campaigns"), ("/checklists", "Checklists"), ("/boxes", "Boxes"),
+              ("/history", "History"))),
+    ("the hub", (("/settings", "Settings"),)),
 )
 
-NAV: tuple[tuple[str, str], ...] = (("/", "Dashboard"),) + tuple(
+NAV: tuple[tuple[str, str], ...] = (("/campaigns", "Campaigns"),) + tuple(
     entry for _group, entries in NAV_GROUPS for entry in entries)
+
+#: The brand is the site's name, not a page's: it points at the campaigns home, which is the hub's front door, and
+#: it says what the hub is rather than naming a lab machine.
+BRAND = ("/campaigns", "GUI testing hub")
 
 
 def _crumbs_html(crumbs: tuple[tuple[str | None, str], ...]) -> str:
@@ -273,8 +276,8 @@ def page(title: str, body: str, *, subtitle: str = "", current: str = "",
             f'<a href="{href}"{" aria-current=page" if href == current else ""}>{esc(name)}</a>'
             for href, name in entries)
         groups.append(f'<span class=ngroup><span class=nlabel>{esc(label)}</span>{links}</span>')
-    brand = '<a class=brand href="/" aria-current="page" >Dashboard</a>' if current == "/" else \
-            '<a class=brand href="/">Dashboard</a>'
+    brand = f'<a class=brand href="{BRAND[0]}"' \
+            f'{" aria-current=page" if current == BRAND[0] else ""}>{esc(BRAND[1])}</a>'
     head = f"<meta http-equiv=refresh content='{refresh}'>" if refresh else ""
     #: The tab title carries no lab identity: this hub's own settings name a Wi-Fi network whose name is the same word
     #: the vendor's products are called, and anything written into this repository - a page title included - has to be
@@ -290,7 +293,8 @@ def page(title: str, body: str, *, subtitle: str = "", current: str = "",
 {body}
 </main>
 <footer>State as of <span class=nowrap>{esc(stamp)}</span> · every verdict on this page was read from a file on
-the hub's storage, never inferred · <span class=mono>system76-power · cosmic-settings</span></footer>
+the hub's storage, never inferred · <a href="/glossary">what each status word means</a> ·
+<span class=mono>system76-power · cosmic-settings</span></footer>
 <script>{SCRIPT}</script></body></html>"""
 
 
@@ -304,6 +308,13 @@ def esc(value: Any) -> str:
 
 #: Verdicts and states that are not verdicts, each with its own class.  `not_run` and `deselected` are listed
 #: here so they are coloured differently from `passed`: a suite that skipped an item is not a suite that proved it.
+#:
+#: These are the harness's and the store's older words.  The glossary's words - the verdicts, comparison classes,
+#: absence reasons and states in `hub.vocabulary` - are coloured by **meaning** instead, through the table below,
+#: which is the one colour rule the redesign asks for: green only for `passed`/`proven`, red only for
+#: `failed`/`regression`, amber for unsure and waiting, grey for absence.  A reader who learns one colour can read
+#: any page, which is the point of keeping the two tables apart: the old words name a record's state, the new words
+#: name what a verdict means.
 _BADGE_CLASS = {
     "passed": "b-passed", "failed": "b-failed", "skipped": "b-skipped",
     "deselected": "b-deselected", "unknown": "b-unknown", "not_run": "b-not_run",
@@ -311,10 +322,26 @@ _BADGE_CLASS = {
     "queued": "b-unknown", "done": "b-passed", "abandoned": "b-failed",
 }
 
+#: The four colours, under the names `hub.vocabulary.colour()` returns them by.
+_COLOUR_CLASS = {"passed": "b-passed", "failed": "b-failed", "unknown": "b-unknown", "notrun": "b-notrun"}
+
 
 def badge(status: Any) -> str:
-    key = str(status if status is not None else "not recorded").strip().lower().replace(" ", "_")
-    return f'<span class="badge {_BADGE_CLASS.get(key, "b-unknown")}">{esc(status if status else "not recorded")}</span>'
+    """A status word, in the colour that word means - never a colour of its own choosing.
+
+    A status the glossary defines gets its colour from the glossary, so `proven` is green and `regression` is red
+    on every page at once.  A status only a record uses (a job's `queued`, a bundle's `deselected`) keeps its own
+    class.  Anything unknown is amber rather than green: a page that cannot tell shows that it cannot tell.
+    """
+    from hub import vocabulary as words
+
+    shown = "not recorded" if status is None else str(status)
+    term = shown.strip().lower()
+    if term in words.COLOUR:
+        klass = _COLOUR_CLASS[words.colour(term)]
+    else:
+        klass = _BADGE_CLASS.get(term.replace(" ", "_"), "b-unknown")
+    return f'<span class="badge {klass}">{esc(shown)}</span>'
 
 
 def dot(status: Any) -> str:

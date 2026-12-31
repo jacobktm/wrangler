@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import pathlib
 
-from hub import render
+from hub import campaigns, render
 from hub.store import Store
 
 BOX = "10.17.90.120"
@@ -58,8 +58,13 @@ def _runs(store: Store, count: int) -> None:
 def _pages(store: Store) -> dict[str, str]:
     """Every page a person might be reading when they decide to start a run."""
     checklists = pathlib.Path(__file__).resolve().parents[1] / "checklists"
+    campaign = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                      suite="cosmic-settings")
     return {
         "index": render.index(store, checklists=checklists),
+        "campaigns": render.campaigns_home(store, checklists=checklists),
+        "campaign": render.campaign_page(store, campaign["id"], checklists=checklists),
+        "glossary": render.glossary_page(),
         "history": render.history(store),
         "running": render.running(store),
         "items": render.items(store),
@@ -122,12 +127,13 @@ def test_the_dashboard_carries_no_copy_of_the_checklist(tmp_path):
 
 # ---------------------------------------------------------------- one switch, reachable from anywhere
 
-def test_only_one_page_can_start_a_run(tmp_path):
-    """`action=/submit` is the control that queues a job, and it belongs on exactly one page.
+def test_only_the_switch_and_a_campaign_can_start_a_run(tmp_path):
+    """`action=/submit` is the control that queues a job for no campaign, and it belongs on exactly one page.
 
     Pinned as an absence on the pages a person reads, not as a fact about `/start`, because the arrangement may move
     again and this rule will not: a page that is both a record and a switch is how a run gets started while someone
-    means to read a result.
+    means to read a result.  A campaign page may also queue a run - that is what issue #1, 5.3 asks for - but only for
+    itself, by posting to its own id, which is what keeps the run's side and suite from being chosen in a form.
     """
     store = Store(pathlib.Path(tmp_path) / "store")
     _runs(store, 2)
@@ -137,18 +143,31 @@ def test_only_one_page_can_start_a_run(tmp_path):
             assert "action=/submit" in markup, "the switch is on /start"
         else:
             assert "action=/submit" not in markup, f"{name} offers to start a run; one page may"
+    assert 'action="/campaigns/pop-os_cosmic-settings-pr-2378/start"' in pages["campaign"], \
+        "a campaign may queue a run, and the action names the campaign it is for"
+    assert 'action="/campaigns/new"' in pages["campaigns"], "the campaigns home may start a campaign, not a run"
 
 
-def test_every_page_carries_the_way_to_the_switch(tmp_path):
+def test_every_page_carries_the_destinations_of_the_new_site(tmp_path):
     """The complaint was a scroll, so the pin is about the nav bar rather than about one page's layout.
 
-    Every page's nav links `/start`, which is what makes "above the run history" the wrong answer: the control does
-    not need to move up a long page when it is one click from every page, short or long.
+    It used to assert that `/start` was in the nav of every page.  The hub is organized around campaigns now (issue
+    #1, section 4), so what has to be one click from everywhere is the four destinations - the campaigns, the
+    checklists, the boxes and the history - plus the settings.  The way to start a run is not in the nav at all: it
+    is the campaign you are already looking at, and the campaign page carries that form itself.
     """
     store = Store(pathlib.Path(tmp_path) / "store")
     pages = _pages(store)
-    for name, markup in pages.items():
-        assert 'href="/start"' in markup, f"{name} cannot reach the switch without scrolling"
+    # `/` redirects to `/campaigns` now, and `/start` is reached by URL only, so the two pages that used to carry the
+    # switch link are excluded: `render.index` is a page this hub no longer routes to, and `render.start` is the
+    # switch.  Every page the nav can actually land on is checked.
+    served = {name: markup for name, markup in pages.items() if name not in ("index", "start")}
+    for name, markup in served.items():
+        for href in ("/campaigns", "/checklists", "/boxes", "/history"):
+            assert f'href="{href}"' in markup, f"{name} cannot reach {href} without scrolling"
+        assert 'href="/start"' not in markup, \
+            f"{name}'s nav still offers the hub-wide switch, which would be a second way to start a run that no " \
+            "campaign owns"
 
 
 def test_the_switch_says_which_box_is_busy_before_a_job_is_queued(tmp_path):

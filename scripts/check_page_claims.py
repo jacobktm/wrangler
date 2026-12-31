@@ -42,8 +42,17 @@ sys.path.insert(0, str(ROOT))
 #: What to fetch, in the live check.  Every route here is one whose claims are copy; the deployed store's own
 #: contents (a particular run's error text, a particular job's id) are deliberately not asserted, so a page like
 #: `/run/<host>/<id>` is fetched only when someone adds a route for it.
+#:
+#: The campaign route is built from `hub.campaigns.campaign_id`, because a claim about a campaign page is a claim
+#: about whatever URL a campaign actually lives at: a hand-written id here would silently start pointing at the
+#: "campaign not found" page the day the naming changed, and every claim would then be checked against a page whose
+#: whole content is an apology.
+from hub import campaigns as _campaigns
+
 ROUTES: dict[str, str] = {
-    "index": "/",
+    "campaigns": "/campaigns",
+    "campaign": f"/campaigns/{_campaigns.campaign_id('pop-os/cosmic-settings', 'pr-2378')}",
+    "glossary": "/glossary",
     "coverage": "/coverage",
     "history": "/history",
     "running": "/running",
@@ -70,26 +79,35 @@ ROUTES: dict[str, str] = {
 #: its `stem`, for text assembled at render time) to appear there verbatim - a needle nobody can find in the
 #: source is an invented needle, and invented needles are how a check starts lying.
 STATIC_CLAIMS: list[dict[str, Any]] = [
-    {"needle": "The checklist", "routes": ("index",), "source": "hub/render.py"},
-    {"needle": "checklist items with a verdict", "routes": ("index",), "source": "hub/render.py"},
-    {"needle": "with no verdict is not a failed checkbox", "routes": ("index",), "source": "hub/render.py"},
-    # Asked on 2026-12-30: a control that needs scrolling for is a control people stop using.  The word is in the
-    # nav bar, which `theme.page()` renders on every page, so the way to the switch never depends on where a
-    # reader happens to be or how long the page they are on has grown.
-    {"needle": "Start a run", "routes": tuple(ROUTES), "source": "hub/theme.py"},
+    # Asked on 2026-12-30: a control that needs scrolling for is a control people stop using.  The word moved out of
+    # the nav bar when the hub was reorganized around campaigns (issue #1, section 4): the nav now carries the four
+    # destinations and the settings, and the way to start a run is the campaign you are looking at.  What is claimed
+    # here is the nav's own vocabulary on every served page, which is what keeps a reader oriented.
+    {"needle": "Campaigns", "routes": tuple(ROUTES), "source": "hub/theme.py"},
+    {"needle": "Checklists", "routes": tuple(ROUTES), "source": "hub/theme.py"},
+    {"needle": "Boxes", "routes": tuple(ROUTES), "source": "hub/theme.py"},
+    {"needle": "History", "routes": tuple(ROUTES), "source": "hub/theme.py"},
+    # The front door states the two numbers a reviewer acts on, and says what the other classes are without
+    # reproducing them - the shape section 7 asked for.
+    {"needle": "proven / regression", "routes": ("campaigns",), "source": "hub/render.py"},
+    {"needle": "Latest campaign", "routes": ("campaigns",), "source": "hub/render.py"},
+    # A campaign page states both sides, and offers its own export and its own run, in one click each.
+    {"needle": "The two sides", "routes": ("campaign",), "source": "hub/render.py"},
+    {"needle": "Copy the marked checklist", "routes": ("campaign",), "source": "hub/render.py"},
+    {"needle": "Start a run from this campaign", "routes": ("campaign",), "source": "hub/render.py"},
+    {"needle": "Every checkbox", "routes": ("campaign",), "source": "hub/render.py"},
+    # The glossary is one page, and the footer of every page points at it: a word a reader can look up is the
+    # difference between a status vocabulary and a set of coloured blobs.
+    {"needle": "what each status word means", "routes": tuple(ROUTES), "source": "hub/theme.py"},
+    {"needle": "no verdict", "routes": ("glossary",), "source": "hub/vocabulary.py"},
     {"needle": "no verdict recorded", "routes": ("checklist-suite",), "source": "hub/render.py"},
-    # the dashboard's own run summary: start, the window it measures, and the two counts a run can honestly have
-    {"needle": "checklist items recorded", "routes": ("index",), "source": "hub/render.py"},
-    {"needle": "deploy → collect", "routes": ("index",), "source": "hub/render.py"},
-    {"needle": "no bundle collected, so no item was counted", "routes": ("index", "history"),
+    # The run table's honest absences, on the page that lists runs.
+    {"needle": "no bundle collected, so no item was counted", "routes": ("history",),
      "source": "hub/render.py"},
-    # The switch: one page, reached from the nav, with the reference prose that belongs with the decision it asks
-    # for.  Asked on 2026-12-30 whether the form should sit above the run history instead; the dashboard's own
-    # sentence below is the answer kept where a reader will find it.
+    # The switch: one page, with the reference prose that belongs with the decision it asks for.  It left the nav bar
+    # when the hub was reorganized around campaigns (issue #1, section 4 and 8): a run is started from the campaign
+    # it belongs to, and `/start` stays for starting one outside a campaign.
     {"needle": "Start a run", "routes": ("start",), "source": "hub/render.py"},
-    {"needle": "start a run", "routes": ("index",), "source": "hub/render.py"},
-    {"needle": "the switch is its own page, one click from the nav bar", "routes": ("index",),
-     "source": "hub/render.py"},
     # the restart prose: what has to restart, what proves it, and what class the unmeasured fall into.  It used to
     # sit collapsed on the dashboard, which the request of 2026-12-29 called clutter and 2026-12-30 called
     # unfindable; it is now on the page where the box-switch tick is offered, and still claimed.
@@ -110,11 +128,11 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
     {"needle": "when, what, which build", "routes": ("jobs",), "source": "hub/render.py"},
     {"needle": "started (claimed)", "routes": ("jobs",), "source": "hub/render.py"},
     {"needle": "verdicts counted by the harness", "routes": ("history",), "source": "hub/render.py"},
-    {"needle": "build the box reported", "routes": ("index", "history"), "source": "hub/render.py"},
-    {"needle": "no commit tail in this version", "routes": ("index", "history"), "source": "hub/render.py",
+    {"needle": "build the box reported", "routes": ("history",), "source": "hub/render.py"},
+    {"needle": "no commit tail in this version", "routes": ("history",), "source": "hub/render.py",
      "note": "the sentence for a version string that carries no commit: the commit was not checked, and the row "
              "says so rather than showing a shorter guess"},
-    {"needle": "model not recorded", "routes": ("index", "history"), "source": "hub/render.py",
+    {"needle": "model not recorded", "routes": ("history",), "source": "hub/render.py",
      "note": "a box the hub has never asked shows its address and says the model is unknown; an address is never "
              "presented as a machine type"},
     {"needle": "/sys/class/dmi/id/product_version", "routes": ("boxes",), "source": "hub/store.py",
@@ -157,33 +175,46 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
 OFFLINE_ONLY_CLAIMS: list[dict[str, Any]] = [
     {"needle": "Not asked yet.", "routes": ("box",), "source": "hub/render.py",
      "note": "the freshness rule's honest answer for a box the hub has never asked"},
+    # The front door's `no campaign claimed` banner is deliberately NOT here.  It is true only while some run is in
+    # flight, and the shared store that makes the `running` page's copy checkable is a store with nothing in flight;
+    # seeding a live job to satisfy this one would break those.  It is pinned instead in
+    # tests/test_hub_campaign_flow.py, against a store built to have exactly one unclaimed run.
 ]
 
 #: Copy that must NOT appear on a page.  Item ids and harness vocabulary belong on item pages; a job id belongs on
-#: `/jobs` (the front page prints one only while a job is genuinely in flight, which is why that absence is checked
-#: against a store with nothing in flight).  A **run** id is deliberately on the front page: it is the citation for
-#: the proof.
+#: the campaign's own activity table or on `/jobs`.  A **run** id is deliberately on the front door's campaign rows:
+#: it is the citation for the proof.
 STATIC_ABSENT: list[dict[str, str]] = [
-    {"needle": "sound.balance", "route": "index", "why": "an item id, which belongs on the item's page"},
-    {"needle": "added.sound_apps_streams_visible", "route": "index", "why": "the harness's join key"},
-    {"needle": "cosmic_apps_audio_tab", "route": "index", "why": "a driver's internal name"},
-    {"needle": "added.sound_amplification_switch", "route": "index", "why": "the harness's join key"},
-    {"needle": "job-2026", "route": "index", "why": "a job id, which belongs on /jobs"},
-    {"needle": "how it checks it", "route": "index",
-     "why": "the checkbox-by-checkbox rundown, which belongs on /checklist/<suite>"},
+    {"needle": "sound.balance", "route": "campaigns", "why": "an item id, which belongs on the item's page"},
+    {"needle": "added.sound_apps_streams_visible", "route": "campaigns", "why": "the harness's join key"},
+    {"needle": "cosmic_apps_audio_tab", "route": "campaigns", "why": "a driver's internal name"},
+    {"needle": "added.sound_amplification_switch", "route": "campaigns", "why": "the harness's join key"},
+    {"needle": "job-2026", "route": "campaigns", "why": "a job id, which belongs on the campaign that started it"},
+    # The campaign route has to resolve to a campaign.  Without this, a mismatch between how a campaign is named and
+    # the URL in ROUTES would turn every claim about the campaign page into a check of the "not found" page, which is
+    # a page that says almost nothing and therefore satisfies almost no claim loudly.
+    {"needle": "campaign not found", "route": "campaign", "why": "the route is built from the campaign's own id"},
+    {"needle": "how it checks it", "route": "campaigns",
+     "why": "the checkbox-by-checkbox rundown, which belongs on /checklists/<suite>"},
     {"needle": "how it checks it", "route": "checklist",
-     "why": "/checklist is the list of checklists; the lines are one click away"},
-    # Two absences asked for on 2026-12-30, both about the dashboard's shape.  A block that left the page has to be
-    # pinned as gone, or the next person who thinks a dashboard wants a checklist puts it back and nothing complains.
-    {"needle": "<h2>The checklist</h2>", "route": "index",
-     "why": "the checklist is not a block on the dashboard: the nav bar links the page from everywhere, and a copy "
+     "why": "/checklists is the list of checklists; the lines are one click away"},
+    # A block that left the front door has to be pinned as gone, or the next person who thinks a front door wants a
+    # checklist puts it back and nothing complains.
+    {"needle": "<h2>The checklist</h2>", "route": "campaigns",
+     "why": "the checklist is not a block on the front door: the nav bar links the page from everywhere, and a copy "
             "here would grow with the tree"},
-    {"needle": "action=/submit", "route": "index",
-     "why": "the dashboard reads; /start is the switch, and only one page may queue a job"},
+    # Where a run may be started from (issue #1, 5.3 and 11.1): a campaign queues a run for one of its own sides, and
+    # `/start` queues one that belongs to no campaign.  No other page is a switch, and the rule has to be pinned on
+    # the pages that are records - or a form reappears somewhere a person clicks by accident.
+    {"needle": "action=/submit", "route": "campaigns",
+     "why": "the campaigns home lists campaigns; a run is started from the campaign it belongs to"},
+    {"needle": "action=/submit", "route": "campaign",
+     "why": "a campaign's own form posts to that campaign, so a hub-wide switch form here would be a second way to "
+            "queue a run that no campaign owns"},
     {"needle": "action=/submit", "route": "history",
-     "why": "/history is the record, not the switch: the nav may link to the switch, no page but /start may BE one"},
+     "why": "/history is the record, not the switch"},
     {"needle": "action=/submit", "route": "checklist-suite",
-     "why": "a form for starting a run belongs on one page, wherever the reader is when they decide"},
+     "why": "a checkbox page explains a claim; the decision to measure it is made on a campaign"},
     # The export cites the checklist at the page a person can read, not the endpoint a script fetched, and its
     # index stays in the reader's vocabulary: suites and builds, not the harness's join keys.
     {"needle": "raw.githubusercontent.com", "route": "export-suite",
@@ -252,10 +283,13 @@ def offline_pages() -> dict[str, str]:
     fixture runs would make a claim pass for a reason unrelated to the sentence being checked.  Two things are
     seeded on purpose:
 
-    * two job records, because the jobs table's header - "job: when, what, which build", "started (claimed)" -
+    * two finished job records, because the jobs table's header - "job: when, what, which build", "started (claimed)" -
       exists only when there is a table, so a claim about a column header needs a row.  One carries a version in
       its id and the other carries `no-version-declared`, the label the hub writes instead of inventing a build;
-    * nothing in flight, because the front page's job-id absence is asserted against a store with no live job.
+    * one job in flight with no campaign, because the front door's `no campaign claimed` banner is a claim about a
+      state, and checking it against a quiet store would check nothing;
+    * one campaign with no runs measured on either side, which is the state a campaign starts in and the state whose
+      copy ("no comparison yet") is the easiest to lose by accident.
     """
     from hub import render
     from hub.store import Store
@@ -303,6 +337,13 @@ def offline_pages() -> dict[str, str]:
                         "hostname": "pop-os", "os": "Pop!_OS 24.04 LTS noble"}
     store.save_run("10.17.90.120", "20261229T175933Z-5f1883", first)
     checklists = ROOT / "checklists"
+    # A campaign, because the campaigns pages are the hub's front door now and a claim about them has to be checked
+    # against a campaign that exists.  Named by `hub.campaigns`, and the route below is built from the same id, so a
+    # change to how a campaign is named cannot silently turn the claim into a check of a "not found" page.
+    from hub import campaigns as campaign_records
+
+    fixture_campaign = campaign_records.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                                    suite="cosmic-settings", created="2026-12-29T17:40:00+0000")
     document = store.load_config()
     # A declared pair, because the export's build columns and its count claims only exist when the hub has been
     # told what the two sides are; without this the page renders its "not declared" sentence and the claims below
@@ -313,7 +354,9 @@ def offline_pages() -> dict[str, str]:
             "candidate": {"package": "cosmic-settings", "version": "1.12.0~1798469446~26.04~081599f",
                           "branch": "testing-cosmic-settings-pr2378"}}}}})
     return {
-        "index": render.index(store, checklists=checklists),
+        "campaigns": render.campaigns_home(store, checklists=checklists),
+        "campaign": render.campaign_page(store, fixture_campaign["id"], checklists=checklists),
+        "glossary": render.glossary_page(),
         "running": render.running(store),
         "history": render.history(store),
         "jobs": render.jobs(store),

@@ -22,13 +22,15 @@ import re
 from pathlib import Path
 from typing import Any
 
+from hub import vocabulary as words
 from hub.store import Store, parse_version_commit
 from hub.theme import (CSS, SCRIPT, badge, banner, dot, esc, facts, page, progress, search_box, strip, table)
 
 # Re-exported so callers (and the pins in tests/) keep the one name for "the hub's HTML".
 __all__ = ["CSS", "SCRIPT", "badge", "banner", "dot", "esc", "facts", "index", "history", "items", "item",
            "page", "progress", "run", "box", "boxes", "jobs", "resources", "manual_list", "manual_entry",
-           "config_page", "directory_listing", "strip", "search_box", "table", "verdict_badge", "selected"]
+           "config_page", "directory_listing", "strip", "search_box", "table", "verdict_badge", "selected",
+           "campaigns_home", "campaign_page", "campaign_answers", "campaign_export_markdown", "glossary_page"]
 
 #: The reprovision plans the hub offers in a form.  The authority on what a plan means and whether it is allowed
 #: is `harness.provision.immutable.PLAN_KINDS` on the box, which builds the commands from that box's own CLI
@@ -53,15 +55,17 @@ NOT_A_PASS = ("failed", "unknown", "error", "skipped")
 #: list of files - never two of those at once.  That is the fix for "no one wants to dig through so much
 #: information to figure out what they're looking for": each click answers one question and shows one row type.
 LADDER = (
-    ("/", "the lab's state at a glance - counts per checklist, one row per run"),
-    ("/checklist", "the checklists this hub measures against - one row per checklist"),
-    ("/checklist/<suite>", "one checklist's checkboxes - one row per checkbox, in plain words"),
-    ("/checklist/<suite>/<n>", "one checkbox - what it asks, what covers it, every verdict recorded for it"),
+    ("/campaigns", "the campaigns - one row per pull request, the ones with regressions first"),
+    ("/campaigns/<id>", "one campaign: its two sides, every checkbox, what it found, its activity, its export"),
+    ("/campaigns/<id>/checklist.md", "one campaign's QA export - the same comparison table, in markdown"),
+    ("/checklists", "the checklists this hub measures against - one row per checklist"),
+    ("/checklists/<suite>", "one checklist's checkboxes - one row per checkbox, in plain words"),
+    ("/checklists/<suite>/<n>", "one checkbox - what it asks, what covers it, every verdict recorded for it"),
+    ("/boxes", "every configured box, by model, with its state"),
     ("/history", "the runs - one row per run, with its counts"),
-    ("/run/<box>/<id>", "one run - what it settled, checkbox by checkbox"),
-    ("/run/<box>/<id>/tests", "one run's test results - one row per test, the harness's own vocabulary"),
-    ("/run/<box>/<id>/checklist.md", "one run's own QA export - the checklist marked from that bundle alone"),
+    ("/runs/<id>", "one run - what it settled, checkbox by checkbox"),
     ("/bundle/<box>/<id>/", "the files that are the proof, folder by folder"),
+    ("/glossary", "the one status vocabulary every page on this site uses"),
 )
 
 
@@ -99,6 +103,531 @@ def _verdict_of(meta: dict[str, Any]) -> str:
 
 def _bundle_root(host: str, run_id: str) -> str:
     return f"/bundle/{esc(host)}/{esc(run_id)}"
+
+
+# ---------------------------------------------------------------------------------
+# campaigns - the site's front door (issue #1)
+# ---------------------------------------------------------------------------------
+#
+# The redesign asks the hub to be organised around pull requests rather than around runs: one campaign is one PR, it
+# outlives its runs, and the answer the site exists to give is the comparison - what the candidate proved against what
+# the baseline proved.  Everything here reads `hub.comparison`, the one table, because acceptance criterion 7 says the
+# page and the export showing different counts is a bug by definition, and the only way to make that true is for them
+# to be the same call.
+
+
+def _manifest_for(checklists: Path | None, suite: str) -> dict[str, Any]:
+    """The checklist a campaign answers, from the hub's own tree.
+
+    A campaign with no manifest is not a campaign with an empty checklist: the hub has lost the document, and saying
+    so is the difference between a page that reads "nothing to test" and one that admits it cannot ask the question.
+    """
+    from hub import checklist
+
+    if not checklists:
+        return {}
+    manifest = checklist.load_manifest(Path(checklists), suite)
+    return {} if manifest.get("_unreadable") else manifest
+
+
+def campaign_answers(store: Store, checklists: Path | None = None) -> list[dict[str, Any]]:
+    """One answer per campaign: its record, its comparison table, its counts and its state.
+
+    The campaigns home, the campaign page and the campaign export all call this.  `state` and the counts come from
+    the table, never from a person choosing a label, which is what keeps a campaign that found regressions from
+    being marked as a failure of the hub.
+    """
+    from hub import campaigns
+
+    answers: list[dict[str, Any]] = []
+    for record in store.campaigns():
+        answers.append(_campaign_answer(store, str(record.get("id") or ""), checklists))
+    return answers
+
+
+def campaign_export_markdown(store: Store, ident: str, checklists: Path | None, *, base: str = "") -> str | None:
+    """One campaign's markdown export, or `None` when there is nothing to export.
+
+    The export and the campaign page are the same table (section 5.6: if they ever disagree, that is a bug by
+    definition), so this builds its rows through the same `_campaign_answer` the page renders and hands them to
+    `hub.campaign_export`.  `None` means the campaign or its checklist is not here at all, and the caller says so
+    rather than serving an empty document that reads as "nothing to test".
+    """
+    from hub import campaign_export
+
+    record = store.campaign(ident)
+    if not record.get("id"):
+        return None
+    answer = _campaign_answer(store, ident, checklists)
+    manifest = _manifest_for(checklists, str(answer.get("suite") or ""))
+    if not manifest:
+        return None
+    return campaign_export.export(answer, manifest, base=base,
+                                  machine=lambda host: store.machine(str(host or "")))
+
+
+def _campaign_answer(store: Store, ident: str, checklists: Path | None) -> dict[str, Any]:
+    """One campaign's answer, built the one way: the record, its suite's manifest, the jobs it started."""
+    from hub import campaigns
+
+    record = store.campaign(ident)
+    suite = str(record.get("suite") or "")
+    manifest = _manifest_for(checklists, suite)
+    jobs = store.jobs_for(ident)
+    answer = campaigns.campaign_comparison(store, ident, manifest,
+                                           running=any(str(job.get("state") or "") in LIVE_JOB_STATES for job in jobs))
+    answer["jobs"] = jobs
+    answer["suite"] = suite
+    answer["manifest_items"] = len(manifest.get("items") or [])
+    answer["manifest_missing"] = not manifest
+    return answer
+
+
+#: The order the campaigns home lists campaigns in: what needs attention, then what is waiting, then what is done.
+#: A campaign is in an attention state when its comparison says the candidate made something worse, because that is
+#: the question a reviewer is trying to answer, and a list sorted by recency buries it.
+HOME_ORDER = (words.CAMPAIGN_WAITING_MANUAL, words.CAMPAIGN_RUNNING, words.CAMPAIGN_ERROR, words.CAMPAIGN_DRAFT,
+              words.CAMPAIGN_COMPLETE)
+
+
+def _campaign_needs_attention(answer: dict[str, Any]) -> bool:
+    """Whether a campaign's comparison found the candidate made something worse."""
+    headline = answer.get("headline") or {}
+    return bool(headline.get("regressions") or headline.get("failing_both"))
+
+
+def _campaign_sort_key(answer: dict[str, Any]) -> tuple[int, str]:
+    """Attention first, then most recently created.  `HOME_ORDER` is the only ranking this page has."""
+    state = str(answer.get("state") or "")
+    rank = 0 if _campaign_needs_attention(answer) else \
+        (HOME_ORDER.index(state) + 1 if state in HOME_ORDER else len(HOME_ORDER) + 1)
+    return rank, str(answer.get("created") or "")
+
+
+def _counts_line(headline: dict[str, Any] | None) -> str:
+    """Every comparison class that exists, each labelled with what it counted.
+
+    Printed in full even for classes at zero, because "proven 4, regression 0" is a different claim from a page that
+    stayed quiet about regressions, and a reader cannot tell which happened from a count that hides its own zeros.
+    """
+
+    if not headline:
+        return '<span class=note>no comparison yet: both sides need a measured run of one checklist</span>'
+    counts = headline.get("counts") or {}
+    parts = [f'{badge(name)} <b class=mono>{counts.get(name, 0)}</b>'
+             for name in words.COMPARISON_ORDER]
+    settled = headline.get("settled", 0)
+    return ('<span class=row>' + ' <span class=dim aria-hidden=true>·</span> '.join(parts) + '</span>'
+            f'<p class=note>{settled} of {headline.get("total", 0)} checkboxes have a comparison that is an answer; '
+            'the rest are absences, and each one says why.</p>')
+
+
+def campaigns_home(store: Store, *, checklists: Path | None = None) -> str:
+    """The front door: the campaigns, attention first, with the latest campaign's answer on the page itself.
+
+    Acceptance criterion 1: the proven count and the regression list for the latest campaign are visible without
+    opening another page.  The list below it carries counts only, so "what needs looking at" is one screen and the
+    detail of each is one click away rather than a wall.
+    """
+
+    answers = sorted(campaign_answers(store, checklists), key=_campaign_sort_key)
+    body: list[str] = ['<p class=lede>Each campaign is one pull request: a candidate build, the release build it is '
+                       'compared against, and the checkboxes both sides were asked about.  A campaign keeps every run '
+                       'made against its branch, and the comparison is always against the newest of them.</p>']
+    body.append(f'<p class=action><a class=button href="/campaigns/new">New campaign</a> '
+                '<span class=note>name the repo and branch; the checklist and both build versions come from that, '
+                'not from anything you type</span></p>')
+    #: Live state has to reach the front door even when there are no campaigns to hang it on: a run in flight that no
+    #: campaign claimed is a real thing happening on a box, and a home page that goes quiet about it reads as "nothing
+    #: is running".
+    unclaimed = [job for job in store.jobs() if not str(job.get("campaign") or "")
+                 and str(job.get("state") or "") in LIVE_JOB_STATES]
+    if unclaimed:
+        body.append(banner(f"{len(unclaimed)} run(s) in flight that no campaign claimed",
+                           "A run started outside a campaign - from a box page, or an older record - has no side and "
+                           "no comparison, so it is listed here rather than silently missing from a campaign page. "
+                           'See <a href="/history">History</a>.', info=True))
+    if not answers:
+        body.append(banner("No campaigns yet",
+                           "A campaign is what this hub organises itself around: pick a pull request, and it holds "
+                           "the candidate and baseline runs, the comparison, the manual sessions and the export.",
+                           info=True))
+        body.append(campaign_new_form(store, checklists))
+        return page("Campaigns", "".join(body), current="/campaigns",
+                    crumbs=((None, "Campaigns"),))
+
+    latest = max(answers, key=lambda answer: str(answer.get("created") or ""))
+    body.append("<h2>Latest campaign</h2>")
+    body.append(campaign_lede(latest))
+    body.append(_counts_line(latest.get("headline")))
+    regressions = (latest.get("headline") or {}).get("regressions") or []
+    if regressions:
+        body.append(f'<h3>Regressions - passed on the baseline, failed on this candidate '
+                    f'({len(regressions)})</h3>')
+        body.append(_attention_rows(store, latest, regressions))
+    failing = (latest.get("headline") or {}).get("failing_both") or []
+    if failing:
+        body.append(f'<h3>Failing on both sides - not this change\u2019s doing, still broken ({len(failing)})</h3>')
+        body.append(_attention_rows(store, latest, failing))
+    if not regressions and not failing:
+        body.append('<p class=note>Nothing in this campaign came out worse on the candidate.</p>')
+
+    body.append(f'<h2>All campaigns ({len(answers)})</h2>')
+    rows = []
+    for answer in answers:
+        campaign = answer.get("campaign") or {}
+        counts = (answer.get("headline") or {}).get("counts") or {}
+        rows.append([
+            f'<a href="/campaigns/{esc(answer.get("id"))}">{esc(_campaign_label(campaign))}</a>',
+            badge(str(answer.get("state") or "")),
+            f'{counts.get(words.PROVEN, 0)} / {counts.get(words.REGRESSION, 0)}',
+            f'{len(answer.get("candidate_runs") or [])}',
+            f'{_when(campaign.get("created"))}',
+        ])
+    body.append(table(["campaign", "state", "proven / regression", "runs", "opened"], rows))
+    body.append('<p class=note>`proven / regression` are the two numbers a reviewer acts on. Every other class, and '
+                'what each one means, is on the campaign page and in the '
+                '<a href="/glossary">glossary</a>.</p>')
+    body.append(campaign_new_form(store, checklists))
+    return page("Campaigns", "".join(body), current="/campaigns", crumbs=((None, "Campaigns"),))
+
+
+def campaigns_home_prefill(store: Store, checklists: Path | None) -> list[dict[str, Any]]:
+    """The answers this page is built from, as one call the pins can also make."""
+    return campaign_answers(store, checklists)
+
+
+def _campaign_label(campaign: dict[str, Any]) -> str:
+    """A campaign's name in human words: the PR, not an identifier.
+
+    Acceptance criterion 8: an IP address or a timestamp never titles a page.  The repo and branch are what a person
+    would call this work, and the branch is the part that stays constant while the candidate's commit hash moves.
+    """
+    repo = str(campaign.get("repo") or "")
+    branch = str(campaign.get("branch") or "")
+    if repo and branch:
+        return f"{repo} · {branch}"
+    return repo or branch or str(campaign.get("id") or "unnamed campaign")
+
+
+def campaign_lede(answer: dict[str, Any]) -> str:
+    """The one-line answer at the top of a campaign: its state, in words, plus what is holding it open."""
+    campaign = answer.get("campaign") or {}
+    head = f"{_campaign_label(campaign)} · {answer.get('state')}"
+    note = str(answer.get("status_note") or "")
+    if str(answer.get("state") or "") == "error" and not note:
+        note = "a side or a collection failed in a way that needs a decision"
+    return banner(head, note, ok=not answer.get("side_missing") and not answer.get("failures"))
+
+
+def _attention_rows(store: Store, answer: dict[str, Any], rows: list[dict[str, Any]]) -> str:
+    """The lines a campaign got wrong, each linking to both sides' evidence.
+
+    One click from a verdict to its proof is acceptance criterion 6, so both sides are linked here rather than
+    "open the campaign and find them yourself".
+    """
+    out = []
+    for row in rows:
+        out.append([f'{row.get("n")}',
+                    _checkbox_text(row),
+                    _side_verdict(store, answer.get("baseline"), row, "baseline"),
+                    _side_verdict(store, answer.get("candidate"), row, "candidate"),
+                    badge(str(row.get("comparison"))),
+                    esc(row.get("reason"))])
+    return table(["#", "checkbox", "baseline (A)", "candidate (B)", "comparison", "what that means"], out)
+
+
+def _checkbox_text(row: dict[str, Any]) -> str:
+    """The upstream line, in upstream's words, with our own lines labelled as ours."""
+    text = esc(row.get("checkbox") or "")
+    if not row.get("upstream", True):
+        text += ' <span class=note>(our line, not upstream\u2019s)</span>'
+    return text
+
+
+def _item_evidence(store: Store, host: str, run_id: str, item_id: str) -> str:
+    """One coverage id's evidence folder as a link, or as a sentence when the folder is not there.
+
+    A link that 404s is a page claiming evidence it does not have.  A bundle whose manifest names an id whose folder
+    did not arrive is the hub losing evidence, and that is what gets said - not a missing link, and not a sentence
+    that reads like a result about the software under test.
+    """
+    folder = store.run_dir(host, run_id) / "bundle" / "items" / str(item_id)
+    if not folder.is_dir():
+        return f'{esc(item_id)} <span class=note>(no evidence folder in this bundle)</span>'
+    return f'<a href="{_bundle_root(host, run_id)}/items/{esc(item_id)}">{esc(item_id)}</a>'
+
+
+def _side_verdict(store: Store, side: dict[str, Any] | None, row: dict[str, Any], which: str) -> str:
+    """A side's verdict for one checkbox, linked to the evidence that recorded it.
+
+    The link goes to the coverage folder in that run's bundle - the frames, witness text and logs for those ids -
+    because a verdict that takes two clicks to check is a verdict a reviewer will not check.
+    """
+    if not side or not side.get("run_id"):
+        return f'<span class=note>{esc(words.NO_VERDICT)}: no run on this side</span>'
+    verdict = row.get(which)
+    if verdict is None:
+        reason = str(row.get("absence") or "no verdict recorded on this side")
+        return badge(words.NO_VERDICT) + f' <span class=note>{esc(reason)}</span>'
+    host, run_id = str(side.get("host") or ""), str(side.get("run_id") or "")
+    ids = (row.get("evidence") or {}).get(f"{which}_ids") or []
+    links = [_item_evidence(store, host, run_id, str(name)) for name in ids]
+    return badge(str(verdict)) + (f'<br><span class=evid>{" ".join(links)}</span>' if links
+                                  else '<br><span class=note>no coverage id recorded this line</span>')
+
+
+def _comparison_table(store: Store, answer: dict[str, Any]) -> str:
+    """Every checkbox of the campaign's checklist, both sides, and the class the two sides make.
+
+    This is the table the campaign page and the export share (section 5.5), so it renders exactly what
+    `hub.comparison.table()` returned - same rows, same classes, same counting rule - and adds nothing of its own.
+    A line the hub's own tests cover is labelled as the hub's line, and a parent line says how many of its sub-items
+    are proven, because upstream wrote two headings as checkboxes and no test settles a heading.
+    """
+    rows = []
+    for row in answer.get("rows") or []:
+        reason = str(row.get("reason") or "")
+        if row.get("children"):
+            reason = f'{reason} (sub-items {", ".join(str(child) for child in row["children"])})'
+        rows.append([f'{row.get("n")}',
+                     _checkbox_text(row),
+                     _side_verdict(store, answer.get("baseline"), row, "baseline"),
+                     _side_verdict(store, answer.get("candidate"), row, "candidate"),
+                     badge(str(row.get("comparison"))),
+                     esc(reason) or '<span class=note>no reason recorded</span>'])
+    return table(["#", "checkbox", "baseline (A)", "candidate (B)", "comparison", "what that means"], rows,
+                 empty="this checklist has no checkboxes, which is not the same as every checkbox being settled")
+
+
+def _side_facts(store: Store, side: dict[str, Any] | None, missing: bool) -> str:
+    """One side of a campaign, in the words a reviewer needs: which run, which build, which box, when.
+
+    The model leads and the address follows it, because the machine is the thing whose behaviour is being compared;
+    the address is provenance, not identity.  A version is shown with the commit tail that package carries, since on
+    this OS the version string is what ties a verdict to a build.
+    """
+    from hub.store import parse_version_commit
+
+    if missing or not side:
+        source = str((side or {}).get("source") or "")
+        if source == "requested":
+            return ('<span class=note>a fresh baseline run was requested and has not been measured yet</span>')
+        return '<span class=note>no run picked for this side yet</span>'
+    host, run_id = str(side.get("host") or ""), str(side.get("run_id") or "")
+    machine = store.machine(host) if host else {}
+    model = str(machine.get("model") or "") or "model not reported"
+    version = str(side.get("version") or "")
+    commit = parse_version_commit(version) or ""
+    parts = [f'<a href="/runs/{esc(run_id)}">{esc(run_id)}</a>',
+             f'{esc(model)}',
+             _when(side.get("started"))]
+    facts_line = " · ".join(parts)
+    build = f'<br><span class=mono>{esc(version)}</span>' if version else \
+            '<br><span class=note>package version not recorded</span>'
+    if version and not commit:
+        build += ' <span class=note>(no commit in this version string, so which build it was is not proved)</span>'
+    provenance = f'<br><span class=note>{esc(host)} · build {esc(side.get("build_verdict") or "not recorded")}' \
+                 f' · checklist {esc(side.get("checklist_digest") or "not recorded")}</span>'
+    return facts_line + build + provenance
+
+
+def campaign_page(store: Store, ident: str, *, checklists: Path | None = None) -> str:
+    """One campaign: what it compared, what that came to, and everything that led to it.
+
+    Ordered the way section 7 asks - the answer first, then the evidence, then provenance and admin in a collapsed
+    section - and every object on it links to its parent: a run to this campaign and to its box, a checkbox to the
+    checklist it belongs to.
+    """
+    record = store.campaign(ident)
+    if not record.get("id"):
+        return page("campaign not found",
+                    banner("No campaign with that name",
+                           "This hub keeps a campaign per pull request, named from its repo and branch. If a campaign "
+                           "was removed, its runs are still here as history.", info=True)
+                    + '<p class=action><a class=button href="/campaigns">All campaigns</a></p>',
+                    current="/campaigns", crumbs=(("/campaigns", "Campaigns"), (None, "campaign not found")))
+
+    answer = _campaign_answer(store, ident, checklists)
+    campaign = answer.get("campaign") or {}
+    label = _campaign_label(campaign)
+    body: list[str] = [campaign_lede(answer), _counts_line(answer.get("headline"))]
+
+    body.append('<p class=action>'
+                f'<a class=button href="/campaigns/{esc(ident)}/checklist.md">Copy the marked checklist</a> '
+                f'<a class=button href="/history?suite={esc(answer["suite"])}&campaign={esc(ident)}">'
+                'Pick the baseline run</a> '
+                '<span class=note>the export is the same comparison table this page shows, in markdown</span></p>')
+
+    if answer["manifest_missing"]:
+        body.append(banner("This hub has no checklist for the package this campaign tests",
+                           f"The campaign names the suite <code>{esc(answer['suite'])}</code>, and the hub's "
+                           "checklists directory has no manifest by that name. Nothing on this page can be called "
+                           "proven until that document is here - the hub cannot ask a question it does not have."))
+
+    body.append("<h2>The two sides</h2>")
+    body.append(facts([("baseline (A)", _side_facts(store, answer.get("baseline"), answer.get("baseline_missing"))),
+                       ("candidate (B)", _side_facts(store, answer.get("candidate"), not answer.get("candidate")))]))
+    history = answer.get("history") or []
+    if history:
+        body.append(f'<h3>Earlier runs on this branch ({len(history)})</h3>')
+        rows = [[f'<a href="/runs/{esc(str(run.get("run_id")))}">{esc(str(run.get("run_id")))}</a>',
+                 f'<span class=mono>{esc(run.get("version") or "not recorded")}</span>',
+                 esc(str(store.machine(str(run.get("host") or "")).get("model") or "model not reported")),
+                 _when(run.get("started")),
+                 f'<a href="/campaigns/{esc(ident)}/compare?run={esc(str(run.get("run_id")))}">'
+                 'compare this run with the baseline</a>']
+                for run in history]
+        body.append(table(["run", "package version", "box", "started", "comparison"], rows))
+        body.append('<p class=note>The comparison above is against the newest run. These stay listed because a fix '
+                    'is only meaningful beside the run that found the problem.</p>')
+
+    if answer.get("failures"):
+        body.append(banner(f"{len(answer['failures'])} run(s) on this campaign failed to collect",
+                           "The hub lost the evidence, which is the hub's problem and not a result about the software. "
+                           "Start the run again from the campaign's actions; the failure clears when a run arrives.",
+                           ))
+        body.append(table(["box", "reason", "when"],
+                          [[esc(str(failure.get("host") or "")), esc(str(failure.get("reason") or "")),
+                            _when(failure.get("at"))] for failure in answer["failures"]]))
+
+    headline = answer.get("headline") or {}
+    for title, rows in (("Regressions", headline.get("regressions") or []),
+                        ("Failing on both sides", headline.get("failing_both") or [])):
+        if rows:
+            body.append(f'<h2>{title} ({len(rows)})</h2>')
+            body.append(_attention_rows(store, answer, rows))
+
+    body.append(f'<h2>Every checkbox ({len(answer.get("rows") or [])})</h2>')
+    body.append(search_box(placeholder="filter these checkboxes"))
+    body.append(_comparison_table(store, answer))
+
+    manual = [row for row in answer.get("rows") or [] if str(row.get("absence") or "") == words.MANUAL_PENDING]
+    body.append(f'<h2>Manual checkboxes ({len(manual)})</h2>')
+    if manual:
+        body.append(table(["#", "checkbox", "state"],
+                          [[f'{row.get("n")}', _checkbox_text(row),
+                            '<span class=note>no session has recorded a verdict on either side</span>']
+                           for row in manual]))
+    else:
+        body.append('<p class=note>No checkbox on this checklist is left for a person to check by hand.</p>')
+
+    body.append("<h2>Activity</h2>")
+    jobs = answer.get("jobs") or []
+    if jobs:
+        body.append(table(["job", "state", "box", "started", "watch"],
+                          [[f'<code>{esc(str(job.get("id")))}</code>', badge(str(job.get("state") or "")),
+                            esc(str(job.get("host") or "")), _when(job.get("created")),
+                            f'<a href="/jobs/{esc(str(job.get("id")))}">output</a>']
+                           for job in jobs]))
+    else:
+        body.append('<p class=note>No run has been started from this campaign, so there is nothing in flight.</p>')
+    body.append(_campaign_run_form(ident, answer))
+    events = campaign.get("events") or []
+    if events:
+        body.append('<ul class=timeline>' + "".join(
+            f'<li><b>{esc(str(event.get("text") or ""))}</b><span class=note>{_when(event.get("at"))}</span></li>'
+            for event in events) + "</ul>")
+
+    body.append('<details><summary>Provenance and identifiers</summary>'
+                + facts([("campaign id", f'<code>{esc(ident)}</code>'),
+                         ("package and suite", f'<code>{esc(answer["suite"])}</code>'),
+                         ("checklist revision this hub is on",
+                          f'<code>{esc(_hub_checklist_digest(checklists))}</code>'),
+                         ("baseline source", esc(str((answer.get("baseline") or {}).get("source") or "none"))),
+                         ("runs in this campaign",
+                          esc(str(len(campaign.get("candidate_runs") or [])) + " candidate, "
+                              + ("1 baseline" if answer.get("baseline") else "no baseline"))),
+                         ]) + "</details>")
+    return page(label, "".join(body), current="/campaigns",
+                crumbs=(("/campaigns", "Campaigns"), (None, label)))
+
+
+def _campaign_run_form(ident: str, answer: dict[str, Any]) -> str:
+    """Ask this campaign for a run on one side, and nothing else.
+
+    The suite and the side are the campaign's business, so they are not in the form: what a person chooses here is the
+    box, the login, and how long the password lives.  The password is posted to the hub and never written to a page or
+    a record that outlives the job.
+    """
+    sides = {"baseline": answer.get("baseline"), "candidate": answer.get("candidate")}
+    missing = [side for side in ("baseline", "candidate") if not (sides[side] or {}).get("run_id")]
+    recommended = missing[0] if missing else "candidate"
+    return (
+        '<details class=admin><summary>Start a run from this campaign</summary>'
+        '<p class=note>The checklist and the package come from the campaign; what you choose is the box. '
+        f'{esc(recommended)} is missing a measured run, so that is the side offered first.</p>'
+        f'<form method=post action="/campaigns/{esc(ident)}/start" class=grid>'
+        '<label>side <select name=side>'
+        + "".join(f'<option value={side}{" selected" if side == recommended else ""}>{side}</option>'
+                  for side in ("candidate", "baseline"))
+        + '</select></label>'
+        '<label>box <input name=host required placeholder="address in the lab range"></label>'
+        '<label>user <input name=user value=system76></label>'
+        '<label>sudo password <input name=password type=password autocomplete=off '
+        'placeholder="kept for this job only"></label>'
+        '<label>which tests <input name=tests placeholder="empty runs the whole suite"></label>'
+        '<button type=submit>Start the run</button></form></details>')
+
+
+def campaign_new_form(store: Store, checklists: Path | None) -> str:
+    """Name a pull request, and the hub decides the package and the checklist.
+
+    The repository list is read out of the checklists this hub carries, so the form cannot offer a campaign for a
+    package there is no contract for - and a campaign with no checklist could never answer anything.
+    """
+    from hub import campaigns as campaign_records
+
+    repos = campaign_records.known_repos(checklists)
+    options = "".join(f'<option value="{esc(repo)}">{esc(repo)} ({esc(suite)})</option>'
+                      for repo, suite in sorted(repos.items()))
+    return ('<details class=admin><summary>Start a campaign for a pull request</summary>'
+            '<p class=note>A campaign is one pull request: the repository and its branch. The package, the suite and '
+            'the checklist all follow from the repository, and a branch that already has a campaign is the same '
+            'campaign, not a new one.</p>'
+            '<form method=post action="/campaigns/new" class=grid>'
+            f'<label>repository <select name=repo required>{options}</select></label>'
+            '<label>branch <input name=branch required placeholder="the branch as it appears in the repository">'
+            '</label><button type=submit>Start the campaign</button></form></details>')
+
+
+def _hub_checklist_digest(checklists: Path | None) -> str:
+    """The checklist revision this hub's own tree carries, as one digest.
+
+    A campaign's runs each name the revision they answered; the hub names the one it is on.  Those two being
+    different is why a baseline can be refused, so the number belongs on the page rather than only in a log.
+    """
+    from hub import checklist as hub_checklist
+
+    if not checklists or not Path(checklists).is_dir():
+        return "this hub's checklists directory is not known to this page"
+    return hub_checklist.digest(Path(checklists)) or "not computable from that directory"
+
+
+def glossary_page() -> str:
+    """The one status vocabulary, on one page, linked from every page's footer.
+
+    Section 6 asked for this because the hub had grown sixteen spellings of absence and each one was somewhere a
+    reviewer could mistake a gap for a failure.  A word that appears on a page has to mean one thing everywhere, so
+    this page is the definition and the pins over `hub.vocabulary` are what stop a seventeenth appearing.
+    """
+    rows = []
+    for family, term, meaning in words.glossary():
+        rows.append([esc(family), badge(term), f'{esc(meaning)}'])
+    body = ['<p class=lede>Every badge, table cell and export marker on this site is one of these words.  Nothing '
+            'else spells a status, and that is a rule with pins behind it, not a hope.</p>']
+    body.append(table(["family", "term", "what it means"], rows))
+    body.append("<h2>The colour rule</h2>")
+    body.append('<p>Green only for <b>passed</b> and <b>proven</b>.  Red only for <b>failed</b> and '
+                '<b>regression</b>.  Amber for <b>unknown</b> and for anything waiting.  Grey for absence - a '
+                'checkbox nobody measured, a side that has not run, a line this lab has no test for.  A colour '
+                'never carries a meaning these words do not.</p>')
+    body.append('<p class=note>An absence is never counted as an answer: a campaign\u2019s totals say how many '
+                'checkboxes have a comparison that is an answer, and the rest are listed with the reason they are '
+                'empty.</p>')
+    return page("Glossary", "".join(body), current="/glossary",
+                crumbs=((None, "Glossary"),),
+                subtitle="the hub's whole status vocabulary, defined once")
 
 
 # ---------------------------------------------------------------------------------
@@ -1387,31 +1916,33 @@ def _pair_gap_note(store: Store, meta: dict[str, Any]) -> str:
     unattributed = sum(1 for entry in pairs.values()
                        if entry.get("unattributed") and not (entry.get("baseline") or entry.get("candidate")))
     expected = builds.declared(store.load_config(), suite, other, host=str(meta.get("host") or ""))
-    words = [f"{both} item(s) in this suite have a verdict on both builds; {only_here} have one on "
-             f"{builds.SIDE_LABEL[side]} only, and those are single observations rather than comparisons."]
+    # `sentences`, not `words`: `words` is this module's alias for `hub.vocabulary`, and a local list by that name
+    # would be a place where the vocabulary's own functions stop being reachable.
+    sentences = [f"{both} item(s) in this suite have a verdict on both builds; {only_here} have one on "
+                 f"{builds.SIDE_LABEL[side]} only, and those are single observations rather than comparisons."]
     if unattributed:
-        words.append(f"{unattributed} item(s) have a verdict whose run never proved which build it was taken on, "
-                     "so they are not counted on either side of the pair.")
+        sentences.append(f"{unattributed} item(s) have a verdict whose run never proved which build it was taken on, "
+                         "so they are not counted on either side of the pair.")
     if expected.get("version"):
         package = builds.subject_for(suite)
         held = str(expected.get("deb") or "")
         how = builds.install_hint(package, str(expected["version"]), held=held)
         if held:
-            words.append(f"To close a gap, this box has to be on {builds.SIDE_LABEL[other]} "
-                         f"({expected['version']}), which the archives here do not carry: the hub publishes "
-                         f"{held} on its Resources page, copies it to the box and installs that file ({how}).  "
-                         "Tick the box-switch on the submit form and the hub does that, proving the version from "
-                         "the box's own answer; without the tick the command is yours to run.")
+            sentences.append(f"To close a gap, this box has to be on {builds.SIDE_LABEL[other]} "
+                             f"({expected['version']}), which the archives here do not carry: the hub publishes "
+                             f"{held} on its Resources page, copies it to the box and installs that file ({how}).  "
+                             "Tick the box-switch on the submit form and the hub does that, proving the version from "
+                             "the box's own answer; without the tick the command is yours to run.")
         else:
-            words.append(f"To close a gap, this box has to be on {builds.SIDE_LABEL[other]} "
-                         f"({expected['version']}).  Submit a run for that side and tick the box-switch, and the "
-                         f"hub installs it, proves the version from the box's own answer, reboots and waits - "
-                         f"recording every step.  Without the tick the hub changes nothing on the machine and the "
-                         f"command is yours to run: {how}.")
+            sentences.append(f"To close a gap, this box has to be on {builds.SIDE_LABEL[other]} "
+                             f"({expected['version']}).  Submit a run for that side and tick the box-switch, and the "
+                             f"hub installs it, proves the version from the box's own answer, reboots and waits - "
+                             f"recording every step.  Without the tick the hub changes nothing on the machine and the "
+                             f"command is yours to run: {how}.")
     else:
-        words.append(f"Nothing is declared for {builds.SIDE_LABEL[other]} of this suite, so there is no other "
-                     "side to run yet.")
-    return f'<p class=note>{" ".join(esc(word) for word in words)}</p>'
+        sentences.append(f"Nothing is declared for {builds.SIDE_LABEL[other]} of this suite, so there is no other "
+                         "side to run yet.")
+    return f'<p class=note>{" ".join(esc(word) for word in sentences)}</p>'
 
 
 def _build_claim(entry: Any) -> str:
@@ -2559,8 +3090,16 @@ def run(store: Store, host: str, run_id: str) -> str:
                        ("collected file listing", f'<a href="{root}/">browse the bundle</a>')]))
     if meta.get("_unreadable"):
         body.append(banner("This run's record could not be read in full", str(meta.get("_unreadable"))))
-    return page(f"{run_id} · {host}", "\n".join(body), current="/history",
-                subtitle="One collected run: its verdicts, the conditions it ran under, and the files behind them.")
+    # The title names the thing, not the address (issue #1, criterion 8): a tab strip full of `20261230T211807Z-…`
+    # and ip addresses is two runs of the same suite on two boxes with nothing to tell them apart.  The run id is the
+    # citation for the proof and stays on the page and in the breadcrumbs; what the title carries is which suite, on
+    # which machine, when.  A box the hub has never asked is named as that, because an address is not a machine type.
+    model = str((store.machine(host) or {}).get("model") or "")
+    machine = f'{esc(model)}' if model else "a box this hub has not asked"
+    return page(f"run of {esc(str(meta.get('suite') or 'this suite'))} on {machine}", "\n".join(body),
+                current="/history",
+                subtitle=f"Collected {esc(_when(meta.get('finished') or meta.get('started')))}; the run id "
+                         f"<code>{esc(run_id)}</code> is what the evidence folders are filed under.")
 
 
 def _bundle_files(store: Store, host: str, run_id: str) -> list[str]:

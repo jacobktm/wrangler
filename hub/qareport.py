@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any
 
 from hub import builds, campaigns, checklist, checklist_doc
+from hub.comparison import children_of
 from hub.store import Store
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -169,25 +170,6 @@ def _manual_note(manual: list[dict[str, Any]]) -> str:
     who = ", ".join(sorted({str(record.get("operator") or "a person") for record in manual}))
     return (f"a verdict from {who} is linked below, and carries no build attribution: a manual record "
             "names no run, so no build is proven")
-
-
-def children_of(rows: list[dict[str, Any]]) -> dict[int, list[int]]:
-    """`{parent row n: [child row n, …]}`, recovered from the parse's depth.
-
-    Upstream nests children under a parent checkbox and the faithful parser records `depth`; the nearest preceding
-    row one level up is that row's parent.  Text is not used, because the same parent text (`Laptop with switchable
-    graphics:`) heads two different lists in one document and text would merge them.
-    """
-    out: dict[int, list[int]] = {}
-    stack: list[tuple[int, int]] = []
-    for row in rows:
-        depth = int(row.get("depth") or 0)
-        while stack and stack[-1][0] >= depth:
-            stack.pop()
-        if stack:
-            out.setdefault(stack[-1][1], []).append(int(row["n"]))
-        stack.append((depth, int(row["n"])))
-    return out
 
 
 def decide(rows: list[dict[str, Any]]) -> dict[int, tuple[str, str, str]]:

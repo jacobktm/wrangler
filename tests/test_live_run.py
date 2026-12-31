@@ -188,9 +188,21 @@ def test_the_elapsed_time_is_measured_from_the_stamp_the_store_writes(tmp_path):
     assert "unreadable stamp" in render._elapsed_cell({"id": "job-bad", "claimed": "yesterday-ish"})
 
 
-def test_the_nav_reaches_the_running_page_from_everywhere(tmp_path):
+def test_live_state_reaches_the_campaign_pages_rather_than_its_own_page(tmp_path):
+    """The redesign retires `Running now` as a page: live state belongs to the campaign and the box (issue #1, 5.3).
+
+    What this pin guarded is unchanged - a QA engineer has to be able to see what is in flight from the front door -
+    and the new front door is the campaigns home.  A run in flight that **no** campaign claimed is the case no
+    campaign page can show, so the campaigns home has to name it rather than leave the reader to conclude nothing is
+    running.
+    """
     from hub.theme import NAV
 
-    assert ("/running", "Running now") in NAV, "the first thing a QA engineer needs is one click from any page"
-    html = render.running(Store(pathlib.Path(tmp_path) / "store"))
-    assert 'href="/running"' in html and "aria-current=page" in html
+    assert ("/running", "Running now") not in NAV, \
+        "a running page in the nav would be a second place live state lives, and the two would disagree"
+    store = Store(pathlib.Path(tmp_path) / "store")
+    store.create_job({"id": "job-in-flight", "state": "running", "host": "10.17.91.235",
+                      "created": "2026-12-31T10:00:00+0000"})
+    html = render.campaigns_home(store, checklists=pathlib.Path(__file__).resolve().parents[1] / "checklists")
+    assert "no campaign claimed" in html, "an unclaimed run in flight has to be visible from the front door"
+    assert "job-in-flight" not in html, "the home page names how many are in flight, not a job table"

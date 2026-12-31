@@ -31,7 +31,9 @@ The rules this module inherits, and where they come from:
 
 from __future__ import annotations
 
+import re
 import time
+from pathlib import Path
 from typing import Any
 
 from hub.builds import SIDE_LABEL, SIDES
@@ -284,6 +286,72 @@ def campaign_id(repo: str, branch: str) -> str:
     return f"{_slug(repo)}-{_slug(branch)}"
 
 
+#: A branch name a campaign will accept: enough for `pr-2378`, `testing-cosmic-settings-pr2378` or
+#: `feature/dark-mode`, and nothing that can be mistaken for a path traversal or a command option.  It is deliberately
+#: not Pop!_OS's staging-branch grammar: this is a source branch in someone's repo, not an apt pocket.
+BRANCH_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
+
+
+def known_repos(checklists: Path | None) -> dict[str, str]:
+    """`{repo: suite}` for every checklist this hub carries - which is what makes the checklist a consequence.
+
+    The spec's decision 11.8 is that a repo with a regression checklist has exactly one, so the hub can say which
+    package a campaign is about from the repo alone.  The answer is read out of each manifest's own upstream URL
+    rather than a list, so adding a checklist adds a repo without anyone remembering to update a table.
+    """
+    from hub import checklist
+    from hub.qareport import repository
+
+    if not checklists or not Path(checklists).is_dir():
+        return {}
+    out: dict[str, str] = {}
+    for path in sorted(Path(checklists).glob("*.json")):
+        suite = path.stem
+        if suite.startswith("_") or suite in ("decisions", "beyond-checklist"):
+            continue
+        repo = repository(checklist.load_manifest(Path(checklists), suite))
+        if repo:
+            out[repo] = suite
+    return out
+
+
+def create_campaign(store: Store, *, repo: str, branch: str, checklists: Path | None,
+                    created: str = "") -> dict[str, Any]:
+    """Name a pull request, and refuse the request when the hub cannot tell what package it changes.
+
+    Three refusals, each naming the next action: a blank or impossible branch, a repo this hub has no checklist for
+    (with the repos it does have, so the person can correct the name), and a campaign that already exists for this
+    repo and branch - which is the ordinary case of someone returning to a PR, and the reason the campaign is keyed
+    by the branch rather than by a build version.
+    """
+    repo, branch = str(repo or "").strip(), str(branch or "").strip()
+    if not branch or not BRANCH_SHAPE.fullmatch(branch) or ".." in branch:
+        return {"ok": False, "reason": "name the branch as it appears in the repository, for example "
+                                       "`pr-2378` or `testing-cosmic-settings-pr2378`"}
+    if not repo:
+        return {"ok": False, "reason": "name the repository the change lives in, for example `pop-os/cosmic-settings`"}
+    repos = known_repos(checklists)
+    if repo not in repos:
+        return {"ok": False, "reason": "this hub has no checklist for "
+                                       f"`{repo}`. It has one for: "
+                                       + (", ".join(f"`{name}`" for name in sorted(repos))
+                                          or "no repositories yet")
+                                       + " - the checklist comes from the package, so a campaign cannot be started "
+                                         "for a package this hub has not been given a checklist for"}
+    ident = campaign_id(repo, branch)
+    existing = store.campaign(ident)
+    if existing.get("id"):
+        return {"ok": False, "campaign": existing,
+                "reason": f"this campaign already exists, with {len(existing.get('candidate_runs') or [])} run(s) "
+                          "in it - add the run to it rather than starting another one"}
+    record = new_campaign(store, repo=repo, branch=branch, suite=repos[repo], created=created)
+    record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                             "text": f"campaign named; the checklist follows from {repo} "
+                                     f"({repos[repo]})"})
+    store.save_campaign(record)
+    return {"ok": True, "id": ident, "campaign": record, "suite": repos[repo]}
+
+
 def new_campaign(store: Store, *, repo: str, branch: str, suite: str, created: str = "") -> dict[str, Any]:
     """A campaign as it starts: a PR named, no sides chosen yet, nothing run.
 
@@ -375,6 +443,22 @@ def choose_baseline(store: Store, campaign_ident: str, *, host: str, run_id: str
                              "text": f"baseline run {run_id} picked ({brief['version'] or 'version not recorded'})"})
     store.save_campaign(record)
     return {"ok": True, "campaign": record, "run": brief}
+
+
+def started_run(store: Store, campaign_ident: str, *, job_id: str, side: str, host: str) -> dict[str, Any]:
+    """Record that a campaign asked for a run, and on which side it will be measured.
+
+    This is the only place a campaign's live state comes from: the job carries the campaign id, and the campaign
+    carries the job id, so a page can show "in flight" before any bundle exists.  The side is recorded because a run
+    that does not say which build it claims to be cannot become one side of a comparison.
+    """
+    record = store.campaign(campaign_ident)
+    record.setdefault("requested_runs", []).append(
+        {"job": job_id, "side": side, "host": host, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+    record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                             "text": f"a {side} run was started on {host} (job {job_id})"})
+    store.save_campaign(record)
+    return record
 
 
 def request_baseline(store: Store, campaign_ident: str) -> dict[str, Any]:

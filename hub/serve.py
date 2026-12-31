@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from hub import builds
+from hub import campaigns
 from hub import config as hubconfig
 from hub import render
 from hub.theme import esc
@@ -82,12 +83,39 @@ class Handler(BaseHTTPRequestHandler):
         parts = [unquote(part) for part in parsed.path.split("/") if part]
         store = self.hub.store
         if not parts:
-            self._page(render.index(store, checklists=self.hub.repo / "checklists"))
-        elif parts[0] == "checklist" and len(parts) == 1:
+            # The old front door.  A redirect rather than a second copy of the same state: the campaigns home is the
+            # hub's front door now, and a bookmark and a nav link must not end up rendering two different dashboards.
+            self._redirect("/campaigns")
+        elif parts[0] == "campaigns" and len(parts) == 1:
+            self._page(render.campaigns_home(store, checklists=self.hub.repo / "checklists"))
+        elif parts[0] == "campaigns" and len(parts) == 3 and parts[2] == "checklist.md":
+            # One campaign's export: the same comparison table its page shows, as markdown a reviewer can paste into
+            # a pull request.  Text, not chrome, for the same reason the other exports are text.  A campaign with no
+            # checklist here goes back to its page, which says which of the two it is.
+            markdown = render.campaign_export_markdown(store, parts[1], self.hub.repo / "checklists")
+            if markdown is None:
+                self._page(render.campaign_page(store, parts[1], checklists=self.hub.repo / "checklists"))
+            else:
+                self._send(200, markdown.encode("utf-8"), "text/markdown; charset=utf-8")
+        elif parts[0] == "campaigns" and len(parts) == 2:
+            self._page(render.campaign_page(store, parts[1], checklists=self.hub.repo / "checklists"))
+        elif parts[0] == "glossary":
+            self._page(render.glossary_page())
+        elif parts[0] == "runs" and len(parts) == 2:
+            # A run addressed by its own id, which is how a campaign and a comparison refer to it.  The store keys runs
+            # by box, so the id is resolved first, and the box it ran on is named on the page rather than in the URL.
+            found = store.find_run(parts[1])
+            if found:
+                self._page(render.run(store, str(found[0].get("host") or ""), parts[1]))
+            else:
+                self._page(render.page("run not found",
+                                       "<p>No run with that id is in this store. "
+                                       '<a href="/history">Every run</a> lists what is.</a></p>'))
+        elif parts[0] in ("checklist", "checklists") and len(parts) == 1:
             self._page(render.checklist_page(store, checklists=self.hub.repo / "checklists"))
-        elif parts[0] == "checklist" and len(parts) == 2:
+        elif parts[0] in ("checklist", "checklists") and len(parts) == 2:
             self._page(render.checklist_page(store, checklists=self.hub.repo / "checklists", suite=parts[1]))
-        elif parts[0] == "checklist" and len(parts) == 3:
+        elif parts[0] in ("checklist", "checklists") and len(parts) == 3:
             self._page(render.checklist_item(store, parts[1], parts[2], checklists=self.hub.repo / "checklists"))
         elif parts[0] == "coverage":
             self._page(render.coverage(store, checklists=self.hub.repo / "checklists"))
@@ -200,6 +228,10 @@ class Handler(BaseHTTPRequestHandler):
         store, fields = self.hub.store, _form(self)
         if parts == ["submit"]:
             self._submit(fields)
+        elif parts == ["campaigns", "new"]:
+            self._campaign_new(fields)
+        elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "start":
+            self._campaign_start(parts[1], fields)
         elif parts == ["manual", "register"]:
             self._manual_register(fields)
         elif len(parts) == 3 and parts[0] == "manual" and parts[2] in ("record", "close"):
@@ -373,6 +405,16 @@ class Handler(BaseHTTPRequestHandler):
         self._redirect("/jobs")
 
     def _submit(self, fields: dict[str, str]) -> None:
+        if self._enqueue(fields) is not None:
+            self._redirect("/jobs")
+
+    def _enqueue(self, fields: dict[str, str], *, campaign: str = "") -> None:
+        """Make a job record and put it in the queue - one shape for every way a run gets asked for.
+
+        `campaign` is recorded when a campaign asked for the run, which is what lets the campaign's page show this run
+        as live state instead of waiting for the bundle to land.  A job asked for from a box page has no campaign, and
+        the campaigns home says that out loud rather than hiding it.
+        """
         host = (fields.get("host") or "").strip()
         if not host_allowed(host):
             self._send(400, render.page(
@@ -398,6 +440,10 @@ class Handler(BaseHTTPRequestHandler):
                "password": fields.get("password") or "", "suite": fields.get("suite") or "cosmic-settings",
                "tests": fields.get("tests") or "", "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                "created_epoch": int(time.time())}
+        if campaign:
+            # Which campaign asked for this run, recorded at submission: the campaign's page shows a queued or
+            # running run as live state, and a run nobody claimed is visible on the campaigns home instead.
+            job["campaign"] = campaign
         # Built before the id, because the id is derived from it: `job-20261229T175422Z` says only when, and a
         # queue of those is a list nobody can tell apart.  The timestamp stays first - it is what orders the
         # column and keeps ids unique - and the program, side and declared version follow:
@@ -407,7 +453,51 @@ class Handler(BaseHTTPRequestHandler):
         slug = builds.job_slug(self.hub.store.load_config(), job)
         job["id"] = self.hub.store.next_job_id(f"job-{stamp}-{slug}")
         self.hub.store.create_job(job)
-        self._redirect("/jobs")
+        return job
+
+    def _campaign_new(self, fields: dict[str, str]) -> None:
+        """Name a pull request, and let the hub work out which package and which checklist follow.
+
+        Two answers are the minimum: the repository and the branch.  The suite is not asked for, because the
+        checklist comes from the package and the hub already knows which package has one - asking would be a way of
+        letting someone pair a pull request with the wrong contract.
+        """
+        outcome = campaigns.create_campaign(self.hub.store, repo=fields.get("repo") or "",
+                                            branch=fields.get("branch") or "",
+                                            checklists=self.hub.repo / "checklists")
+        if not outcome.get("ok"):
+            self._send(400, render.page(
+                "campaign not started",
+                f"<div class=banner>{esc(outcome.get('reason') or '')}</div>",
+                current="/campaigns", crumbs=(("/campaigns", "Campaigns"), (None, "new campaign"))).encode())
+            return
+        self._redirect(f"/campaigns/{outcome['id']}")
+
+    def _campaign_start(self, campaign_ident: str, fields: dict[str, str]) -> None:
+        """Ask for one side of a campaign's pair to be measured, and tie the job to the campaign.
+
+        The suite and the side come from the campaign, not from the form: a run whose suite was chosen in a form is a
+        run that can be compared against the wrong checklist.  Everything else - box, user, password, selection - is
+        the same job the switch page would have built, so the campaign does not have its own idea of what a run is.
+        """
+        record = self.hub.store.campaign(campaign_ident)
+        if not record.get("id"):
+            self._send(404, render.page("campaign not found",
+                                        '<div class=banner>No campaign with that id. <a href="/campaigns">Campaigns</a> '
+                                        "lists what this hub holds.</div>").encode())
+            return
+        wanted = (fields.get("side") or "candidate").strip()
+        side = wanted if wanted in ("baseline", "candidate") else "candidate"
+        enriched = dict(fields)
+        enriched["suite"] = record.get("suite") or ""
+        enriched["build"] = side
+        enriched["pair"] = ""
+        enriched["switch_build"] = ""
+        job = self._enqueue(enriched, campaign=campaign_ident)
+        if job is not None:
+            campaigns.started_run(self.hub.store, campaign_ident, job_id=str(job["id"]),
+                                  side=side, host=str(job.get("host") or ""))
+            self._redirect(f"/campaigns/{campaign_ident}")
 
     def _manual_register(self, fields: dict[str, str]) -> None:
         box_host = (fields.get("box") or "").strip()

@@ -123,20 +123,26 @@ def compare(baseline: str | None, candidate: str | None) -> tuple[str, str]:
     `no verdict` for a line nothing covers and `no verdict` for a line both sides failed to determine are different
     work.
 
-    The classes the spec asked for do not name every shape two verdicts can make - `unknown` against `passed` is real
-    and has no class of its own - so those fold into `no verdict` with the two verdicts quoted in the reason.  That
-    is a decision, declared here rather than invented per page, and section 12 of the spec leaves it open to change
-    once a real COSMIC checklist has been exported.
+    Three rules decide the shape, and all three are declared here rather than invented per page:
+
+    * a side that recorded `not run` counts as **not having a verdict**, because nothing was executed.  That makes the
+      pair one-sided - `candidate only` or `baseline only` - rather than `no verdict`, which is more true: one side
+      really did measure it, and the fix is a different selection, not a different product.
+    * `unknown` is a verdict that settled nothing, so an `unknown` against an answer has no class of its own and folds
+      into `no verdict` with both verdicts quoted.  Section 12 of the spec leaves this open; the implementing PR
+      declares it.
+    * the four settled classes are the only ones that count as answers, so no absence can inflate a campaign's total.
     """
-    if baseline is None and candidate is None:
+    a_speaks = baseline not in (None, NOT_RUN)
+    b_speaks = candidate not in (None, NOT_RUN)
+    if not a_speaks and not b_speaks:
         return NO_VERDICT, "no verdict on either side"
-    if baseline is None:
-        return CANDIDATE_ONLY, \
-            f"the candidate side recorded {candidate}; the baseline side has no verdict to compare against"
-    if candidate is None:
-        return BASELINE_ONLY, f"the baseline side recorded {baseline}; the candidate side has no verdict"
-    if baseline == NOT_RUN or candidate == NOT_RUN:
-        return NO_VERDICT, f"baseline {baseline}, candidate {candidate}"
+    if not a_speaks:
+        return CANDIDATE_ONLY, (f"only the candidate side has a verdict ({candidate}); the baseline side recorded "
+                                f"{baseline or 'nothing'}")
+    if not b_speaks:
+        return BASELINE_ONLY, (f"only the baseline side has a verdict ({baseline}); the candidate side recorded "
+                               f"{candidate or 'nothing'}")
     if baseline in UNSETTLED or candidate in UNSETTLED:
         return NO_VERDICT, f"baseline {baseline}, candidate {candidate}"
     if baseline == PASSED and candidate == PASSED:
@@ -217,7 +223,11 @@ def campaign_status(rows: list[dict[str, Any]], *, running: bool = False,
         return CAMPAIGN_RUNNING
     if side_missing or not rows:
         return CAMPAIGN_DRAFT
-    unsettled = [str(row.get("absence") or "") for row in rows if not settled(str(row.get("comparison")))]
-    if MANUAL_PENDING in unsettled:
+    unsettled = [row for row in rows if not settled(str(row.get("comparison")))]
+    absences = [str(row.get("absence") or "") for row in unsettled]
+    classes = [str(row.get("comparison")) for row in unsettled]
+    if MANUAL_PENDING in absences:
         return CAMPAIGN_WAITING_MANUAL
+    if any(cls in (CANDIDATE_ONLY, BASELINE_ONLY) for cls in classes):
+        return CAMPAIGN_DRAFT
     return CAMPAIGN_COMPLETE

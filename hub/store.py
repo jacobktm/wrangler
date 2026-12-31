@@ -623,6 +623,25 @@ class Store:
         return sorted((_read_json(path) for path in (self.root / "campaigns").glob("*.json")),
                       key=lambda record: str(record.get("created") or ""), reverse=True)
 
+    def jobs_for(self, campaign_ident: str) -> list[dict[str, Any]]:
+        """The jobs a campaign started, oldest first - which is how live state reaches the campaign page.
+
+        Section 5.3 asks that "running, queued, waiting on box" appear on the campaign and the box, with no running
+        page and no job table to consult.  The link is a field on the job record: a job started by a campaign names
+        it.  Jobs started some other way (a run asked for from the box page, an older record) answer `[]`, and the
+        campaign page says so rather than showing nothing and looking idle.
+        """
+        return [job for job in self.jobs() if str(job.get("campaign") or "") == str(campaign_ident)]
+
+    def find_run(self, run_id: str) -> list[dict[str, Any]]:
+        """Every store entry for one run id, whichever box it came from.
+
+        The redesign addresses a run by its own id (`/runs/<id>`), and the store keys runs by box, so the address has
+        to be resolved before a page can be built.  More than one answer is possible in principle - the id is a
+        timestamp plus random hex - so this returns a list and the caller says which one it picked.
+        """
+        return [run for run in self.runs() if str(run.get("run_id") or "") == str(run_id)]
+
     def run_verdicts(self, host: str, run_id: str) -> dict[str, str]:
         """One bundle's verdicts as `{coverage id: verdict}`, which is all a comparison is made of.
 

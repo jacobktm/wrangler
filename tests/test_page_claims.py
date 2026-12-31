@@ -66,32 +66,41 @@ class TestTheShippedPages:
         assert "mtime" in start, "the page has to say why an mtime is not proof"
 
     def test_the_record_page_carries_no_form_to_start_a_run(self):
-        """`/history` is the record; `/start` is the switch; the nav links them for people who need to scroll for neither.
+        """The record pages are records; a run is started from the campaign it belongs to (issue #1, 5.3).
 
         Pinned because a docstring once claimed the form was nowhere but the front page and the deployed page
-        disagreed, and again on 2026-12-30 when the form moved: what is asserted is that exactly one page can queue
-        a job, which is the rule that survives any rearrangement.
+        disagreed, and again on 2026-12-30 when the form moved.  What survives any rearrangement is the shape: a page
+        that lists what happened never carries the control that makes something happen, and the campaigns home -
+        which is a list - offers a campaign to start, not a run.
         """
         rendered = pages()
         assert "action=/submit" not in rendered["history"], "the runs page is a record, not a switch"
-        assert "action=/submit" not in rendered["index"], "nor is the dashboard"
+        assert "action=/submit" not in rendered["campaigns"], "nor is the campaigns home"
         assert "action=/submit" in rendered["start"]
-        assert 'href="/start"' in rendered["index"] and 'href="/start"' in rendered["history"], \
-            "the way to the switch is one click from every page, which is what the scroll complaint was about"
+        assert f'action="{checker.ROUTES["campaign"]}/start"' in rendered["campaign"], \
+            "the way to start a run is the campaign you are already looking at"
+        assert 'action="/campaigns/new"' in rendered["campaigns"], \
+            "and the way to start a campaign is the page that lists campaigns"
 
 
-    def test_the_dashboard_row_names_its_window_and_both_counts(self):
-        """The dashboard's subject is runs: when, how long, and what got counted - in two vocabularies."""
-        index = pages()["index"]
-        assert "checklist items recorded" in index and "harness counts" in index, \
+    def test_the_run_row_names_its_window_and_both_counts(self):
+        """A run's row is about runs: what got counted, in two vocabularies, and what the duration measures.
+
+        The two count columns are on the page that lists runs.  The `deploy → collect` label is on the rows that
+        carry a job window - the dashboard's run table and a run's own page - and is asserted there by
+        tests/test_dashboard_shape.py rather than here, because a page that lists runs without a job window has no
+        duration to name and asserting the label here would be asserting a sentence the page has no reason to say.
+        """
+        history = pages()["history"]
+        assert "checklist items recorded" in history and "harness counts" in history, \
             "a run has two honest counts: checklist items and pytest tests"
-        assert "deploy → collect" in index, "the duration says which window it measures"
+        assert "verdicts counted by the harness" in history, "the harness's column says it is the harness's count"
 
-    def test_a_checklist_line_that_leaked_back_onto_the_dashboard_is_reported(self):
+    def test_a_checklist_line_that_leaked_back_onto_the_front_door_is_reported(self):
         """The other half of the same request: the rundown stays a click away, not on the front page."""
         rendered = pages()
-        leaked = rendered["index"] + "<span>how it checks it</span>"
-        problems = checker.check_pages({**rendered, "index": leaked}, claims=checker.STATIC_CLAIMS,
+        leaked = rendered["campaigns"] + "<span>how it checks it</span>"
+        problems = checker.check_pages({**rendered, "campaigns": leaked}, claims=checker.STATIC_CLAIMS,
                                        absent=checker.STATIC_ABSENT)
         assert any("how it checks it" in problem for problem in problems), problems
 
@@ -131,8 +140,8 @@ class TestTheGateSpeaks:
 
     def test_harness_vocabulary_that_moved_onto_the_front_page_is_reported_with_the_reason(self):
         rendered = pages()
-        leaked = rendered["index"] + "<p>sound.balance</p>"
-        problems = checker.check_pages({**rendered, "index": leaked}, claims=checker.STATIC_CLAIMS,
+        leaked = rendered["campaigns"] + "<p>sound.balance</p>"
+        problems = checker.check_pages({**rendered, "campaigns": leaked}, claims=checker.STATIC_CLAIMS,
                                        absent=checker.STATIC_ABSENT)
         assert any("sound.balance" in problem and "item id" in problem for problem in problems), problems
 

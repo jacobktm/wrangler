@@ -621,19 +621,25 @@ class TestTheHubSurface:
         assert "not measured" in html, "system76-power's pair has no runs here, and the row says so"
         assert "/export/cosmic-settings.md" in html, "and the file a person can paste into a pull request"
 
-    def test_the_export_is_reachable_from_the_navigation(self, tmp_path):
-        """A report nobody can click to is a report nobody reads.
+    def test_the_export_is_an_action_on_a_campaign_not_a_page_in_the_nav(self, tmp_path):
+        """The redesign retires the export page: a campaign is the thing with an export (issue #1, section 8).
 
-        This pin exists because the hub once grew a search box pointing at a route that does not exist; a nav entry
-        is only worth what the click delivers, so both halves are asserted here.
+        This pin used to assert `/export` was in the nav, which was the page-shaped answer.  The question it is really
+        guarding is still answered here, and answered harder: an export nobody can click is an export nobody reads, so
+        what must exist is a link from the campaign to its own marked checklist, and a nav that no longer offers a
+        suite-wide export page that would compete with it.
         """
-        from hub.render import export_index
-        from hub.theme import NAV, NAV_GROUPS
+        from hub import campaigns, render
+        from hub.theme import NAV
 
-        assert ("/export", "QA exports") in NAV, NAV
-        assert any(href == "/export" for _group, entries in NAV_GROUPS for href, _name in entries)
-        html = export_index(Store(tmp_path / "store"), checklists=REPO / "checklists")
-        assert 'href="/export"' in html or "QA exports" in html
+        assert ("/export", "QA exports") not in NAV, \
+            "a suite-wide export page in the nav states a headline the campaign page already states"
+        store = Store(tmp_path / "store")
+        camp = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                      suite="cosmic-settings")
+        html = render.campaign_page(store, camp["id"], checklists=REPO / "checklists")
+        assert f'href="/campaigns/{camp["id"]}/checklist.md"' in html, \
+            "the campaign page has to offer its own export, in one click"
 
 
 class TestThePerBundleExport:

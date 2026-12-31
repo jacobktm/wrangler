@@ -108,7 +108,30 @@ def test_a_side_that_ran_and_could_not_tell_is_an_answer_about_nothing():
     """
     cls, reason = words.compare(words.UNKNOWN, words.PASSED)
     assert cls == words.NO_VERDICT and "baseline unknown" in reason and "candidate passed" in reason, (cls, reason)
-    assert words.compare(words.NOT_RUN, words.PASSED)[0] == words.NO_VERDICT
+    assert words.compare(words.UNKNOWN, words.UNKNOWN)[0] == words.NO_VERDICT
+
+
+def test_a_side_that_recorded_not_run_leaves_the_line_one_sided_not_unmeasured():
+    """`not run` counts as that side having no verdict, which makes the pair one-sided.
+
+    Declared here because it is a decision the spec does not spell out: a line the candidate never executed really
+    was measured by the baseline, and calling that `no verdict` would hide which side has work outstanding.  The
+    absence attribute beside it says why - `deselected`, when a test exists for the line.
+    """
+    cls, reason = words.compare(words.PASSED, words.NOT_RUN)
+    assert cls == words.BASELINE_ONLY and "candidate side recorded not run" in reason, (cls, reason)
+    assert words.compare(words.NOT_RUN, words.FAILED)[0] == words.CANDIDATE_ONLY
+    assert words.compare(words.NOT_RUN, None)[0] == words.NO_VERDICT, \
+        "neither side executing anything is not one-sided, it is unmeasured"
+    table_rows = comparison.table(MANIFEST, {"network.wired": "passed", "network.wifi": "passed"}, {})
+    line = by_n(table_rows)[1]
+    assert line["comparison"] == words.BASELINE_ONLY and line["absence"] == words.DESELECTED, line
+
+
+def test_a_one_sided_campaign_is_draft_rather_than_complete():
+    """Verdicts on one side only is work outstanding, and `complete` would be a claim that the work is done."""
+    one_sided = {"comparison": words.BASELINE_ONLY, "absence": words.DESELECTED}
+    assert words.campaign_status([{"comparison": words.PROVEN, "absence": ""}, one_sided]) == words.CAMPAIGN_DRAFT
 
 
 def test_the_harness_result_words_fold_into_the_four_verdicts_and_never_invent_a_fifth():
@@ -216,6 +239,19 @@ def test_a_test_that_exists_and_was_not_run_is_deselected_not_uncovered():
     assert line["comparison"] == words.NO_VERDICT and line["absence"] == words.DESELECTED, line
     assert by_n(rows({}, {}))[6]["absence"] == words.NEEDS_STAND_IN
     assert by_n(rows({}, {}))[5]["absence"] == words.MANUAL_PENDING
+
+
+def test_a_line_with_no_coverage_and_no_decision_is_no_test_yet():
+    """The fourth absence: nobody wrote a test for this line, and nobody decided against one either.
+
+    Distinguished from `needs stand-in` and `manual pending` by the checklist's own `mode`, because the three reasons
+    mean three different pieces of work - write a test, get a second GPU, or ask a person.
+    """
+    manifest = {"items": [{"n": 1, "slug": "uncovered", "checkbox": "Nothing covers this yet.", "section": "S",
+                           "subsection": "", "upstream": True, "items": [], "observed": [], "mode": "",
+                           "depth": 0, "parent": ""}]}
+    row = comparison.table(manifest, {}, {})[0]
+    assert row["comparison"] == words.NO_VERDICT and row["absence"] == words.NO_TEST_YET, row
 
 
 def test_an_observed_only_id_never_settles_a_line():

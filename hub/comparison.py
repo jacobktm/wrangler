@@ -52,14 +52,17 @@ def _side_verdict(ids: list[str], recorded: dict[str, str]) -> tuple[str | None,
 
 
 def _absence(item: dict[str, Any], ids: list[str], a: str | None, b: str | None, cls: str) -> str:
-    """Why a line has no answer, in one of the vocabulary's four absences - or nothing, when both sides spoke.
+    """Why a line has no answer, in one of the vocabulary's four absences - or nothing, when the reason is elsewhere.
 
-    The mode recorded in the checklist decides `no test yet` from `manual pending` from `needs stand-in`; once tests
-    exist and a side simply has no verdict, the reason is `deselected`.  And when **both** sides recorded something
-    that settled nothing (`unknown` against `passed`, say), there is no absence to name at all - the class and its
-    reason carry the fact, and inventing an absence here would be the site adding a sixteenth spelling of its own.
+    The mode recorded in the checklist decides `no test yet` from `manual pending` from `needs stand-in`; a side that
+    simply has no verdict - or recorded `not run` - while a test exists is `deselected`.  And when both sides produced
+    a verdict and one of them was `unknown`, there is no absence to name at all: the class and its reason carry that
+    fact, and inventing an absence here would be the site adding a sixteenth spelling of its own.
     """
-    if a is not None and b is not None:
+    if words.settled(cls):
+        return ""
+    silent = [verdict for verdict in (a, b) if verdict is None or verdict == words.NOT_RUN]
+    if not silent:
         return ""
     if ids:
         return words.DESELECTED
@@ -100,21 +103,43 @@ def table(manifest: dict[str, Any], baseline: dict[str, str], candidate: dict[st
                          "observed_ids": observed},
             "depth": item.get("depth", 0), "parent": item.get("parent"), "mode": item.get("mode"),
         })
-    _apply_parents(rows, manifest)
+    _apply_parents(rows)
     return rows
 
 
-def _apply_parents(rows: list[dict[str, Any]], manifest: dict[str, Any]) -> None:
+def children_of(rows: list[dict[str, Any]]) -> dict[int, list[int]]:
+    """`{parent row n: [child row n, …]}`, recovered from the parse's depth.
+
+    One implementation, used by the comparison table and by both exports.  Upstream nests children under a parent
+    checkbox and the faithful parser records `depth`; the nearest preceding row one level up is that row's parent.
+    Text is not used, because the same parent text (`Laptop with switchable graphics:`) heads two different lists in
+    one document and matching on text would merge them into one parent with twice the children.
+    """
+    out: dict[int, list[int]] = {}
+    stack: list[tuple[int, int]] = []
+    for row in rows:
+        depth = int(row.get("depth") or 0)
+        while stack and stack[-1][0] >= depth:
+            stack.pop()
+        if stack:
+            out.setdefault(stack[-1][1], []).append(int(row["n"]))
+        stack.append((depth, int(row["n"])))
+    return out
+
+
+def _apply_parents(rows: list[dict[str, Any]]) -> None:
     """A parent line is decided by its sub-items, in the vocabulary's order: worst class first.
 
-    `parent` names the parent's checkbox text, as upstream wrote it, and `depth` says which lines are children.  A
-    parent is `proven` only when every child is proven; one regression anywhere in the children makes the parent a
-    regression, because a heading that contains a broken claim is a broken claim.
+    A parent is `proven` only when every child is proven; one regression anywhere in the children makes the parent a
+    regression, because a heading that contains a broken claim is a broken claim.  The line then says how many of its
+    sub-items are proven, because upstream wrote two switchable-graphics headings as checkboxes and no test settles a
+    heading.
     """
-    for row in rows:
-        children = [child for child in rows
-                    if str(child.get("parent") or "") == str(row["checkbox"]) and child is not row]
-        if not children:
+    by_n = {int(row["n"]): row for row in rows}
+    for parent_n, child_ns in children_of(rows).items():
+        row = by_n.get(parent_n)
+        children = [by_n[child] for child in child_ns if child in by_n]
+        if not row or not children:
             continue
         classes = [str(child["comparison"]) for child in children]
         for candidate_class in words.COMPARISON_ORDER:
