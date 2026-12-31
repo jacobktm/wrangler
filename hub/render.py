@@ -166,8 +166,13 @@ def campaign_export_markdown(store: Store, ident: str, checklists: Path | None, 
                                   machine=lambda host: store.machine(str(host or "")))
 
 
-def _campaign_answer(store: Store, ident: str, checklists: Path | None) -> dict[str, Any]:
-    """One campaign's answer, built the one way: the record, its suite's manifest, the jobs it started."""
+def _campaign_answer(store: Store, ident: str, checklists: Path | None, *, against: str = "") -> dict[str, Any]:
+    """One campaign's answer, built the one way: the record, its suite's manifest, the jobs it started.
+
+    `against` is passed through to `hub.campaigns.campaign_comparison`, which is the only place a side is chosen.
+    A page that re-picked the runs would be a second counting rule, and section 5.6 says a page and a table that
+    disagree is a bug by definition.
+    """
     from hub import campaigns
 
     record = store.campaign(ident)
@@ -175,7 +180,8 @@ def _campaign_answer(store: Store, ident: str, checklists: Path | None) -> dict[
     manifest = _manifest_for(checklists, suite)
     jobs = store.jobs_for(ident)
     answer = campaigns.campaign_comparison(store, ident, manifest,
-                                           running=any(str(job.get("state") or "") in LIVE_JOB_STATES for job in jobs))
+                                           running=any(str(job.get("state") or "") in LIVE_JOB_STATES for job in jobs),
+                                           against=against)
     answer["jobs"] = jobs
     answer["suite"] = suite
     answer["manifest_items"] = len(manifest.get("items") or [])
@@ -432,12 +438,17 @@ def _side_facts(store: Store, side: dict[str, Any] | None, missing: bool) -> str
     return facts_line + build + provenance
 
 
-def campaign_page(store: Store, ident: str, *, checklists: Path | None = None) -> str:
+def campaign_page(store: Store, ident: str, *, checklists: Path | None = None, against: str = "",
+                  notice: tuple[str, str] | None = None) -> str:
     """One campaign: what it compared, what that came to, and everything that led to it.
 
     Ordered the way section 7 asks - the answer first, then the evidence, then provenance and admin in a collapsed
     section - and every object on it links to its parent: a run to this campaign and to its box, a checkbox to the
     checklist it belongs to.
+
+    `against` shows the campaign's baseline beside one named older run instead of beside the newest one.  The page
+    says which two runs are on the table, and says that the campaign's own comparison is the newest run - a viewing
+    that quietly replaced the campaign's answer would be indistinguishable from the answer.
     """
     record = store.campaign(ident)
     if not record.get("id"):
@@ -448,15 +459,34 @@ def campaign_page(store: Store, ident: str, *, checklists: Path | None = None) -
                     + '<p class=action><a class=button href="/campaigns">All campaigns</a></p>',
                     current="/campaigns", crumbs=(("/campaigns", "Campaigns"), (None, "campaign not found")))
 
-    answer = _campaign_answer(store, ident, checklists)
+    answer = _campaign_answer(store, ident, checklists, against=against)
     campaign = answer.get("campaign") or {}
     label = _campaign_label(campaign)
-    body: list[str] = [campaign_lede(answer), _counts_line(answer.get("headline"))]
+    body: list[str] = []
+    if notice:
+        # A decision the hub refused belongs at the top of the page the decision was made on, in the same place the
+        # answer would have gone: a refusal in a footer is a refusal that gets missed and retried.
+        body.append(banner(notice[0], notice[1]))
+    body += [campaign_lede(answer), _counts_line(answer.get("headline"))]
+
+    if answer.get("against_missing"):
+        body.append(banner("That run cannot go on the candidate side",
+                           answer["against_missing"] + " - nothing was substituted, and the comparison below is "
+                           "the campaign's own.  A comparison between two runs that do not belong to one campaign is "
+                           "a question worth asking, but it is not this campaign's question, and the hub does not "
+                           "answer one by pretending it answered the other."))
+    elif against:
+        body.append(banner("This is a viewing, not the campaign's answer",
+                           f"The baseline is shown beside {answer['against']}, the run you asked for, because a fix "
+                           "only means something next to the run that found the problem.  The campaign's own "
+                           "comparison - the baseline against its newest run - is one click away below, and nothing "
+                           "here changed which run the campaign considers its candidate.", info=True))
+        body.append(f'<p class=action><a class=button href="/campaigns/{esc(ident)}">'
+                    'Back to the campaign’s own comparison</a></p>')
 
     body.append('<p class=action>'
                 f'<a class=button href="/campaigns/{esc(ident)}/checklist.md">Copy the marked checklist</a> '
-                f'<a class=button href="/history?suite={esc(answer["suite"])}&campaign={esc(ident)}">'
-                'Pick the baseline run</a> '
+                f'<a class=button href="/history?campaign={esc(ident)}">Every run this campaign asked for</a> '
                 '<span class=note>the export is the same comparison table this page shows, in markdown</span></p>')
 
     if answer["manifest_missing"]:
@@ -468,16 +498,26 @@ def campaign_page(store: Store, ident: str, *, checklists: Path | None = None) -
     body.append("<h2>The two sides</h2>")
     body.append(facts([("baseline (A)", _side_facts(store, answer.get("baseline"), answer.get("baseline_missing"))),
                        ("candidate (B)", _side_facts(store, answer.get("candidate"), not answer.get("candidate")))]))
-    history = answer.get("history") or []
-    if history:
-        body.append(f'<h3>Earlier runs on this branch ({len(history)})</h3>')
+    history_rows = answer.get("history") or []
+    if history_rows or answer.get("candidate"):
+        # Choosing which run is the baseline is a human decision, so it is offered here, on the campaign, and it
+        # records a choice rather than inventing one: the hub refuses a run whose checklist revision is not the one
+        # this hub is standing on, and says why on the campaign page.
+        body.append('<details class=admin><summary>Pick which run is the baseline</summary>'
+                    '<p class=note>The comparison above is the picked baseline against the newest candidate.  '
+                    'A run becomes the baseline only when a person chooses it, and the hub refuses a run measured '
+                    'against a different revision of the checklist - comparing across two documents is how a '
+                    'renamed checkbox turns into a phantom regression.</p>'
+                    + _baseline_choices(store, ident, answer) + "</details>")
+    if history_rows:
+        body.append(f'<h3>Earlier runs on this branch ({len(history_rows)})</h3>')
         rows = [[f'<a href="/runs/{esc(str(run.get("run_id")))}">{esc(str(run.get("run_id")))}</a>',
                  f'<span class=mono>{esc(run.get("version") or "not recorded")}</span>',
                  esc(str(store.machine(str(run.get("host") or "")).get("model") or "model not reported")),
                  _when(run.get("started")),
                  f'<a href="/campaigns/{esc(ident)}/compare?run={esc(str(run.get("run_id")))}">'
                  'compare this run with the baseline</a>']
-                for run in history]
+                for run in history_rows]
         body.append(table(["run", "package version", "box", "started", "comparison"], rows))
         body.append('<p class=note>The comparison above is against the newest run. These stay listed because a fix '
                     'is only meaningful beside the run that found the problem.</p>')
@@ -541,6 +581,36 @@ def campaign_page(store: Store, ident: str, *, checklists: Path | None = None) -
                          ]) + "</details>")
     return page(label, "".join(body), current="/campaigns",
                 crumbs=(("/campaigns", "Campaigns"), (None, label)))
+
+
+def _baseline_choices(store: Store, ident: str, answer: dict[str, Any]) -> str:
+    """Every run this campaign could plausibly be measured against, each with the choice attached.
+
+    A radio-shaped list rather than one form, because the answer is per-run and each one has to be postable on its
+    own.  The currently picked run is marked, and a run whose bundle is not here is listed with that stated: a person
+    deciding which run is the baseline needs to know that the hub could not read it, not be offered a button that
+    fails for a reason the page never mentioned.
+    """
+    from hub import campaigns as campaign_records
+
+    runs = [run for run in ([answer.get("candidate")] + list(answer.get("history") or [])) if run]
+    if not runs:
+        return '<p class=note>No candidate run has been measured on this campaign yet, so there is nothing to pick.'
+    picked = str((answer.get("baseline") or {}).get("run_id") or "")
+    rows = []
+    for run in runs:
+        run_id = str(run.get("run_id") or "")
+        state = '<span class=note>this is the baseline</span>' if run_id == picked else (
+            f'<form method=post action="/campaigns/{esc(ident)}/baseline">'
+            f'<input type=hidden name=host value="{esc(str(run.get("host") or ""))}">'
+            f'<input type=hidden name=run_id value="{esc(run_id)}">'
+            '<button type=submit>Make this the baseline</button></form>')
+        rows.append([f'<a href="/runs/{esc(run_id)}">{esc(run_id)}</a>',
+                     f'<span class=mono>{esc(run.get("version") or "not recorded")}</span>',
+                     esc(str(store.machine(str(run.get("host") or "")).get("model") or "model not reported")),
+                     f'<code>{esc(str(run.get("checklist_digest") or "revision not recorded"))}</code>',
+                     "<span class=note>no bundle here, so no verdicts</span>" if not run.get("has_bundle") else state])
+    return table(["run", "package version", "box", "checklist revision it answered", "choice"], rows)
 
 
 def _campaign_run_form(ident: str, answer: dict[str, Any]) -> str:
@@ -2641,7 +2711,7 @@ def running(store: Store) -> str:
 # history: every run, filterable
 # ---------------------------------------------------------------------------------
 
-def history(store: Store, *, query: str = "", host: str = "", verdict: str = "") -> str:
+def history(store: Store, *, query: str = "", host: str = "", verdict: str = "", campaign: str = "") -> str:
     """The runs, one row each, with the filters kept in the URL.
 
     Asked on 2026-12-29 to make this page mean its name: it used to carry the run table **and** an items block
@@ -2659,6 +2729,11 @@ def history(store: Store, *, query: str = "", host: str = "", verdict: str = "")
         runs = [meta for meta in runs if str(meta.get("host")) == host]
     if verdict:
         runs = [meta for meta in runs if _verdict_of(meta) == verdict]
+    # A run belongs to a campaign when the campaign asked for it, which is recorded on the run at collection time.
+    # Runs collected before campaigns existed, or started from a box page, carry nothing - and this filter says that
+    # out loud rather than showing an empty table that reads as "this campaign did nothing".
+    if campaign:
+        runs = [meta for meta in runs if str(meta.get("campaign") or "") == campaign]
     shown = [meta for meta in runs
              if not needle or needle in " ".join(str(meta.get(key) or "") for key in
                                                  ("host", "run_id", "suite", "selection", "run_status")).lower()]
@@ -2680,7 +2755,15 @@ def history(store: Store, *, query: str = "", host: str = "", verdict: str = "")
 <div><label for=verdict>run status</label><select id=verdict name=verdict>
 {''.join(f'<option value="{esc(value)}"{" selected" if verdict == value else ""}>{esc(value)}</option>'
          for value in ("", "passed", "failed", "unknown"))}</select></div>
+<div><label for=campaign>campaign</label><input id=campaign name=campaign value="{esc(campaign)}"
+  size=24 placeholder="campaign id, as the campaign page shows it"></div>
 <input type=submit value=Filter><a class=quiet href=/history>clear</a></form>""")
+    if campaign:
+        body.append(banner(f"Filtered to one campaign: {esc(campaign)}",
+                           f"{len(shown)} of {len(every)} runs in this store were asked for by that campaign.  "
+                           "A run collected before campaigns existed, or started from a box page, carries no "
+                           "campaign and never appears here - which is why the unfiltered count stays on the page."
+                           f'  <a href="/campaigns/{esc(campaign)}">Back to the campaign</a>'))
 
     body.append("<h2>Runs</h2>")
     body.append(search_box(placeholder="narrow these rows as you type"))

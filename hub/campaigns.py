@@ -434,6 +434,11 @@ def choose_baseline(store: Store, campaign_ident: str, *, host: str, run_id: str
         return {"ok": False, "campaign": record,
                 "reason": f"that run never proved which build it ran on ({brief['build_verdict']}), so its verdicts "
                           "belong to no side of a comparison"}
+    if current_digest and not brief["checklist_digest"]:
+        return {"ok": False, "campaign": record,
+                "reason": "that run never recorded which revision of the checklist it answered, so the hub cannot "
+                          "show it was measured against this one; run it again, or treat it as history rather than "
+                          "as the side everything else is compared to"}
     if current_digest and brief["checklist_digest"] and brief["checklist_digest"] != current_digest:
         return {"ok": False, "campaign": record,
                 "reason": f"that run was measured against checklist {brief['checklist_digest']} and this hub is on "
@@ -532,11 +537,29 @@ def compare_runs(store: Store, baseline: dict[str, Any], candidate: dict[str, An
 
 
 def campaign_comparison(store: Store, campaign_ident: str, manifest: dict[str, Any], *,
-                        running: bool = False) -> dict[str, Any]:
-    """A campaign's answer: the table, the headline, the state, and what is missing to make them meaningful."""
+                        running: bool = False, against: str = "") -> dict[str, Any]:
+    """A campaign's answer: the table, the headline, the state, and what is missing to make them meaningful.
+
+    `against` replaces the candidate side with one named run.  That is acceptance criterion 10: a fix is only
+    meaningful beside the run that found the problem, so a person has to be able to put the old run back on the table
+    without editing the campaign.  The campaign's own side is untouched - this is a viewing, and the page says so.
+    """
     from hub import vocabulary as words
 
     chosen = sides(store, campaign_ident)
+    substituted, missing_against = "", ""
+    if against:
+        pool = [brief for brief in (chosen["candidate"], *chosen["history"]) if brief]
+        found = [brief for brief in pool if str(brief.get("run_id")) == str(against)]
+        if found:
+            chosen["candidate"] = found[0]
+            substituted = str(found[0]["run_id"])
+        elif chosen["baseline"] and str(chosen["baseline"].get("run_id")) == str(against):
+            missing_against = (f"{against} is this campaign's baseline.  It is already on the table - the other side "
+                               "of a comparison has to be a different run")
+        else:
+            missing_against = (f"{against} is not a run this campaign has measured.  Its candidate runs are: "
+                               + ", ".join(f"`{brief['run_id']}`" for brief in pool))
     result = compare_runs(store, chosen["baseline"], chosen["candidate"], manifest)
     baseline_missing = not chosen["baseline"] or chosen["baseline"].get("source") == "requested"
     side_missing = baseline_missing or not chosen["candidate"]
@@ -552,4 +575,4 @@ def campaign_comparison(store: Store, campaign_ident: str, manifest: dict[str, A
         note = result["reason"]
     return {**chosen, "rows": result["rows"], "headline": result["headline"], "reason": result["reason"],
             "state": state, "baseline_missing": baseline_missing, "side_missing": side_missing,
-            "status_note": note}
+            "status_note": note, "against": substituted, "against_missing": missing_against}

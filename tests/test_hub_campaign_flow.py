@@ -10,6 +10,7 @@ here; nothing sshes.
 """
 from __future__ import annotations
 
+import json
 import pathlib
 
 from hub import campaigns, render
@@ -173,3 +174,134 @@ class TestTheFormOnTheFrontDoor:
                            f"<div class=banner>{outcome['reason']}</div>",
                            current="/campaigns", crumbs=(("/campaigns", "Campaigns"), (None, "new campaign")))
         assert "no checklist for" in html and "/campaigns" in html
+
+
+class TestAChosenBaseline:
+    """Which run is the baseline is a human decision, and the hub's job is to refuse the ones that cannot be.
+
+    Section 5.4: the baseline is the current release version, so a run measured against an older revision of the
+    checklist is not a baseline - it is history.  A hub that accepted it would print a comparison between two
+    different documents and label the difference a regression.
+    """
+
+    def seed_run(self, store, *, digest, suite="cosmic-settings", build_verdict="matched"):
+        host, run_id = "10.17.91.235", "20261230T211807Z-candidateaaa"
+        store.save_run(host, run_id, {
+            "host": host, "run_id": run_id, "suite": suite, "run_status": "finished",
+            "started": "2026-12-30T21:18:07+0000",
+            "build": {"side": "candidate", "verdict": build_verdict,
+                      "found": {suite: {"installed": "1.12.0~1798469446~26.04~081599f"}}},
+            "checklist": {"digest": digest, "suites": {suite: {"items": 40, "added": 4}}}})
+        (store.run_dir(host, run_id) / "bundle").mkdir(parents=True, exist_ok=True)
+        (store.run_dir(host, run_id) / "bundle" / "manifest.json").write_text(
+            json.dumps({"status": "finished", "tests": [{"id": "bluetooth.pairing", "status": "passed"}]}),
+            encoding="utf-8")
+        return host, run_id
+
+    def test_a_run_on_another_checklist_revision_is_refused_with_the_two_digests(self, tmp_path):
+        store = store_at(tmp_path)
+        campaign = campaigns.create_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                             checklists=CHECKLISTS)
+        host, run_id = self.seed_run(store, digest="0" * 12)
+        from hub import checklist as hub_checklist
+
+        current = hub_checklist.digest(CHECKLISTS)
+        outcome = campaigns.choose_baseline(store, campaign["id"], host=host, run_id=run_id,
+                                            current_digest=current)
+        assert not outcome["ok"], outcome
+        assert "000000000000" in outcome["reason"] and current in outcome["reason"], outcome["reason"]
+        assert "updated baseline run is required" in outcome["reason"], outcome["reason"]
+
+    def test_a_run_that_never_recorded_a_checklist_revision_is_refused_too(self, tmp_path):
+        """The recovery hole: a bundle with no revision recorded cannot be shown to have answered this checklist.
+
+        Recovered runs used to arrive exactly like this - the collector never asked which tree the hub was running -
+        and accepting one as a side would compare a run of one document against a run of another and label the
+        difference a regression.
+        """
+        store = store_at(tmp_path)
+        campaign = campaigns.create_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                             checklists=CHECKLISTS)
+        host, run_id = "10.17.91.235", "20261230T211807Z-nodigest"
+        store.save_run(host, run_id, {"host": host, "run_id": run_id, "suite": "cosmic-settings",
+                                      "run_status": "finished", "recovered": True,
+                                      "build": {"side": "baseline", "verdict": "matched"}})
+        (store.run_dir(host, run_id) / "bundle").mkdir(parents=True, exist_ok=True)
+        (store.run_dir(host, run_id) / "bundle" / "manifest.json").write_text(
+            json.dumps({"status": "finished", "tests": []}), encoding="utf-8")
+        from hub import checklist as hub_checklist
+
+        outcome = campaigns.choose_baseline(store, campaign["id"], host=host, run_id=run_id,
+                                            current_digest=hub_checklist.digest(CHECKLISTS))
+        assert not outcome["ok"], outcome
+        assert "never recorded which revision" in outcome["reason"], outcome["reason"]
+        assert not store.campaign(campaign["id"]).get("baseline"), "a refused baseline changes nothing"
+
+    def test_a_run_measured_on_this_revision_is_accepted_and_recorded_as_a_choice(self, tmp_path):
+        store = store_at(tmp_path)
+        campaign = campaigns.create_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                             checklists=CHECKLISTS)
+        from hub import checklist as hub_checklist
+
+        host, run_id = self.seed_run(store, digest=hub_checklist.digest(CHECKLISTS))
+        outcome = campaigns.choose_baseline(store, campaign["id"], host=host, run_id=run_id,
+                                            current_digest=hub_checklist.digest(CHECKLISTS))
+        assert outcome["ok"], outcome
+        record = store.campaign(campaign["id"])
+        assert record["baseline"]["source"] == "picked" and record["baseline"]["run_id"] == run_id
+        assert any("picked" in str(event["text"]) for event in record["events"]), record["events"]
+
+    def test_the_page_offers_the_choice_for_every_run_the_campaign_has(self, tmp_path):
+        """Every run the campaign has measured, with the revision it answered beside it - so the choice is informed."""
+        store = store_at(tmp_path)
+        campaign = campaigns.create_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                             checklists=CHECKLISTS)
+        from hub import checklist as hub_checklist
+
+        host, run_id = self.seed_run(store, digest=hub_checklist.digest(CHECKLISTS))
+        campaigns.add_candidate(store, campaign["id"], host=host, run_id=run_id)
+        html = render.campaign_page(store, campaign["id"], checklists=CHECKLISTS)
+        assert f'action="/campaigns/{campaign["id"]}/baseline"' in html
+        assert "Make this the baseline" in html
+        assert hub_checklist.digest(CHECKLISTS) in html, "the revision each run answered is on the page it is chosen from"
+
+    def test_the_campaign_page_carries_a_refusal_where_the_answer_would_have_gone(self, tmp_path):
+        """A refused decision is shown at the top of the page the decision was made on, not in a log."""
+        store = store_at(tmp_path)
+        campaign = campaigns.create_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                             checklists=CHECKLISTS)
+        html = render.campaign_page(store, campaign["id"], checklists=CHECKLISTS,
+                                    notice=("That run cannot be this campaign's baseline",
+                                            "measured against checklist 000000000000"))
+        assert html.index("cannot be this campaign") < html.index("<h2>The two sides</h2>"), \
+            "the refusal comes before the answer, because it is why there is no new answer"
+
+
+class TestTheRunsOfOneCampaign:
+    """`/history?campaign=` - the runs a campaign asked for, and a statement of how many there are."""
+
+    def test_the_filter_names_the_campaign_and_counts_against_the_whole_store(self, tmp_path):
+        store = store_at(tmp_path)
+        campaign = campaigns.create_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                             checklists=CHECKLISTS)
+        for host, run_id, attributed in (("10.17.91.235", "20261230T211807Z-mine", True),
+                                         ("10.17.90.120", "20261231T090000Z-theirs", False)):
+            meta = {"host": host, "run_id": run_id, "suite": "cosmic-settings", "run_status": "finished"}
+            if attributed:
+                meta["campaign"] = campaign["id"]
+            store.save_run(host, run_id, meta)
+        html = render.history(store, campaign=campaign["id"])
+        assert "20261230T211807Z-mine" in html and "20261231T090000Z-theirs" not in html
+        assert "1 of 2 runs in this store were asked for by that campaign" in html, \
+            "the filtered count is stated beside the unfiltered one, or it reads as the whole lab"
+
+    def test_a_run_started_outside_a_campaign_is_never_silently_attributed(self, tmp_path):
+        """No campaign field, no campaign.  A run is tied to a campaign only by the job that asked for it."""
+        store = store_at(tmp_path)
+        campaign = campaigns.create_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                             checklists=CHECKLISTS)
+        store.save_run("10.17.90.120", "20261231T090000Z-theirs", {"host": "10.17.90.120",
+                                                                   "run_id": "20261231T090000Z-theirs",
+                                                                   "suite": "cosmic-settings"})
+        html = render.history(store, campaign=campaign["id"])
+        assert "0 of 1 runs in this store were asked for by that campaign" in html

@@ -97,6 +97,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._page(render.campaign_page(store, parts[1], checklists=self.hub.repo / "checklists"))
             else:
                 self._send(200, markdown.encode("utf-8"), "text/markdown; charset=utf-8")
+        elif parts[0] == "campaigns" and len(parts) == 3 and parts[2] == "compare":
+            # The same table, with one older run put back on the candidate side.  Criterion 10: a fix has to be shown
+            # against the run that found the problem, and the only honest way to do that is to render the campaign's
+            # own comparison machinery with a substituted side - not to build a second comparison for the link.
+            self._page(render.campaign_page(store, parts[1], checklists=self.hub.repo / "checklists",
+                                            against=_one(parse_qs(parsed.query), "run")))
         elif parts[0] == "campaigns" and len(parts) == 2:
             self._page(render.campaign_page(store, parts[1], checklists=self.hub.repo / "checklists"))
         elif parts[0] == "glossary":
@@ -163,7 +169,7 @@ class Handler(BaseHTTPRequestHandler):
         elif parts[0] == "history":
             query = parse_qs(parsed.query)
             self._page(render.history(store, query=_one(query, "query"), host=_one(query, "host"),
-                                      verdict=_one(query, "verdict")))
+                                      verdict=_one(query, "verdict"), campaign=_one(query, "campaign")))
         elif parts[0] == "items":
             query = parse_qs(parsed.query)
             self._page(render.items(store, query=_one(query, "q"), host=_one(query, "host"),
@@ -232,6 +238,8 @@ class Handler(BaseHTTPRequestHandler):
             self._campaign_new(fields)
         elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "start":
             self._campaign_start(parts[1], fields)
+        elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "baseline":
+            self._campaign_baseline(parts[1], fields)
         elif parts == ["manual", "register"]:
             self._manual_register(fields)
         elif len(parts) == 3 and parts[0] == "manual" and parts[2] in ("record", "close"):
@@ -277,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
     def _recover_and_record(self, job_id: str) -> None:
         job = self.hub.store.job(job_id)
         try:
-            outcome = recover_run(self.hub.store, job)
+            outcome = recover_run(self.hub.store, job, repo=self.hub.repo)
             if not outcome.get("ok"):
                 self.hub.store.update_job(job_id, state="recover failed", note=outcome.get("note"))
         except Exception as error:  # a failed recovery says so on the page; it never vanishes into a thread
@@ -498,6 +506,34 @@ class Handler(BaseHTTPRequestHandler):
             campaigns.started_run(self.hub.store, campaign_ident, job_id=str(job["id"]),
                                   side=side, host=str(job.get("host") or ""))
             self._redirect(f"/campaigns/{campaign_ident}")
+
+    def _campaign_baseline(self, campaign_ident: str, fields: dict[str, str]) -> None:
+        """Pick which run a campaign is measured against, or say why that run cannot be the baseline.
+
+        The refusal is the point of the handler.  `hub.campaigns.choose_baseline` rejects a run that tested another
+        suite, a bundle with no manifest here, a run that never proved which build it ran on, or a run measured
+        against a different revision of the checklist - and each of those is a reason the person has to act on, so
+        the reason goes back on the campaign page rather than into a log nobody reads.
+        """
+        record = self.hub.store.campaign(campaign_ident)
+        if not record.get("id"):
+            self._send(404, render.page("campaign not found",
+                                        '<div class=banner>No campaign with that id. <a href="/campaigns">Campaigns</a> '
+                                        "lists what this hub holds.</div>").encode())
+            return
+        from hub import checklist as hub_checklist
+
+        digest = hub_checklist.digest(self.hub.repo / "checklists") or ""
+        outcome = campaigns.choose_baseline(self.hub.store, campaign_ident,
+                                            host=(fields.get("host") or "").strip(),
+                                            run_id=(fields.get("run_id") or "").strip(),
+                                            current_digest=digest)
+        if outcome.get("ok"):
+            self._redirect(f"/campaigns/{campaign_ident}")
+            return
+        self._send(400, render.campaign_page(
+            self.hub.store, campaign_ident, checklists=self.hub.repo / "checklists",
+            notice=("That run cannot be this campaign's baseline", str(outcome.get("reason") or ""))).encode())
 
     def _manual_register(self, fields: dict[str, str]) -> None:
         box_host = (fields.get("box") or "").strip()

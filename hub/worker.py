@@ -1357,6 +1357,12 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     meta["machine_raw"], meta["machine"] = identity_raw, identity
     store.save_machine(host, {"host": host, **identity, "command": MACHINE_FACTS_COMMAND,
                               "collected": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+    # A run collected before campaigns existed, or started from a box page, carries no campaign, and the history
+    # filter says that rather than showing a blank table.  Recorded here because this is the moment the run stops
+    # being a job and becomes a thing a comparison can cite.
+    if job.get("campaign"):
+        meta["campaign"] = str(job["campaign"])
+        meta["campaign_side"] = str(job.get("build") or "")
     # Which side the box is **on now**, as the box itself says.  A pair job leaves the machine on the other build,
     # and the next run's expectation depends on that, so it is a fact about the machine worth recording rather
     # than something the next person has to guess.
@@ -1384,7 +1390,7 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     return meta
 
 
-def recover_run(store: Store, job: dict[str, Any]) -> dict[str, Any]:
+def recover_run(store: Store, job: dict[str, Any], *, repo: Path | None = None) -> dict[str, Any]:
     """Collect the run a dead worker left on the box, and attach it to the job.
 
     The hub can be restarted (I restarted mine, deploying a fix, 2026-12-28) while a job is mid-flight.  The
@@ -1397,6 +1403,11 @@ def recover_run(store: Store, job: dict[str, Any]) -> dict[str, Any]:
     It refuses rather than guesses.  An empty pointer, or a pointer still naming the pre-launch run, means this
     job produced nothing to collect - and that is written down instead of a bundle from another run being filed
     under this job's name.
+
+    `repo` is the hub's own checkout, and it is optional only because a caller that has no tree (a test, a repair
+    run from elsewhere) should still be able to recover evidence.  Without it the recovered run says plainly that
+    its checklist revision is unknown, which is what makes a campaign refuse it as a baseline instead of accepting
+    an unattributed comparison.
     """
     target = f"{job.get('user') or 'system76'}@{job['host']}"
     link = choose_link(store.load_config(), target)
@@ -1438,6 +1449,17 @@ def recover_run(store: Store, job: dict[str, Any]) -> dict[str, Any]:
             "versions_command": version_evidence_text(packages) if packages else version_evidence_text(),
             "run_status": (manifest or {}).get("status", "unknown"),
             "summary": (manifest or {}).get("summary") or {}}
+    # The two facts a recovered run used to arrive without.  The checklist revision is what makes its verdicts a
+    # claim against a document rather than a rumour, and the campaign tie is what makes the run visible to the page
+    # that asked for it.  Neither is invented when unknown: `_checklist_record` says when there is no checklists
+    # directory, and a job with no campaign records nothing rather than guessing one.
+    meta["checklist"] = _checklist_record(repo) if repo else {"digest": "", "suites": {},
+                                                              "note": "the hub did not say which tree it recovered "
+                                                                      "this from, so the checklist revision is not "
+                                                                      "known"}
+    if job.get("campaign"):
+        meta["campaign"] = str(job["campaign"])
+        meta["campaign_side"] = str(job.get("build") or "")
     store.save_run(job["host"], run_id, meta)
     store.update_job(job["id"], state="recovered", run_id=run_id,
                      note=f"collected after the worker died: bundle {run_id} from the box's pointer")

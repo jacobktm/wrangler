@@ -18,6 +18,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 
 from hub import campaigns, render
+from hub.checklist import digest as checklist_digest
 from hub.serve import Handler, Hub
 from hub.store import Store
 from hub.theme import BRAND, NAV
@@ -26,31 +27,50 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 CHECKLISTS = REPO / "checklists"
 SUITE = "cosmic-settings"
 HOST_A = "10.17.91.235"
-CURRENT_DIGEST = "e384a4b3a81e"
+#: The revision this checkout's checklists actually are.  A fixture that invented one would make every campaign in
+#: these pins internally consistent and externally wrong: the hub refuses a baseline measured against a different
+#: revision, and that refusal is only testable against the revision the hub really stands on.
+CURRENT_DIGEST = checklist_digest(CHECKLISTS)
 
 
-def seed(store: Store) -> str:
-    """One campaign with one measured run on one box, and the bundle that backs it."""
-    campaign = campaigns.create_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
-                                         checklists=CHECKLISTS)
-    verdicts = {"bluetooth.pairing": "passed"}
-    store.save_run(HOST_A, "20261230T211807Z-baseaaaa", {
-        "host": HOST_A, "run_id": "20261230T211807Z-baseaaaa", "suite": SUITE,
-        "started": "2026-12-30T21:18:07+0000", "run_status": "finished",
-        "build": {"side": "baseline", "verdict": "matched", "found": {SUITE: {"installed":
-                  "1.12.0~1798041764~26.04~93fdf5e"}}},
+def _run(store: Store, run_id: str, *, verdict: str, version: str, started: str,
+         side: str, campaign: str = "", host: str = HOST_A) -> None:
+    """One collected run: the meta a worker would have written, and the bundle behind it."""
+    store.save_run(host, run_id, {
+        "host": host, "run_id": run_id, "suite": SUITE, "started": started, "run_status": "finished",
+        "campaign": campaign, "campaign_side": side,
+        "build": {"side": side, "verdict": "matched", "found": {SUITE: {"installed": version}}},
         "checklist": {"digest": CURRENT_DIGEST, "suites": {SUITE: {"items": 40, "added": 4}}}})
-    bundle = store.run_dir(HOST_A, "20261230T211807Z-baseaaaa") / "bundle"
+    bundle = store.run_dir(host, run_id) / "bundle"
     (bundle / "items" / "bluetooth.pairing").mkdir(parents=True, exist_ok=True)
     (bundle / "items" / "bluetooth.pairing" / "run.log").write_text("witness said so\n", encoding="utf-8")
     (bundle / "manifest.json").write_text(json.dumps(
-        {"created": "2026-12-30T21:18:07Z", "status": "finished",
-         "tests": [{"id": name, "status": status} for name, status in verdicts.items()]}), encoding="utf-8")
+        {"created": started.replace(" ", "T"), "status": "finished",
+         "tests": [{"id": "bluetooth.pairing", "status": verdict}]}), encoding="utf-8")
+
+
+def seed(store: Store) -> str:
+    """A campaign with a baseline and two candidate runs - one of which found something and was superseded.
+
+    Three runs, deliberately.  One campaign with one run cannot express acceptance criterion 10, which is about
+    putting the run that found a regression back on the table beside the baseline after the fix lands.
+    """
+    campaign = campaigns.create_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                         checklists=CHECKLISTS)
+    ident = campaign["id"]
     store.save_machine(HOST_A, {"host": HOST_A, "model": "oryp14", "product": "", "vendor": "System76",
                                 "hostname": "lab", "os": "Pop!_OS 26.04", "collected": "2026-12-30T21:18:07+0000"})
-    campaigns.choose_baseline(store, campaign["id"], host=HOST_A, run_id="20261230T211807Z-baseaaaa",
+    _run(store, "20261229T100000Z-baseaaaa", verdict="passed", version="1.12.0~1798041764~26.04~93fdf5e",
+         started="2026-12-29T10:00:00+0000", side="baseline")
+    _run(store, "20261230T080000Z-olderbbb", verdict="failed", version="1.12.0~1798469446~26.04~081599f",
+         started="2026-12-30T08:00:00+0000", side="candidate", campaign=ident)
+    _run(store, "20261230T211807Z-candcccc", verdict="passed", version="1.12.0~1798900000~26.04~aabbccd",
+         started="2026-12-30T21:18:07+0000", side="candidate", campaign=ident)
+    campaigns.choose_baseline(store, ident, host=HOST_A, run_id="20261229T100000Z-baseaaaa",
                               current_digest=CURRENT_DIGEST)
-    return campaign["id"]
+    campaigns.add_candidate(store, ident, host=HOST_A, run_id="20261230T080000Z-olderbbb")
+    campaigns.add_candidate(store, ident, host=HOST_A, run_id="20261230T211807Z-candcccc")
+    return ident
 
 
 class Served:
@@ -123,7 +143,7 @@ class TestTheAddressBar:
 
         with Served() as hub:
             for path in ("/campaigns", f"/campaigns/{hub.campaign}", "/glossary", "/checklists",
-                         "/boxes", "/history", "/runs/20261230T211807Z-baseaaaa"):
+                         "/boxes", "/history", "/runs/20261229T100000Z-baseaaaa"):
                 _status, html = hub.get(path)
                 title = re.search(r"<title>(.*?)</title>", html, flags=re.DOTALL)
                 assert title, f"{path} has no title"
@@ -136,10 +156,48 @@ class TestTheAddressBar:
         with Served() as hub:
             for path in ("/campaigns", f"/campaigns/{hub.campaign}", f"/campaigns/{hub.campaign}/checklist.md",
                          "/glossary", "/checklists", "/checklists/cosmic-settings", "/boxes", "/history",
-                         "/runs/20261230T211807Z-baseaaaa",
+                         "/runs/20261229T100000Z-baseaaaa",
+                         f"/campaigns/{hub.campaign}/compare?run=20261230T080000Z-olderbbb",
+                         f"/history?campaign={hub.campaign}",
                          "/coverage", "/items", "/jobs", "/running", "/start", "/export", "/settings"):
                 status, _html = hub.get(path)
                 assert status == 200, f"{path} answered {status}"
+
+    def test_a_viewing_puts_the_older_run_back_on_the_table_and_says_it_is_a_viewing(self):
+        """Criterion 10 over HTTP: the run that found the regression, beside the baseline, without editing the campaign.
+
+        The campaign's own answer is against its newest run.  A page that swapped the candidate silently would make
+        "the campaign is clean" and "this run found a regression" the same sentence, so the viewing names itself.
+        """
+        with Served() as hub:
+            _status, default = hub.get(f"/campaigns/{hub.campaign}")
+            assert "This is a viewing" not in default, "the campaign's own page is not a viewing"
+            status, html = hub.get(f"/campaigns/{hub.campaign}/compare?run=20261230T080000Z-olderbbb")
+            assert status == 200
+            assert "This is a viewing" in html, "the page says which comparison this is"
+            assert "20261230T080000Z-olderbbb" in html
+            assert "REGRESSION" in html or "regression" in html, "the older run is where the regression shows"
+
+    def test_a_run_that_is_not_part_of_the_campaign_is_refused_on_the_page(self):
+        """A viewing is only honest if a run from somewhere else is turned down instead of silently used."""
+        with Served() as hub:
+            status, html = hub.get(f"/campaigns/{hub.campaign}/compare?run=20261229T100000Z-baseaaaa")
+            assert "cannot go on the candidate side" in html, \
+                "the baseline is already on the table; using it as the other side would compare a run with itself"
+            assert "already on the table" in html, html[:300]
+            status, html = hub.get(f"/campaigns/{hub.campaign}/compare?run=20310101T000000Z-nothing")
+            assert "cannot go on the candidate side" in html and "20261230T080000Z-olderbbb" in html, \
+                "the refusal names the runs this campaign does have, so the next try is not another guess"
+
+    def test_the_history_page_can_be_asked_for_one_campaigns_runs(self):
+        """The campaign says which runs it asked for, and history answers in the same words."""
+        with Served() as hub:
+            status, html = hub.get(f"/history?campaign={hub.campaign}")
+            assert status == 200
+            assert "Filtered to one campaign" in html
+            assert "2 of 3 runs in this store were asked for by that campaign" in html, \
+                "the baseline run was never a candidate, so only the two campaign runs match"
+            assert "20261230T080000Z-olderbbb" in html and "20261230T211807Z-candcccc" in html
 
     def test_the_export_route_returns_the_document_not_a_page_around_it(self):
         """A reviewer pastes this into a pull request, so it arrives as markdown and nothing else."""
@@ -152,10 +210,48 @@ class TestTheAddressBar:
     def test_a_run_addressed_by_its_own_id_lands_on_that_run(self):
         """`/runs/<id>` is how a campaign and a comparison name a run; the address has to resolve."""
         with Served() as hub:
-            status, html = hub.get("/runs/20261230T211807Z-baseaaaa")
-            assert status == 200 and "20261230T211807Z-baseaaaa" in html
+            status, html = hub.get("/runs/20261229T100000Z-baseaaaa")
+            assert status == 200 and "20261229T100000Z-baseaaaa" in html
             status, html = hub.get("/runs/20310101T000000Z-nothing")
             assert "No run with that id" in html, "a missing run says so, and says where to look instead"
+
+    def test_a_campaign_can_make_one_of_its_runs_the_baseline(self):
+        """The choice is posted to the campaign, recorded as a choice, and visible on the campaign page after."""
+        with Served() as hub:
+            status, _html, url = hub.post(f"/campaigns/{hub.campaign}/baseline",
+                                          {"host": HOST_A, "run_id": "20261230T080000Z-olderbbb"})
+            assert status == 200 and "/campaigns/" in url, url
+            record = hub.store.campaign(hub.campaign)
+            assert record["baseline"]["run_id"] == "20261230T080000Z-olderbbb", record["baseline"]
+            assert record["baseline"]["source"] == "picked"
+            assert any("picked" in str(event["text"]) for event in record["events"])
+
+    def test_a_baseline_from_another_checklist_revision_is_refused_on_the_campaign_page(self):
+        """The hub's own revision is what a baseline has to have answered; a different one is refused in words.
+
+        This is decision 11.3 made real: the baseline is the current release version, and a run taken before the
+        checklist changed would put two different documents side by side and call the difference a regression.
+        """
+        with Served() as hub:
+            from hub import campaigns as campaign_records  # noqa: F401 - kept for the reader: the refusal is the
+            # record layer's rule, not the handler's, and the handler only carries the reason back to the page.
+            host, run_id = HOST_A, "20310101T000000Z-stale"
+            hub.store.save_run(host, run_id, {
+                "host": host, "run_id": run_id, "suite": SUITE, "run_status": "finished",
+                "started": "2031-01-01T00:00:00+0000",
+                "build": {"side": "baseline", "verdict": "matched",
+                          "found": {SUITE: {"installed": "1.0.0~1~26.04~deadbee"}}},
+                "checklist": {"digest": "0" * 12, "suites": {SUITE: {"items": 40}}}})
+            bundle = hub.store.run_dir(host, run_id) / "bundle"
+            bundle.mkdir(parents=True, exist_ok=True)
+            (bundle / "manifest.json").write_text(json.dumps({"status": "finished", "tests": []}),
+                                                  encoding="utf-8")
+            status, html, _url = hub.post(f"/campaigns/{hub.campaign}/baseline",
+                                          {"host": host, "run_id": run_id})
+            assert status == 400, status
+            assert "cannot be this campaign" in html
+            assert "000000000000" in html, "the two revisions are both named, so the reason is checkable"
+            assert hub.store.campaign(hub.campaign)["baseline"]["run_id"] != run_id, "a refusal changes nothing"
 
 
 class TestPostingACampaign:
