@@ -393,11 +393,13 @@ class TestManualSessionsOverHttp:
                 "the campaign's own record of this session says the capture did not happen"
 
     def test_every_form_on_the_session_page_posts_to_a_real_url(self):
-        """The old manual page's defect, pinned so it cannot come back: a form whose action the page never filled in.
+        """A form whose action the page never filled in, pinned where it was actually found.
 
-        `render.py` once built a form action out of a template string that was never substituted, so the button
-        posted to a literal and the hub answered 404 - the page looked used and nothing was ever recorded.  Checking
-        the rendered actions is cheap and catches that whole class, including an unescaped brace left behind.
+        The bug was this slice's own: `session_page` built its "end this session" form out of a string that was never
+        substituted, so the button posted to a literal `/sessions/{esc(str(session.get("id")))}/end` and the hub
+        answered 404 - and the page still looked used, because everything above the form was real.  Checking the
+        rendered actions rather than the source catches that class wherever it appears: an un-substituted brace or an
+        id that belongs to somebody else both fail here, on the page a browser would have posted.
         """
         with Served() as hub:
             session_id = self.open_session(hub, "baseline")

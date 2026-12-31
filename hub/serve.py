@@ -627,9 +627,10 @@ class Handler(BaseHTTPRequestHandler):
     def _session_record(self, session_id: str, fields: dict[str, str]) -> None:
         """File what a person reported about one or more lines, and show them the receipt.
 
-        No redirect here, for the reason the old manual form got wrong: a redirect that happens whether or not
-        anything was stored is how a form starts lying.  The page comes back with the words `hub.manual.record`
-        wrote, including the rows it refused.
+        The session page is rendered back rather than redirected to, because the answer to "did the row I just typed
+        land, and under which word?" is the whole point of submitting it.  A redirect would drop the notice, and a
+        notice that only appears when something went wrong is the shape that lets a refused verdict look like an
+        accepted one.
         """
         outcome = sessions.record(self.hub.store, session_id, fields)
         self._page(render.session_page(
