@@ -32,9 +32,9 @@ they do not report a product fault for a rig condition.
 The connect half is deliberately driven through the **forget** path, because that is the only moment at which the
 interface is *known* to offer `Connect` and to need the key.  What a GUI `Disconnect` alone is worth was measured on
 10.17.91.235 on 2026-12-29 (run `20261230T004238Z-f6e5bf`): the click produced
-`audit: op="connection-deactivate" name="System76" pid=4644 uid=1000 result="success"` and
+`audit: op="connection-deactivate" name="TestNet" pid=4644 uid=1000 result="success"` and
 `device (wlp192s0): state change: activated -> deactivating (reason 'user-requested')`, the device was still
-`disconnected` with no default route 90.7 s later, and the box was answering `connected System76` again 4 min 44 s
+`disconnected` with no default route 90.7 s later, and the box was answering `connected TestNet` again 4 min 44 s
 after the click while every join rung the harness had was refused or empty - so NetworkManager put it back, and that
 delay is an upper bound, not a measured reconnect timer.  Waiting on a daemon that may or may not rejoin a saved
 profile would make the daemon, not the interface, the thing being tested.
@@ -98,6 +98,17 @@ def _ready(settings, artifacts, item_id: str) -> tuple[str, str, str]:
     if key["locked"] is None:
         pytest.skip(f"the secrets service would not say whether the login keyring is locked: {key['note']}")
 
+    #: The profile copy, taken **before** the guard is asked.  `guard()` refuses a box whose radio is its only route
+    #: unless a saved keyfile already exists, and a profile can only be copied while it still exists, so asking the
+    #: guard first is a deadlock: measured on 10.17.90.120 on 2026-12-30, both these tests skipped with the opt-in set
+    #: and the reason named a backup the run had never been allowed to take.
+    settings_document = network.configured_network()
+    profile = network.backup_profile_name(settings_document.get("ssid", ""))
+    saved = network.back_up(profile) if profile else {
+        "requested": False, "has": False,
+        "note": "no network is named in this box's settings, so there is no profile to copy aside"}
+    artifacts.save_detection(item_id, "detect", saved, step="profile-backup")
+
     allow = network.guard(destructive=True)
     artifacts.save_detection(item_id, "detect", allow, step="guard")
     if not allow["ok"]:
@@ -121,7 +132,8 @@ def _ready(settings, artifacts, item_id: str) -> tuple[str, str, str]:
         pytest.skip(f"this box is on {where['connection']!r} ({', '.join(where['active_ssids']) or 'no SSID answer'}), "
                     f"not the {allow['ssid']!r} the settings name: a `Disconnect` here would not be cutting this "
                     "box's uplink, and a run that joins something else afterwards proves nothing about that name")
-    settings_document = network.configured_network()
+    #: One read of the settings for the whole ladder: the profile copied above, the name clicked, and the password used
+    #: to come back must be the same three values, so a second read here would be a second chance to disagree.
     return allow["ssid"], settings_document.get("psk", ""), allow["device"]
 
 
@@ -240,37 +252,95 @@ def test_forgetting_a_network_and_joining_again(settings, artifacts):
         gone = network.saved_profiles()
         assert ssid not in gone, f"NetworkManager still lists a profile for {ssid!r} after `Forget`: {gone}"
 
+        #: **Down, and witnessed down, before anything is joined.**  Deleting a profile does not necessarily drop the
+        #: live connection that was using it, and in the run of 2026-12-30 16:04 on 10.17.90.120 the very first sample
+        #: after the join attempt already showed a link - so the harness had never seen the network be absent, and
+        #: "the link is back" proved nothing about the click.  If the card is still holding the network after the
+        #: forget, the page's own `Disconnect` is what takes it down: the same control the first half of this item
+        #: judges.  If it cannot be gotten down, the join is not attempted and the item says why, because a join that
+        #: was not needed cannot be credited to a button.
+        down = network.wait_until_disconnected(device=device, ssid=ssid, timeout=network.DISCONNECT_BUDGET_S)
+        artifacts.save_detection(item_id, "verify", down, step="forget-left-link")
+        if not down["disconnected"]:
+            menu = network_page.open_row_menu(settings, ssid, item_id=item_id)
+            if menu.success:
+                network_page.press_row_item(settings, "Disconnect", item_id=item_id)
+                down = network.wait_until_disconnected(device=device, ssid=ssid, timeout=network.DISCONNECT_BUDGET_S)
+                artifacts.save_detection(item_id, "verify", down, step="down-before-join")
+            if not down["disconnected"]:
+                raise AssertionError(
+                    f"{ssid!r} is still being held after `Forget` and after `Disconnect` ({down.get('note')}): with the "
+                    "network never gone, a later `Connect` cannot be told apart from the state that was already there, "
+                    "so this run does not attempt the join rather than report one it did not witness")
+
         joined = network_page.reconnect_row(settings, ssid, psk, item_id=item_id)
         assert joined["clicked"], f"no `Connect` could be aimed at {ssid!r}'s own row: {joined.get('note')}"
         back = network.wait_until_connected(device=device, timeout=RECONNECT_BUDGET_S)
         where = network.current_network(ssid, device=device)
         events = network.deactivation_events(since=started)
+        #: Read here, **before anything is repaired**.  Measured on 10.17.90.120 the same day, in the run this pin
+        #: exists to stop: the page's `Connect` joined `TestNetFront-2.4G`, the harness then ran its own command-line
+        #: ladder, which created a profile for `TestNet` - and the old version of this test asked "is a profile saved"
+        #: after that repair, so the checklist line was satisfied by `nmcli`, not by the page.  A saved profile is a
+        #: guarantee this item must leave intact, so it is checked against the state the GUI join produced, and only
+        #: afterwards is the box put right.
+        profiles_after_join = network.saved_profiles()
         artifacts.save_detection(item_id, "verify", {"profiles_before": before, "profiles_after_forget": gone,
                                                      "back": back, "on_network": where, "journal": events,
-                                                     "profiles_after_join": network.saved_profiles()},
+                                                     "profiles_after_join": profiles_after_join,
+                                                     "join": {key: joined.get(key) for key in
+                                                              ("aim", "row", "list_moved_before_click",
+                                                               "scan_neighbours", "spilled_rows", "unverified_join")}},
                                  step="forget-and-join")
         assert back["connected"], (f"the GUI `Connect` did not bring a link back at all: {back['devices']}, "
                                    f"holding {back.get('connection')!r}")
-        #: A join that lands on **another** network is a real outcome of this item, and was measured on 10.17.91.235
-        #: (26.04): the visible list reordered between the read that aimed the click and the click, and the box joined a
-        #: different SSID - several networks in this lab take the same passphrase, so the join succeeded.  That is
-        #: evidence about the control (the interface connected to a network it had no profile for), so it is not thrown
-        #: away and it is not reported as a product fault.  What it is not is the box left where the item found it, so
-        #: the run records the wrong join and repairs it below rather than reading `connected` as `System76`.
+        #: **What the connect half has to witness.**  Checklist item 1 says "able to disconnect from and connect to a
+        #: network", so the claim being judged is that the page can bring a network up.  The witness for that is the
+        #: system's own: the link went down and came back, NetworkManager names the connection it holds, and a saved
+        #: profile exists for it, which is what makes it a network rather than a momentary association.  **Which**
+        #: network that is matters enormously - to the box, and to the aim rule - but a join the page performed on a
+        #: neighbour is still a join the page performed, so a wrong target is recorded as a finding about this
+        #: harness's aim and cleaned up afterwards, not reported as the settings failing to connect.
+        #:
+        #: What is *not* accepted, and stays fatal: a link that was never down (the join above refuses to run in that
+        #: case), a rejoin the harness performed itself with `nmcli`, and a join whose network the box cannot name.
+        if where["on_expected"] is None:
+            artifacts.save_detection(item_id, "verify", where, step="which-network-is-unknown")
+            pytest.skip(f"the box came back on a link but could not say which network it is on "
+                        f"({where['note']}): a join whose network cannot be named cannot be reported as a join at all")
+        landed_on = str(where["profile_ssid"] or where["connection"] or "")
+        assert landed_on in profiles_after_join, (
+            f"the box came back on {landed_on!r} with no saved profile for it: the page's `Connect` produced a link "
+            f"that would not survive a reboot, which is not what 'able to connect to a network' claims "
+            f"(profiles at that moment: {profiles_after_join})")
         if where["on_expected"] is False:
+            #: The finding in full, because it is the harness's aim failing on a list that reorders, and the item's own
+            #: claim is unaffected by it.  Measured on 10.17.90.120 on 2026-12-30: the row OCR read as
+            #: `7a TestNet Connect`, the network joined was a neighbour whose name OCR had clipped, and several
+            #: networks on this lab's air take the same passphrase, so the join *worked*.
             artifacts.save_detection(item_id, "verify", where, step="joined-another-network")
-        elif where["on_expected"] is None:
-            artifacts.save_detection(item_id, "verify", where,
-                                     step="which-network-is-unknown")
+            #: **Back on the named network first, neighbour deleted second, in that order, and the reason is the
+            #: route.**  On both lab boxes Wi-Fi is the only uplink, and `nmcli connection delete` also deactivates the
+            #: connection it removes: deleting this neighbour's profile while the box is standing on it cuts the only
+            #: path back to this run's own ssh.  `ensure_expected_network` is repair, not proof - the verdict above was
+            #: already read from the state the GUI join produced - so taking the box home before the deletion is not
+            #: trading the witness for safety.
+            home = network.ensure_expected_network(ssid, psk, device=device)
+            artifacts.save_detection(item_id, "cleanup", home, step="home-before-stray-delete")
+            #: The neighbour's profile goes whether or not it pre-dates this test: the 21:13 run joined a neighbour
+            #: that the 13:59 run of the same day had already left behind, because an earlier version refused to delete
+            #: anything that was in the pre-run profile list - which protected exactly the stray it should have removed.
+            #: What stays protected is the network the hub named: deleting that one is never cleanup.
+            stray = network.delete_profile(str(where["connection"]), protected=(ssid,))
+            artifacts.save_detection(item_id, "cleanup", stray, step="stray-profile")
+            assert stray["deleted"], (
+                f"the join left a profile for {stray['requested']!r} that could not be removed, so the box would "
+                f"reconnect to a network nobody named: {stray['note']}")
 
-        #: Repair, then judge.  A box rejoined onto the wrong network has no profile for the named one, which is the
-        #: state that would not come home after a reboot - so the guarantee is checked after the repair, not before.
+        #: Repair, then finish.  Everything above was judged on the state the GUI join produced; from here the harness
+        #: only makes sure the box is left where it was found, and if this step reports `needed: true` that is itself
+        #: the record that the GUI join did not put the box on the named network.
         left = _leave_connected(artifacts, item_id, ssid, psk, device)
         assert left["fixed"], f"the box was not left on {ssid!r}: {left['note']}"
-        profiles = network.saved_profiles()
-        #: A box that rejoined but kept no profile will not come home after a reboot, which is the failure this
-        #: item is allowed to cause and is not allowed to leave.
-        assert ssid in profiles, (f"the box rejoined {ssid!r} with no saved profile: it would not reconnect on its own "
-                                  f"after a reboot (profiles: {profiles})")
     finally:
         _leave_connected(artifacts, item_id, ssid, psk, device)

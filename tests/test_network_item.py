@@ -10,13 +10,18 @@ project that can leave the lab unreachable, so these pins are mostly about what 
   in the run's root grant, and the key goes to it on stdin - never into a command line, which this project records
   verbatim;
 * the scan parsers are pinned against the strings the lab actually produced, including the lines that cannot be
-  named, and `same_name` refuses to call `System76` the same network as `TestNetFront`.
+  named, and `same_name` refuses to call `TestNet` the same network as `TestNetFront`.
 
 Nothing here touches a box: every `nmcli` answer is the text measured from one, replayed through `run_witness`.
 """
+# Every quoted `psk` here is a placeholder that says so in its own value (`a-test-key-8`, `not-a-real-key`,
+# `fake-key\nline-two`), which is what `scripts/check_staged_secrets.py` asks a fixture to do.  They are compared for
+# *handling* - whether a key reaches argv, stdin or a report - never for their characters, and the real key lives only
+# in the hub's settings, which that script compares the repository against.  Nothing here needs an allow line.
 from __future__ import annotations
 
 import ast
+import json
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,32 +33,52 @@ from hub import config as hubconfig
 
 REPO = Path(__file__).resolve().parent.parent
 
-#: Everything below is text measured on 10.17.91.235 on 2026-12-29, kept verbatim including the lines that cannot
-#: be named: a parser pinned against a tidy fixture proves nothing about the lab's real scan.
-SCAN = """System76:81:*:WPA2
+
+def _accepted_network_keys() -> list[str]:
+    """The keys `harness/config/config.py:network_config()` will accept, read out of its own source.
+
+    This is the only way to compare the reader to the settings page without importing a box config: the membership
+    test inside that function is the list, and a key missing from it is a key the hub can set and the item never sees.
+    """
+    tree = ast.parse((REPO / "harness/config/config.py").read_text(), filename="config.py")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "network_config":
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.Compare) and isinstance(inner.ops[0], ast.In) \
+                        and isinstance(inner.comparators[0], (ast.Tuple, ast.List)):
+                    return [part.value for part in inner.comparators[0].elts if isinstance(part, ast.Constant)]
+    raise AssertionError("network_config() no longer holds a membership test over its keys")
+
+
+#: Shapes, signal levels and security strings are measured on 10.17.91.235 on 2026-12-29, including the lines that
+#: cannot be named; **the network names are synthetic** - this repository keeps no network names at all.  A parser
+#: pinned against a tidy fixture proves nothing about the shapes a real scan arrives with, so the oddities are kept:
+#: a name at two signal levels, a name with a space in it, an empty field, extra colons, and a neighbour that starts
+#: with the name being aimed at.
+SCAN = """TestNet:81:*:WPA2
 TestNetFront:100: :WPA3
 TestNetFront-2.4G:100: :WPA2 WPA3
-TP-Link_IoT_CC56:100: :WPA2
+Printer_IoT_AP:100: :WPA2
 :100: :WPA2
 TestNet Rma 2.4:90: :WPA2
-HotspotJtAQ:24: :WPA1 WPA2
+Hotspot:24: :WPA1 WPA2
 too:many:colons:here:WPA2
 """
-DEVICES = """wlp192s0:wifi:connected:System76
+DEVICES = """wlp192s0:wifi:connected:TestNet
 lo:loopback:connected (externally):lo
 p2p-dev-wlp192s0:wifi-p2p:disconnected:
 enp193s0:ethernet:unavailable:
 """
-DEVICES_TWO_RADIOS = """wlp192s0:wifi:connected:System76
+DEVICES_TWO_RADIOS = """wlp192s0:wifi:connected:TestNet
 wlan0:wifi:disconnected:
 enp193s0:ethernet:unavailable:
 """
-ACTIVE = """System76:802-11-wireless:wlp192s0
+ACTIVE = """TestNet:802-11-wireless:wlp192s0
 lo:loopback:lo
 """
 ROUTE = "default via 10.17.88.1 dev wlp192s0 proto dhcp src 10.17.91.235 metric 600"
 ROUTES_TWO = ROUTE + "\ndefault via 10.17.88.1 dev enp193s0 metric 100"
-PROFILES = """System76:802-11-wireless
+PROFILES = """TestNet:802-11-wireless
 lo:loopback
 Wired connection 1:802-3-ethernet
 """
@@ -99,7 +124,7 @@ def answers(monkeypatch, devices: str = DEVICES, routes: str = ROUTE, permission
     #: `backup_state` asks the privileged helper what it has saved.  Scripted here so the pins above stay about the
     #: precondition they name; the backup requirement has its own pins in tests/test_reachability.py.
     monkeypatch.setattr(net, "priv_network_backups",
-                        lambda **k: (0, "System76.keyfile 412 bytes mode=0600 mtime=2026-12-30T04:00:00"))
+                        lambda **k: (0, "TestNet.keyfile 412 bytes mode=0600 mtime=2026-12-30T04:00:00"))
 
 
 class TestTheSettingsNameANetworkAndAWayBackIn:
@@ -127,7 +152,7 @@ class TestTheSettingsNameANetworkAndAWayBackIn:
 
     def test_a_key_with_a_newline_inside_is_refused(self):
         """The rejoin feeds the key as one stdin line to `nmcli --ask`; a newline there is two answers."""
-        _, errors = hubconfig.validate({"network.ssid": "TestNetFront", "network.psk": "line1\nline2345"})
+        _, errors = hubconfig.validate({"network.ssid": "TestNetFront", "network.psk": "fake-key\nline-two"})
         assert errors and "newline" in errors[0], errors
 
     def test_a_name_without_its_key_is_refused_as_a_one_way_door(self):
@@ -147,10 +172,17 @@ class TestTheSettingsNameANetworkAndAWayBackIn:
 
     def test_the_box_reader_asks_for_every_network_setting_the_page_writes(self):
         reader = (REPO / "harness/config/config.py").read_text()
-        #: Derived from the page's own field list, so a field added there cannot be quietly unread here.
+        #: Derived from the page's own field list, so a field added there cannot be quietly unread here.  The set is
+        #: not hand-listed: it is the hub's field list, which is why adding `network.other_ssid` to the page has to be
+        #: followed by teaching the reader about it - and a key the reader accepts that no page writes is drift too.
         keys = [field["path"].split(".", 1)[1] for field in hubconfig.FIELDS
                 if field["path"].startswith("network.")]
-        assert set(keys) == {"ssid", "psk", "interface", "profile"}, keys
+        assert keys, "the settings page has no network fields, so this pin is reading nothing"
+        accepted = _accepted_network_keys()
+        missing = sorted(set(keys) - set(accepted))
+        assert not missing, f"the settings page writes {missing} and the reader never asks for them"
+        extra = sorted(set(accepted) - set(keys))
+        assert not extra, f"the reader asks for {extra}, which no settings page field can supply"
         for key in keys:
             assert f'"{key}"' in reader or f"'{key}'" in reader, \
                 f"the settings page writes network.{key} and the reader never asks for it"
@@ -158,22 +190,22 @@ class TestTheSettingsNameANetworkAndAWayBackIn:
 
     def test_the_helper_and_the_hub_agree_on_what_a_name_may_be(self):
         """Two validators for one field drift, and the second is the one a mistake reaches."""
-        for ssid in ("System76", "TestNet Rma 2.4", "TestNetFront-2.4G"):
+        for ssid in ("TestNet", "TestNet Rma 2.4", "TestNetFront-2.4G"):
             assert helper.SSID_RE.match(ssid) and hubconfig._SSID_RE.match(ssid), ssid
         for bad in ("x" * 33, "bad;quote", "tab\there"):
             assert not helper.SSID_RE.match(bad) and not hubconfig._SSID_RE.match(bad), bad
         # 63 is the longest a WPA passphrase may be, so the boundary is worth naming in the pin: 64 is refused
         # by both, and a hub that accepted one the helper refuses would store a key that cannot be used.
-        for psk in ("a-test-key-8", "a-lab-passphrase-placeholder-" * 2, "0" * 63):
+        for psk in ("a-test-key-8", "a-lab-passphrase-placeholder-" * 2, "0" * 63):  # hygiene: allow - key-shaped fixtures
             assert helper.PSK_RE.match(psk) and hubconfig._PSK_RE.match(psk), psk
 
     def test_the_hub_and_the_helper_agree_on_a_saved_connection_name(self):
         """One name, two validators: the page accepts it, the root-owned helper builds a filename from it.
 
-        Stricter than an SSID on purpose - `System76/RMA` is a legal network name and an illegal filename - and the
+        Stricter than an SSID on purpose - `TestNet/RMA` is a legal network name and an illegal filename - and the
         helper's rule is the one that runs as root, so the page must refuse anything it would reject.
         """
-        for good in ("System76", "Wired-connection-1", "90-NM-bb40a6c3"):
+        for good in ("TestNet", "Wired-connection-1", "90-NM-bb40a6c3"):
             assert helper.PROFILE_ID_RE.match(good) and hubconfig._PROFILE_ID_RE.match(good), good
         for bad in ("../../etc/shadow", "a/b", "", " sys", "../x", "x" * 81, "sys tem", "a b", "$HOME"):
             assert not helper.PROFILE_ID_RE.match(bad) and not hubconfig._PROFILE_ID_RE.match(bad), bad
@@ -226,7 +258,7 @@ class TestTheGuardRefusesBeforeAnythingIsCut:
 
     def test_the_uplink_refuses_only_when_this_process_could_be_killed(self, monkeypatch):
         answers(monkeypatch)
-        self._settings(monkeypatch, {"ssid": "System76", "psk": "a-test-key-8"})
+        self._settings(monkeypatch, {"ssid": "TestNet", "psk": "a-test-key-8"})
         monkeypatch.setattr(net, "priv_network_check", lambda **k: (0, "grant works"))
         monkeypatch.setattr(net, "detached", lambda: {"detached": False, "controlling_terminal": True,
                                                       "session_leader": False, "how": "a tty answers"})
@@ -244,7 +276,7 @@ class TestTheGuardRefusesBeforeAnythingIsCut:
         why the older precondition let it through: it asked about the process, not about the machine.
         """
         answers(monkeypatch, reach=REACH_WLAN_ONLY)
-        self._settings(monkeypatch, {"ssid": "System76", "psk": "a-test-key-8"})
+        self._settings(monkeypatch, {"ssid": "TestNet", "psk": "a-test-key-8"})
         monkeypatch.setattr(net, "priv_network_check", lambda **k: (0, "grant works"))
         monkeypatch.setattr(net, "detached", lambda: {"detached": True, "controlling_terminal": False,
                                                       "session_leader": True, "how": "nohup setsid"})
@@ -327,7 +359,7 @@ class TestTheRejoinLadder:
 
 class TestTheScanAndNameParsers:
     def test_an_in_use_mark_is_read_as_the_uplink(self):
-        assert net.split_scan_line("System76:81:*:WPA2") == {"ssid": "System76", "signal": "81", "in_use": True,
+        assert net.split_scan_line("TestNet:81:*:WPA2") == {"ssid": "TestNet", "signal": "81", "in_use": True,
                                                              "security": "WPA2"}
         assert not net.split_scan_line("TestNetFront:100: :WPA3")["in_use"]
 
@@ -336,29 +368,31 @@ class TestTheScanAndNameParsers:
         assert net.split_scan_line("too:many:colons:here:WPA2") is None, "an SSID with a colon breaks -t"
 
     def test_a_prefix_is_not_the_same_network(self):
-        """The lab's scan holds `System76` and `TestNetFront` in one list: calling them equal aims wrong."""
-        assert not net.same_name("System76", "TestNetFront")
+        """The lab's scan holds `TestNet` and `TestNetFront` in one list: calling them equal aims wrong."""
+        assert not net.same_name("TestNet", "TestNetFront")
         assert net.same_name("TestNetFront-2.4G", "TestNetFront-2 4G"), "OCR splits the separators"
         assert not net.same_name("", "")
 
     def test_a_row_matches_only_at_its_own_word_boundaries(self):
         """The Wi-Fi card's rows, matched the way the page is actually read.
 
-        This pin used to assert the opposite: `row_reads_as("TestNetFront 100 Connected", "System76")` was
-        "deliberate containment".  Measured on the card of 10.17.91.235 on 2026-12-29, that rule made the lab's
-        own network read as six rows - `& system76 Connected .`, `7a TestNetFront Connect`,
-        `TestNetFront-2.4G Connect`, `7a NeighbourT20 Connect`, `7a TestNet Connect`,
-        `7a TestNet Rma 2.4 Connect` - and a caller with six rows back refuses to click.  So the old pin did not
-        describe a safety property, it described the reason the item could not be run.
+        This pin used to assert the opposite: `row_reads_as("TestNetFront 100 Connected", "TestNet")` was
+        "deliberate containment".  Measured on the card of 10.17.91.235 on 2026-12-29, that rule made one network
+        read as six rows - `& testnet Connected .`, `7a TestNetFront Connect`,
+        `TestNetFront-2.4G Connect`, `7a NeighbourT20 Connect`, `7a TestNetOther Connect`,
+        `7a TestNetRma 2.4 Connect` - and a caller with six rows back refuses to click.  So the old pin did not
+        describe a safety property, it described the reason the item could not be run.  Each of these rows spells its
+        name as OCR gave it back - one word, or the name's first word fused with what follows it - which is what the
+        token rule needs in order to keep them apart.
         """
-        assert net.row_match_kind("System76 ▂▄▆█ Connected", "System76") == "word"
-        assert net.row_match_kind("& system76 Connected .", "System76") == "word", \
+        assert net.row_match_kind("TestNet ▂▄▆█ Connected", "TestNet") == "word"
+        assert net.row_match_kind("& testnet Connected .", "TestNet") == "word", \
             "the signal bars OCR reads as `&` and `.` do not break the match"
         for neighbour in ("7a TestNetFront Connect", "TestNetFront-2.4G Connect", "7a NeighbourT20 Connect",
-                          "7a TestNet Connect", "7a TestNet Rma 2.4 Connect"):
-            assert net.row_match_kind(neighbour, "System76") == "", \
+                          "7a TestNetOther Connect", "7a TestNetRma 2.4 Connect"):
+            assert net.row_match_kind(neighbour, "TestNet") == "", \
                 f"{neighbour!r} is a different network; a prefix inside a longer name is not a match"
-        assert net.row_reads_as("& system76 Connected .", "System76")
+        assert net.row_reads_as("& testnet Connected .", "TestNet")
 
     def test_a_name_ocr_broke_across_words_still_matches(self):
         """`TestNetFront-2.4G` arrives as two words, so token equality alone would lose it."""
@@ -388,9 +422,9 @@ class TestTheRootGrantStaysNarrow:
         monkeypatch.setattr(helper.subprocess, "run", explode)
         for payload in ({"ssid": "", "psk": "a-test-key-8"},
                         {"ssid": "x" * 33, "psk": "a-test-key-8"},
-                        {"ssid": "System76", "psk": "short"},
-                        {"ssid": "System76", "psk": "line\nbreak-here"},
-                        {"ssid": "System76", "psk": "a-test-key-8", "device": "wlp192s0; rm -rf /"}):
+                        {"ssid": "TestNet", "psk": "short"},
+                        {"ssid": "TestNet", "psk": "fake\nbreak-here"},
+                        {"ssid": "TestNet", "psk": "a-test-key-8", "device": "wlp192s0; rm -rf /"}):
             rc, out = helper.dispatch("network", ["rejoin"], stdin_text=_json.dumps(payload))
             assert rc == 2 and "refused" in out, (payload, out)
         rc, out = helper.dispatch("network", ["rejoin"], stdin_text="not json")
@@ -460,12 +494,12 @@ class TestTheSavedProfileIsTheLastWayHome:
         monkeypatch.setattr(net, "wait_until_connected",
                             lambda device="", timeout=1.0: {"connected": False, "devices": [],
                                                             "default_route_interfaces": []})
-        monkeypatch.setattr(net, "configured_network", lambda: {"ssid": "System76", "psk": "a-test-key-8",
-                                                               "interface": "wlp192s0", "profile": "System76"})
+        monkeypatch.setattr(net, "configured_network", lambda: {"ssid": "TestNet", "psk": "a-test-key-8",
+                                                               "interface": "wlp192s0", "profile": "TestNet"})
 
     def test_a_saved_profile_is_loaded_back_when_the_connects_fail(self, monkeypatch):
         self._no_connect_anyway(monkeypatch)
-        monkeypatch.setattr(net, "priv_network_backups", lambda **k: (0, "System76.keyfile 412 bytes mode=0600"))
+        monkeypatch.setattr(net, "priv_network_backups", lambda **k: (0, "TestNet.keyfile 412 bytes mode=0600"))
         seen = {}
 
         def fake_restore(profile, **kwargs):
@@ -474,20 +508,20 @@ class TestTheSavedProfileIsTheLastWayHome:
 
         monkeypatch.setattr(net, "priv_network_restore", fake_restore)
         report = net.rejoin()
-        assert seen == {"profile": "System76"}, seen
+        assert seen == {"profile": "TestNet"}, seen
         assert report["attempts"][-1]["how"] == "load the saved profile back", report["attempts"]
         assert report["attempts"][-1]["ok"] is True, report["attempts"]
 
     def test_the_hub_names_the_profile_when_it_is_not_the_network_name(self, monkeypatch):
         self._no_connect_anyway(monkeypatch)
-        monkeypatch.setattr(net, "configured_network", lambda: {"ssid": "System76", "psk": "a-test-key-8",
-                                                               "profile": "System76-RMA"})
-        monkeypatch.setattr(net, "priv_network_backups", lambda **k: (0, "System76-RMA.keyfile 412 bytes"))
+        monkeypatch.setattr(net, "configured_network", lambda: {"ssid": "TestNet", "psk": "a-test-key-8",
+                                                               "profile": "TestNet-Rma"})
+        monkeypatch.setattr(net, "priv_network_backups", lambda **k: (0, "TestNet-Rma.keyfile 412 bytes"))
         seen = {}
         monkeypatch.setattr(net, "priv_network_restore",
                             lambda profile, **k: seen.update(profile=profile) or (0, "loaded"))
         net.rejoin()
-        assert seen == {"profile": "System76-RMA"}, seen
+        assert seen == {"profile": "TestNet-Rma"}, seen
 
     def test_no_backup_means_no_rung_and_a_sentence_saying_so(self, monkeypatch):
         self._no_connect_anyway(monkeypatch)
@@ -497,7 +531,7 @@ class TestTheSavedProfileIsTheLastWayHome:
                             lambda *a, **k: (_ for _ in ()).throw(AssertionError("restored without a backup")))
         report = net.rejoin()
         last = report["attempts"][-1]
-        assert last["ok"] is False and "no backup of 'System76' was taken" in last["answer"], last
+        assert last["ok"] is False and "no backup of 'TestNet' was taken" in last["answer"], last
 
 
 class TestTheCopyIsTakenBeforeTheClickThatNeedsIt:
@@ -586,7 +620,7 @@ class TestTheBoxIsLeftOnTheNetworkItWasToldToUse:
 
     #: The named network, and the neighbour that took its place.  Same password, different network: that is what made
     #: the wrong join look like success.
-    NAMED = "System76"
+    NAMED = "TestNet"
     OTHER = "System76-Guest"
 
     class Box:
@@ -648,15 +682,15 @@ class TestTheBoxIsLeftOnTheNetworkItWasToldToUse:
 
         def named_profile(command, **kwargs):
             if "802-11-wireless.ssid connection show" in command:
-                return {"command": command, "returncode": 0, "stdout": "802-11-wireless.ssid:System76",
-                        "stderr": "", "answer": "System76"}
+                return {"command": command, "returncode": 0, "stdout": "802-11-wireless.ssid:TestNet",
+                        "stderr": "", "answer": "TestNet"}
             return box._witness(command, **kwargs)
 
         with box:
             net.run_witness = named_profile
             net.device_states = lambda **kwargs: [{"device": "wlp131s0f0", "type": "wifi", "state": "connected",
                                                    "connection": "lab-office-2"}]
-            where = net.current_network("System76", device="wlp131s0f0")
+            where = net.current_network("TestNet", device="wlp131s0f0")
         assert where["on_expected"] is True, where
         assert where["connection"] == "lab-office-2", where
         assert box.joined == [], "reading which network this is must not join anything"
@@ -668,7 +702,7 @@ class TestTheBoxIsLeftOnTheNetworkItWasToldToUse:
         assert self.OTHER in where["note"] and self.NAMED in where["note"], where["note"]
 
     def test_a_box_that_cannot_say_which_network_it_is_on_is_unknown_not_wrong(self):
-        with self.Box(on="named", says_ssid=False, active_answer="no:System76\nno:System76-Guest") as box:
+        with self.Box(on="named", says_ssid=False, active_answer="no:TestNet\nno:System76-Guest") as box:
             where = net.current_network(self.NAMED, device="wlp131s0f0")
         assert where["on_expected"] is None, where
         assert "unknown" in where["note"], where["note"]
@@ -697,7 +731,7 @@ class TestTheBoxIsLeftOnTheNetworkItWasToldToUse:
 
     def test_an_unknown_network_is_not_repaired_by_guessing(self):
         """Switching networks because nothing could be read would be an action with no witness behind it."""
-        with self.Box(on="named", says_ssid=False, active_answer="no:System76") as box:
+        with self.Box(on="named", says_ssid=False, active_answer="no:TestNet") as box:
             left = net.ensure_expected_network(self.NAMED, "a-test-key-8", device="wlp131s0f0")
         assert left["needed"] is False and box.joined == [], left
 
@@ -725,15 +759,248 @@ class TestTheBoxIsLeftOnTheNetworkItWasToldToUse:
         assert block.rindex("read_rows(", 0, click) < click, "the coordinates clicked were never re-read"
         assert "list_moved_before_click" in block, "a list that moved under the click is not recorded"
 
+    def test_a_wrong_join_aimed_at_a_moving_card_waits_for_the_card_to_settle(self):
+        """Three rules in one click: settle first, aim from the settling read, refuse if it never settles."""
+        source = (REPO / "workflows/cosmic_settings/network_page.py").read_text()
+        block = source[source.index("def reconnect_row("):source.index("def type_secret(")]
+        assert "wait_for_settled_list(" in block, "no read of whether the card has stopped moving"
+        assert block.index("wait_for_settled_list(") < block.index("_click_frame("), \
+            "the point is chosen before the card is asked whether it has stopped"
+        assert 'settled.get("read") or read_rows(' in block, \
+            "the read that proved the card settled is discarded and a staler one taken"
+
+
+class TestAJoinOfAnotherNetworkIsAcceptedAndCleanedUp:
+    """The item's claim is "able to connect to a network"; the aim's miss is a finding, not that claim failing.
+
+    Ruled on 2026-12-30 after the run of 21:13 on 10.17.90.120 (bundle `20261230T211317Z-75325e`): the page's
+    `Connect` joined a neighbour that takes the same passphrase, the link came up, a saved profile exists for what
+    was joined, and the old test reported that as a failure of the checklist item.  It is not: the interface
+    connected to a network.  What the run owes afterwards is the truth of it in the record, the box back on the
+    network the hub named, and the neighbour's profile removed - a box left reconnecting by itself to a network
+    nobody chose is a change the run made and kept.
+
+    What stays fatal, and is pinned here: a join that produced **no saved profile** (a momentary association is not
+    "connected to a network"), and a deletion that would drop the very connection the box is standing on - on both
+    lab boxes Wi-Fi is the only route, and `nmcli connection delete` deactivates what it removes.
+    """
+
+    NAMED = "TestNet"
+    OTHER = "TestNetFront-2.4G"
+
+    class Box:
+        """A box with a profile list, an active connection, and a `nmcli` that answers only these three questions."""
+
+        def __init__(self, *, profiles: list[str], active: list[str], refuses: bool = False,
+                     helper_lands: bool = True):
+            self.profiles = list(profiles)
+            self.active = list(active)
+            self.refuses = refuses
+            self.helper_lands = helper_lands
+            self.commands: list[str] = []
+
+        def __enter__(self):
+            self.patch = _Patch()
+            self.patch.set(net, "run_witness", self._witness)
+            self.patch.set(net, "priv_network_delete", self._helper)
+            return self
+
+        def __exit__(self, *exc):
+            return self.patch.__exit__(*exc)
+
+        def _helper(self, name, *, timeout: float = 30.0):
+            self.commands.append(f"helper network delete {name}")
+            if self.helper_lands and name in self.profiles and name not in self.active:
+                self.profiles.remove(name)
+                return 0, f"$ nmcli connection delete {name}\n'{name}' deleted"
+            return 1, f"$ nmcli connection delete {name}\nError: refused"
+
+        def _witness(self, command, **kwargs):
+            self.commands.append(command)
+            if "connection delete" in command:
+                name = command.split()[-1].strip("'")
+                if not self.refuses and name in self.profiles:
+                    self.profiles.remove(name)
+                    return {"command": command, "returncode": 0, "stdout": f"'{name}' deleted", "stderr": "",
+                            "answer": "deleted"}
+                return {"command": command, "returncode": 10, "stdout": "", "stderr": "no such setting", "answer": "fail"}
+            if "--active" in command:
+                out = "\n".join(f"{name}:activated" for name in self.active)
+                return {"command": command, "returncode": 0, "stdout": out, "stderr": "", "answer": out}
+            if "NAME,TYPE connection show" in command:
+                out = "\n".join(f"{name}:Wireless" for name in self.profiles)
+                return {"command": command, "returncode": 0, "stdout": out, "stderr": "", "answer": out}
+            raise AssertionError(f"unexpected witness in this pin: {command}")
+
+    def test_the_stray_profile_is_deleted_and_the_deletion_is_witnessed(self):
+        with self.Box(profiles=[self.NAMED, self.OTHER], active=[self.NAMED]) as box:
+            out = net.delete_profile(self.OTHER, protected=(self.NAMED,))
+        assert out["deleted"] is True, out
+        assert self.OTHER not in out["after"] and self.NAMED in out["after"], out
+        assert any("connection delete" in c for c in box.commands), box.commands
+
+    def test_the_network_the_hub_named_is_never_the_stray(self):
+        with self.Box(profiles=[self.NAMED], active=[self.NAMED]) as box:
+            out = net.delete_profile(self.NAMED, protected=(self.NAMED,))
+        assert out["deleted"] is False and out.get("protected") is True, out
+        assert not any("connection delete" in c for c in box.commands), \
+            f"a protected profile was handed to nmcli anyway: {box.commands}"
+
+    def test_the_connection_the_box_is_standing_on_is_not_deleted(self):
+        """Wi-Fi is the only route on these boxes: deleting the live profile would drop the run's own ssh."""
+        with self.Box(profiles=[self.NAMED, self.OTHER], active=[self.OTHER]) as box:
+            out = net.delete_profile(self.OTHER, protected=(self.NAMED,))
+        assert out["deleted"] is False and out.get("active") is True, out
+        assert "active connection" in out["note"], out["note"]
+        assert not any("connection delete" in c for c in box.commands), \
+            f"the delete was sent anyway, taking the link under the run: {box.commands}"
+
+    def test_a_name_that_is_not_saved_deletes_nothing_and_an_empty_name_deletes_nothing(self):
+        with self.Box(profiles=[self.NAMED], active=[self.NAMED]) as box:
+            missing = net.delete_profile("Never-Joined", protected=())
+            empty = net.delete_profile("", protected=())
+        assert missing["deleted"] is False and "not saved" in missing["note"], missing
+        assert empty["deleted"] is False, empty
+        assert not any("connection delete" in c for c in box.commands), box.commands
+
+    def test_a_refused_unprivileged_delete_escalates_to_the_helper(self):
+        """Measured on 10.17.90.120 on 2026-12-30: as the test user this answers `Insufficient privileges`."""
+        with self.Box(profiles=[self.NAMED, self.OTHER], active=[self.NAMED], refuses=True) as box:
+            out = net.delete_profile(self.OTHER, protected=(self.NAMED,))
+        assert out["deleted"] is True, out
+        how = [a["how"] for a in out["attempts"]]
+        assert how == ["nmcli", "harness helper"], out["attempts"]
+        assert any("helper network delete" in c for c in box.commands), box.commands
+
+    def test_a_deletion_refused_on_every_path_says_so_with_both_answers(self):
+        with self.Box(profiles=[self.NAMED, self.OTHER], active=[self.NAMED], refuses=True,
+                      helper_lands=False) as box:
+            out = net.delete_profile(self.OTHER, protected=(self.NAMED,))
+        assert out["deleted"] is False, out
+        assert self.OTHER in out["after"], "the witness list is what proves the profile is still there"
+        assert "refused on every path" in out["note"], out["note"]
+        assert len(out["attempts"]) == 2, out["attempts"]
+
+
+class TestTheHelpersDeleteVerb:
+    """The root side of the deletion: two refusals before any write, and argv built only from a validated name.
+
+    `cmd_network` grew a `delete` action because the GUI join's stray profile must be removable by the run that
+    created it, and as the test user that deletion answers `Insufficient privileges`.  A root verb that deletes
+    anything it is told would be a new way to break a box from the harness side, so the refusals are pinned against
+    a scripted `nmcli` - the fake records every argv and the pins assert on what never ran.
+    """
+
+    NAME = "TestNetFront-2.4G"
+
+    class Runs:
+        """A `subprocess.run` that answers only the three questions this verb asks."""
+
+        def __init__(self, *, active: list[str], saved: list[str], delete_rc: int = 0):
+            self.active, self.saved, self.delete_rc = active, saved, delete_rc
+            self.argv: list[list[str]] = []
+
+        def __call__(self, argv, **kwargs):
+            argv = [str(part) for part in argv]
+            self.argv.append(argv)
+            joined = " ".join(argv)
+            if "--active" in joined:
+                return SimpleNamespace(returncode=0,
+                                       stdout="\n".join(f"{name}:activated" for name in self.active), stderr="")
+            if joined.endswith("connection show"):
+                return SimpleNamespace(returncode=0, stdout="\n".join(self.saved), stderr="")
+            if "connection delete" in joined:
+                name = argv[-1]
+                if self.delete_rc == 0:
+                    return SimpleNamespace(returncode=0, stdout=f"'{name}' deleted", stderr="")
+                return SimpleNamespace(returncode=self.delete_rc, stdout="", stderr="Connection deletion failed")
+            raise AssertionError(f"unexpected argv in this pin: {argv}")
+
+        def deletes(self) -> list[list[str]]:
+            return [argv for argv in self.argv if "connection delete" in " ".join(argv)]
+
+    def _ask(self, runs: Runs, payload: str) -> tuple[int, str]:
+        with _Patch() as patch:
+            patch.set(helper.subprocess, "run", runs)
+            patch.set(helper.shutil, "which", lambda name: "/usr/bin/nmcli")
+            return helper.cmd_network_delete(payload)
+
+    def test_a_name_that_is_not_a_profile_id_never_reaches_nmcli(self):
+        runs = self.Runs(active=[], saved=[])
+        rc, answer = self._ask(runs, json.dumps({"name": "bad/name; rm"}))
+        assert rc == 2 and "profile id" in answer, (rc, answer)
+        assert runs.argv == [], f"nmcli was asked something anyway: {runs.argv}"
+
+    def test_a_payload_that_is_not_json_or_not_an_object_runs_nothing(self):
+        runs = self.Runs(active=[], saved=[])
+        rc_bad, _ = self._ask(runs, "not json")
+        rc_list, _ = self._ask(runs, "[]")
+        assert (rc_bad, rc_list) == (2, 2), (rc_bad, rc_list)
+        assert runs.argv == [], runs.argv
+
+    def test_the_active_connection_is_refused_before_any_write(self):
+        runs = self.Runs(active=[self.NAME], saved=[self.NAME])
+        rc, answer = self._ask(runs, json.dumps({"name": self.NAME}))
+        assert rc == 2 and "active connection" in answer, (rc, answer)
+        assert runs.deletes() == [], f"the route-dropping delete ran anyway: {runs.deletes()}"
+
+    def test_a_name_that_is_not_saved_reports_instead_of_deleting(self):
+        runs = self.Runs(active=[], saved=["Something-Else"])
+        rc, answer = self._ask(runs, json.dumps({"name": self.NAME}))
+        assert rc == 1 and "no saved profile" in answer, (rc, answer)
+        assert runs.deletes() == [], runs.deletes()
+
+    def test_a_saved_inactive_profile_is_deleted_by_one_fixed_argv(self):
+        runs = self.Runs(active=["TestNet"], saved=["TestNet", self.NAME])
+        rc, answer = self._ask(runs, json.dumps({"name": self.NAME}))
+        assert rc == 0, (rc, answer)
+        deletes = runs.deletes()
+        assert len(deletes) == 1, deletes
+        argv = deletes[0]
+        assert argv[0].endswith("nmcli") and argv[1:] == ["connection", "delete", self.NAME], argv
+
+    def test_dispatch_routes_delete_to_the_delete_verb_not_the_usage_line(self):
+        """`network delete` must reach `cmd_network_delete`, not fall through to the rejoin branch's refusal."""
+        with _Patch() as patch:
+            patch.set(helper.shutil, "which", lambda name: "/usr/bin/nmcli")
+            rc, answer = helper.dispatch("network", ["delete"], stdin_text=json.dumps({"name": "bad name!"}))
+        assert rc == 2 and "profile id" in answer, (rc, answer)
+        assert "network expects" not in answer, "the verb is unregistered: dispatch answered with the usage line"
+
+    def test_the_item_accepts_the_join_repairs_home_then_removes_the_stray(self):
+        """Order in the live test: finding recorded, box back on the named network, neighbour deleted, then judged."""
+        source = (REPO / "tests/cosmic-settings/test_network_disconnect_rejoin.py").read_text()
+        body = source[source.index("def test_forgetting_a_network_and_joining_again"):]
+        wrong = body.index('if where["on_expected"] is False:')
+        home = body.index("ensure_expected_network(ssid, psk, device=device)", wrong)
+        stray = body.index("network.delete_profile(", wrong)
+        assert 'step="joined-another-network"' in body[wrong:home], "the wrong join is not recorded as a finding"
+        assert home < stray, "the neighbour's profile is deleted while the box may still be standing on it"
+        assert 'step="stray-profile"' in body[stray:stray + 400], "the deletion is not witnessed in the bundle"
+        assert 'assert where["on_expected"]' not in body, \
+            "a join of another network is failing the item again, which the ruling of 2026-12-30 says it must not"
+
+    def test_a_join_that_leaves_no_saved_profile_is_still_a_failure(self):
+        """Accepting the wrong network does not soften the item: no profile means no connection to a network."""
+        source = (REPO / "tests/cosmic-settings/test_network_disconnect_rejoin.py").read_text()
+        body = source[source.index("def test_forgetting_a_network_and_joining_again"):]
+        assert "assert landed_on in profiles_after_join" in body, (
+            "a link with no saved profile behind it would pass the connect half, and it is not what the line claims")
+        join_read = body.index("profiles_after_join = network.saved_profiles()")
+        repair = body.index("ensure_expected_network(ssid, psk, device=device)",
+                            body.index('if where["on_expected"] is False:'))
+        assert join_read < repair, "the profile list is read after the repair, so `nmcli` could have created it"
+
 
 class TestARowThatNamesANeighbourIsNotTheNetwork:
-    """`TestNetFront Connect` is the QA access point with a space inside its name, not the lab's network.
+    """`TestNet Front Connect` is a neighbour with a space inside its name, not the lab's network.
 
     Measured on this lab's air on 2026-12-30.  The scan on 10.17.90.120 answers, by signal:
 
-        System76:100:WPA2   TestNetFront:100:WPA3   System76:87:WPA2   TestNet Rma 2.4:82:WPA2   System76:70:WPA2
+        TestNet:100:WPA2   TestNetFront:100:WPA3   TestNet:87:WPA2   TestNet Rma 2.4:82:WPA2   TestNet:70:WPA2
 
-    and the person at the box reported that a `Connect` aimed at `System76` joined **`TestNetFront`**.  The token
+    and the person at the box reported that a `Connect` aimed at `TestNet` joined **`TestNetFront`** (names here
+    are synthetic; the join, the signal levels and the shared passphrase were not).  The token
     rule already refuses the fused name, so the only way that click is reachable is OCR splitting the name - after
     which the wanted name is one whole token and the row matches perfectly.  What separates a decoration (`Connected`,
     `Connect`, the bars read as `7a`) from the second half of a name is the box's own scan, which is why the rule asks
@@ -743,48 +1010,58 @@ class TestARowThatNamesANeighbourIsNotTheNetwork:
     #: The names measured in that scan, plus the hidden one's absence.
     #: Names measured on this lab's air on 2026-12-30 (`nmcli -t -f SSID,SIGNAL dev wifi list` on 10.17.90.120, plus
     #: the same reading on the workstation): the neighbours that make a row's leftovers mean something.
-    AIR = ["System76", "TestNetFront", "TestNetFront-2.4G", "TestNet Rma 2.4", "TestNet Rma", "NeighbourT20",
-           "TestNet", "Verizon_6KJ3NJ", "CBCI-FC98-2.4"]
+    AIR = ["TestNet", "TestNetFront", "TestNetFront-2.4G", "TestNet Rma 2.4", "TestNet Rma", "NeighbourT20",
+           "TestNet Other", "Verizon_6KJ3NJ", "CBCI-FC98-2.4"]
 
-    def test_the_fused_neighbour_name_never_reads_as_the_wanted_one(self):
-        """The shape the token rule already refuses, pinned again because this lab really has that name next door."""
+    def test_a_neighbour_name_read_whole_never_reads_as_the_wanted_one(self):
+        """The shape the token rule already refuses: the neighbour read as one word, hyphen and all."""
         from harness.cosmic.network import row_reads_as
 
-        assert row_reads_as("TestNetFront Connect", "System76") is False
-        assert row_reads_as("TestNetFront Connected", "System76") is False
+        assert row_reads_as("TestNetFront Connect", "TestNet") is False
+        assert row_reads_as("TestNetFront Connected", "TestNet") is False
 
     def test_a_split_neighbour_name_is_reported_as_that_neighbour(self):
         from harness.cosmic.network import name_spill, row_match_kind
 
-        row = "TestNetFront Connect"
-        assert row_match_kind(row, "System76") == "word", "the row must match perfectly, or this pins nothing"
-        assert name_spill(row, "System76", self.AIR) == "TestNetFront"
+        #: Read as the scan spells it there is nothing to refuse: the row is that network, matched whole.  Read with
+        #: the space OCR puts at the hyphen, the wanted name becomes a perfect single-token match, and only the scan
+        #: can say the next word belongs to a neighbour.
+        assert row_match_kind("TestNetFront Connect", "TestNet") == "", "read whole, the token rule already refuses"
+        row = "TestNet Front Connect"
+        assert row_match_kind(row, "TestNet") == "word", "the row must match perfectly, or this pins nothing"
+        assert name_spill(row, "TestNet", self.AIR) == "TestNetFront"
 
     def test_the_usual_leftover_words_are_not_a_spill(self):
         """Otherwise every row on the card becomes a refusal, which is its own kind of unwinnable item."""
         from harness.cosmic.network import name_spill
 
-        for row in ("System76 Connect", "System76 Connected", "& System76 Connected .",
-                    "System76 7a Connect", "System76 Connect WPA2"):
-            assert name_spill(row, "System76", self.AIR) == "", row
+        for row in ("TestNet Connect", "TestNet Connected", "& TestNet Connected .",
+                    "TestNet 7a Connect", "TestNet Connect WPA2"):
+            assert name_spill(row, "TestNet", self.AIR) == "", row
 
     def test_a_two_character_leftover_is_the_signal_bars_not_a_name(self):
         """Measured OCR artifacts of this card are `7a` and `.`; matching those against names is pure noise."""
         from harness.cosmic.network import name_spill
 
-        assert name_spill("7a System76 . Connect", "System76", self.AIR) == ""
+        assert name_spill("7a TestNet . Connect", "TestNet", self.AIR) == ""
 
     def test_no_scan_means_no_saying_not_all_clear(self):
         from harness.cosmic.network import name_spill
 
-        assert name_spill("TestNetFront Connect", "System76", []) == ""
+        assert name_spill("TestNet Front Connect", "TestNet", []) == ""
 
     def test_a_longer_token_is_not_the_other_name_s_tail(self):
-        """The rule is an exact completion, not a substring: `T200` does not spell `NeighbourT20`."""
+        """The rule is an exact completion, not a substring: `Front-24GX` does not spell `TestNetFront-2.4G`.
+
+        The scanned neighbour here is `TestNetFront-2.4G`, whose tail past the wanted name is `front24g`.  A leftover
+        word that *contains* that tail is not the tail: it is a different word, and refusing on it would decline rows
+        for a name this box's scan never reported.
+        """
         from harness.cosmic.network import name_spill
 
-        assert name_spill("NeighbourT200 Connect", "System76", self.AIR) == ""
-        assert name_spill("NeighbourT20 Connect", "System76", self.AIR) == "NeighbourT20"
+        assert name_spill("TestNet Front-24GX Connect", "TestNet", self.AIR) == ""
+        assert name_spill("TestNet Front-2 4G Connect", "TestNet", self.AIR) == "TestNetFront-2.4G", \
+            "read the way OCR reads it - the tail split across two words - the completion is still exact"
 
     def test_a_join_with_no_scan_says_the_neighbour_check_was_blind(self):
         """An empty scan is not "no neighbours"; a click that went ahead on it must record that."""
@@ -795,11 +1072,17 @@ class TestARowThatNamesANeighbourIsNotTheNetwork:
                 self.clicks.append((x, y))
                 return {"commands": [f"click {x},{y}"]}
 
-        page = self._page_with_scan([])
+        #: The save comes **before** the patch, not after it: `_page_with_scan` writes straight onto the module
+        #: (`read_rows`, `control_aim`, `scan_neighbours`, `type_secret`), so a snapshot taken after that call holds the
+        #: stubs, and the `finally` would put the stubs back and call it restored.  Measured on 2026-12-30 by running
+        #: the pin modules in one process: this pin leaked its page into every module after it, and
+        #: `tests/test_network_page_aiming.py` and `tests/test_network_row_menu.py` lost 22 pins to a page read that
+        #: was still the scripted one from here.
         saved = {name: getattr(network_page, name) for name in ("read_rows", "control_aim", "scan_neighbours",
                                                                 "type_secret", "time")}
         try:
-            report = network_page.reconnect_row(page, "System76", "abcdefghij",
+            page = self._page_with_scan([])
+            report = network_page.reconnect_row(page, "TestNet", "not-a-real-key",
                                                 item_id="network.forget_and_join_again")
         finally:
             for name, value in saved.items():
@@ -810,7 +1093,7 @@ class TestARowThatNamesANeighbourIsNotTheNetwork:
             f"the record says nothing about the neighbour check having no names to work with: {report}")
 
     def _page_with_scan(self, neighbours):
-        """A page whose only row is a clean `System76 Connect`, with the scan scripted."""
+        """A page whose only row is a clean `TestNet Connect`, with the scan scripted."""
         from workflows.cosmic_settings import network_page
 
         row = self._clean_row()
@@ -827,34 +1110,34 @@ class TestARowThatNamesANeighbourIsNotTheNetwork:
     @staticmethod
     def _clean_row():
         box = [3790, 200, 60, 20]
-        return {"y": 210, "text": "System76 Connect",
-                "words": [SimpleNamespace(word="System76", box=[10, 200, 80, 20]),
+        return {"y": 210, "text": "TestNet Connect",
+                "words": [SimpleNamespace(word="TestNet", box=[10, 200, 80, 20]),
                           SimpleNamespace(word="Connect", box=list(box))],
-                "first": SimpleNamespace(word="System76", box=[10, 200, 80, 20])}
+                "first": SimpleNamespace(word="TestNet", box=[10, 200, 80, 20])}
 
     def test_the_row_rule_drops_the_spilled_row_and_keeps_the_real_one(self):
         from workflows.cosmic_settings import network_page
 
-        rows = [{"text": "TestNetFront Connect", "y": 300,
-                 "words": [SimpleNamespace(word="System76", box=[10, 300, 80, 20]),
+        rows = [{"text": "TestNet Front Connect", "y": 300,
+                 "words": [SimpleNamespace(word="TestNet", box=[10, 300, 80, 20]),
                            SimpleNamespace(word="Front", box=[100, 300, 70, 20]),
                            SimpleNamespace(word="Connect", box=[3790, 300, 60, 20])], "first": None},
-                {"text": "System76 Connect", "y": 400,
-                 "words": [SimpleNamespace(word="System76", box=[10, 400, 80, 20]),
+                {"text": "TestNet Connect", "y": 400,
+                 "words": [SimpleNamespace(word="TestNet", box=[10, 400, 80, 20]),
                            SimpleNamespace(word="Connect", box=[3790, 400, 60, 20])], "first": None}]
-        kept = network_page.find_rows(rows, "System76", neighbours=self.AIR)
-        assert [row["text"] for row in kept] == ["System76 Connect"], kept
+        kept = network_page.find_rows(rows, "TestNet", neighbours=self.AIR)
+        assert [row["text"] for row in kept] == ["TestNet Connect"], kept
         assert rows[0].get("spills") == "TestNetFront", "the refused row must carry why it was refused"
 
     def test_without_a_scan_the_page_alone_would_have_clicked_it(self):
         """What the missing check costs: same rows, no scan, and the wrong row is a candidate."""
         from workflows.cosmic_settings import network_page
 
-        rows = [{"text": "TestNetFront Connect", "y": 300,
-                 "words": [SimpleNamespace(word="System76", box=[10, 300, 80, 20]),
+        rows = [{"text": "TestNet Front Connect", "y": 300,
+                 "words": [SimpleNamespace(word="TestNet", box=[10, 300, 80, 20]),
                            SimpleNamespace(word="Front", box=[100, 300, 70, 20]),
                            SimpleNamespace(word="Connect", box=[3790, 300, 60, 20])], "first": None}]
-        assert [row["text"] for row in network_page.find_rows(rows, "System76")] == [row["text"] for row in rows]
+        assert [row["text"] for row in network_page.find_rows(rows, "TestNet")] == [row["text"] for row in rows]
 
     def test_the_connect_click_refuses_a_row_that_names_a_neighbour(self):
         """End to end: nothing is clicked, and the note names the network that row really is."""
@@ -870,11 +1153,11 @@ class TestARowThatNamesANeighbourIsNotTheNetwork:
     @staticmethod
     def _split_row():
         box = (3790, 300, 60, 20)
-        return {"y": 310, "text": "TestNetFront Connect",
-                "words": [SimpleNamespace(word="System76", box=[10, 300, 80, 20]),
+        return {"y": 310, "text": "TestNet Front Connect",
+                "words": [SimpleNamespace(word="TestNet", box=[10, 300, 80, 20]),
                           SimpleNamespace(word="Front", box=[100, 300, 70, 20]),
                           SimpleNamespace(word="Connect", box=list(box))],
-                "first": SimpleNamespace(word="System76", box=[10, 300, 80, 20])}
+                "first": SimpleNamespace(word="TestNet", box=[10, 300, 80, 20])}
 
 
 class TestTheConnectClickIsAimedAtWhatThePageSaysNow:
@@ -940,15 +1223,15 @@ class TestTheConnectClickIsAimedAtWhatThePageSaysNow:
         network_page.control_aim = page.aim
         network_page.scan_neighbours = lambda **kwargs: list(neighbours or [])
         try:
-            report = network_page.reconnect_row(page, "System76", "", item_id="network.forget_and_join_again")
+            report = network_page.reconnect_row(page, "TestNet", "", item_id="network.forget_and_join_again")
         finally:
             for name, value in saved.items():
                 setattr(network_page, name, value)
         return report, page, calls["n"]
 
     def test_a_moved_row_is_clicked_where_it_is_now_not_where_it_was(self):
-        report, page, reads = self._run([self._row("System76 Connect", (3790, 200, 60, 20))],
-                                        [self._row("System76 Connect", (3790, 900, 60, 20))])
+        report, page, reads = self._run([self._row("TestNet Connect", (3790, 200, 60, 20))],
+                                        [self._row("TestNet Connect", (3790, 900, 60, 20))])
         assert page.clicks == [(3790 + 30, 900 + 10)], (
             f"the click went to {page.clicks}: the coordinates came from a read taken before the list moved")
         assert report["list_moved_before_click"] is True, report
@@ -957,7 +1240,7 @@ class TestTheConnectClickIsAimedAtWhatThePageSaysNow:
 
     def test_a_row_that_has_gone_is_not_clicked_at_all(self):
         """The first read had the network; the fresh one shows a neighbour where it was.  Clicking would join that."""
-        report, page, _ = self._run([self._row("System76 Connect", (3790, 200, 60, 20))],
+        report, page, _ = self._run([self._row("TestNet Connect", (3790, 200, 60, 20))],
                                     [self._row("System76-Guest Connect", (3790, 200, 60, 20))])
         assert page.clicks == [] and report["clicked"] is False, report
         assert "not one" in report["note"], report["note"]
@@ -968,8 +1251,8 @@ class TestTheConnectClickIsAimedAtWhatThePageSaysNow:
         Same rule on both reads, asked twice: a neighbour that appears between the reads (a scan refilling, an access
         point coming up) has to be able to stop the click.
         """
-        clean = self._row("System76 Connect", (3790, 200, 60, 20))
-        split = self._row("TestNetFront Connect", (3790, 200, 60, 20))
+        clean = self._row("TestNet Connect", (3790, 200, 60, 20))
+        split = self._row("TestNet Front Connect", (3790, 200, 60, 20))
         report, page, _ = self._run([clean], [split], neighbours=TestARowThatNamesANeighbourIsNotTheNetwork.AIR)
         assert page.clicks == [] and report["clicked"] is False, report
         assert "not one" in report["note"], report["note"]
@@ -982,16 +1265,16 @@ class TestTheConnectClickIsAimedAtWhatThePageSaysNow:
         remembered coordinates would land on whatever neighbour moved into that space.
         """
         report, page, _ = self._run(
-            [self._row("System76 Connect", (3790, 200, 60, 20))],
-            [self._row("System76 Connected", (3790, 700, 60, 20))],
+            [self._row("TestNet Connect", (3790, 200, 60, 20))],
+            [self._row("TestNet Connected", (3790, 700, 60, 20))],
         )
         assert page.clicks == [] and report["clicked"] is False, report
         assert "0 `Connect`" in report["note"], report["note"]
 
     def test_two_connect_links_in_the_row_after_the_move_refuse_the_click(self):
         report, page, _ = self._run(
-            [self._row("System76 Connect", (3790, 200, 60, 20))],
-            [self._row("System76 Connect", (3790, 300, 60, 20)), self._row("System76 Connect", (3790, 305, 60, 20))],
+            [self._row("TestNet Connect", (3790, 200, 60, 20))],
+            [self._row("TestNet Connect", (3790, 300, 60, 20)), self._row("TestNet Connect", (3790, 305, 60, 20))],
         )
         assert page.clicks == [] and report["clicked"] is False, report
         assert "not one" in report["note"], report["note"]

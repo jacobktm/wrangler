@@ -81,6 +81,7 @@ __all__ = [
     "priv_network_backup",
     "priv_network_check",
     "priv_network_rejoin",
+    "priv_network_delete",
     "priv_network_restore",
     "priv_read",
     "priv_reboot",
@@ -987,8 +988,10 @@ def cmd_network(action: str, payload_text: str = "") -> tuple[int, str]:
         return cmd_network_inspect(payload_text)
     if action == "compare-key":
         return cmd_network_compare_key(payload_text)
+    if action == "delete":
+        return cmd_network_delete(payload_text)
     if action != "rejoin":
-        return 2, "network expects check|rejoin|inspect|compare-key\n"
+        return 2, "network expects check|rejoin|inspect|compare-key|delete\n"
     try:
         payload = json.loads(payload_text or "{}")
     except ValueError:
@@ -1018,6 +1021,61 @@ def cmd_network(action: str, payload_text: str = "") -> tuple[int, str]:
     body = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
     header = f"$ {' '.join(command)}   (the key went on stdin)\n"
     return (0, header + body + "\n") if result.returncode == 0 else (1, header + body + "\n")
+
+
+def cmd_network_delete(payload_text: str = "") -> tuple[int, str]:
+    """Delete one saved connection profile as root, and refuse to delete the one in use.
+
+    Why root: a GUI `Connect` aimed at a card that reorders can join a neighbour, and that join writes a profile for
+    a network nobody named - the box reconnects to it on its own after a reboot, so the run that made it has to
+    remove it.  Measured on 10.17.90.120 on 2026-12-30: as the test user that deletion answers
+    `Error: Connection deletion failed: Insufficient privileges` - the same polkit wall as `radio wifi off`, and the
+    same reason the rejoin rungs run here.
+
+    Two refusals run before any ``nmcli`` write:
+
+    * the name must be a profile id this helper accepts (``PROFILE_ID_RE``) - it arrives from another program's
+      output, and argv is built from it directly;
+    * a profile that is the **active connection** is not deleted: ``nmcli connection delete`` also deactivates what
+      it removes, and on these lab boxes that connection is the only route the asking run is reaching the box over.
+      The caller puts the box home first (``ensure_expected_network``); this refusal is the guarantee, not a nudge.
+    """
+    try:
+        payload = json.loads(payload_text or "{}")
+    except ValueError:
+        return 2, "network delete: stdin is not JSON, nothing was run\n"
+    if not isinstance(payload, dict):
+        return 2, "network delete: stdin is not an object, nothing was run\n"
+    name = str(payload.get("name") or "")
+    if not PROFILE_ID_RE.match(name):
+        return 2, "network delete refused: name is not a profile id this helper accepts\n"
+    nmcli = shutil.which("nmcli")
+    if not nmcli:
+        return 1, "network delete: this box has no nmcli\n"
+    try:
+        active = subprocess.run([nmcli, "-t", "-f", "NAME", "connection", "show", "--active"],
+                                capture_output=True, text=True, timeout=30.0, check=False)
+        listed = subprocess.run([nmcli, "-t", "-f", "NAME", "connection", "show"],
+                                capture_output=True, text=True, timeout=30.0, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        return 1, f"network delete: {error}\n"
+    held = [line.split(":", 1)[0].strip() for line in (active.stdout or "").splitlines()
+            if line.split(":", 1)[0].strip()]
+    if name in held:
+        return 2, ("network delete refused: this profile holds the active connection, and deleting it also "
+                   "disconnects it; bring the box back onto the network it belongs on first\n")
+    saved = [line.split(":", 1)[0].strip() for line in (listed.stdout or "").splitlines()
+             if line.split(":", 1)[0].strip()]
+    if name not in saved:
+        return 1, "network delete: no saved profile of that name - nothing to delete\n"
+    try:
+        result = subprocess.run([nmcli, "connection", "delete", name],
+                                capture_output=True, text=True, timeout=30.0, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        return 1, f"network delete: {error}\n"
+    body = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
+    return (0, f"$ nmcli connection delete {name}\n{body}\n" if result.returncode == 0
+            else (1, f"$ nmcli connection delete {name}\n{body}\n"))
 
 
 #: The settings this helper is willing to carry into a backup, and the order it writes them in.  Everything else
@@ -1477,6 +1535,17 @@ def priv_network_rejoin(ssid: str, psk: str, *, device: str = "",
     """Rejoin a network through the helper, with the key on stdin and never in an argument."""
     payload = json.dumps({"ssid": ssid, "psk": psk, "device": device})
     return _invoke_status(["network", "rejoin"], stdin_text=payload, timeout=timeout)
+
+
+def priv_network_delete(name: str, *, timeout: float = 30.0) -> tuple[int, str]:
+    """Delete one saved profile through the helper.
+
+    The helper itself refuses two things - a name that is not a profile id, and the profile holding the active
+    connection - so a caller cannot reach the route-dropping deletion by accident.  The name is not a secret; it is
+    a profile id, and it travels on stdin only to keep argv fixed, as everywhere else in this verb.
+    """
+    payload = json.dumps({"name": name})
+    return _invoke_status(["network", "delete"], stdin_text=payload, timeout=timeout)
 
 
 def priv_network_compare_key(profile: str, psk: str, *, timeout: float = 30.0) -> tuple[int, str]:
