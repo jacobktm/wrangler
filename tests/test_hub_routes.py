@@ -6,13 +6,16 @@ function - a render function has no URL - so this module starts the hub's own ha
 port and asks it for pages, the way a browser would.
 
 No box and no lab network: the only socket here is the hub talking to itself.  The worker thread is not started, so
-nothing can reach a machine; the store is built in a temporary directory.
+nothing can reach a machine; the store is built in a temporary directory.  Where a route would shell out - adding a
+box, which is three ssh calls and a deploy - `Hub.run_command` is replaced with something that answers like a box,
+so the pins can watch the hub's own state change without a machine being dialled.
 """
 from __future__ import annotations
 
 import json
 import pathlib
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -27,6 +30,9 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 CHECKLISTS = REPO / "checklists"
 SUITE = "cosmic-settings"
 HOST_A = "10.17.91.235"
+#: A second address for the pins that need two boxes - adding one, filtering runs by campaign.  It is a fixture,
+#: and these pins dial nothing: `Hub.run_command` is replaced, so no ssh leaves the process.
+HOST_B = "10.17.90.120"
 #: The revision this checkout's checklists actually are.  A fixture that invented one would make every campaign in
 #: these pins internally consistent and externally wrong: the hub refuses a baseline measured against a different
 #: revision, and that refusal is only testable against the revision the hub really stands on.
@@ -82,6 +88,7 @@ class Served:
         self.store = Store(pathlib.Path(tempfile.mkdtemp(prefix="hub-routes-")) / "store")
         self.campaign = seed(self.store)
         Handler.hub = Hub(REPO, self.store)
+        self.hub = Handler.hub
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -97,6 +104,18 @@ class Served:
         with urllib.request.urlopen(self.base + path, timeout=10) as response:  # noqa: S310 - loopback only
             return response.status, response.read().decode("utf-8", "replace")
 
+    def get_status(self, path: str) -> int:
+        """The status code of a GET, without urllib raising on the error codes.
+
+        A pin that wants to say "this route answers 404" needs the number, and `get` turning 404 into an exception is
+        urllib's choice, not the hub's.
+        """
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=10) as response:  # noqa: S310 - loopback only
+                return response.status
+        except urllib.error.HTTPError as error:
+            return error.code
+
     def post(self, path: str, fields: dict[str, str]) -> tuple[int, str, str]:
         payload = "&".join(f"{key}={value}" for key, value in fields.items()).encode()
         request = urllib.request.Request(  # noqa: S310 - loopback only
@@ -106,6 +125,101 @@ class Served:
                 return response.status, response.read().decode("utf-8", "replace"), response.url
         except urllib.error.HTTPError as error:
             return error.code, error.read().decode("utf-8", "replace"), ""
+
+
+class TestAddingABoxOverHttp:
+    """Criterion 2 through the address bar: one form, and a named state whatever the box does.
+
+    The hub is served for real here; the box is not.  `Hub.run_command` is the seam that lets a pin answer like a
+    machine without dialling one - a pin that ssh'd to a lab box would be a product test, and this project does not
+    run those on the workstation.
+    """
+
+    MODEL_ANSWER = ("model=oryp14\nproduct=Darter Pro\nvendor=System76\nhostname=lab-box\n"
+                    "os=Pop!_OS 26.04 noble\n")
+
+    class Fake:
+        """Answers the three steps in order, and remembers what it was asked."""
+
+        def __init__(self, *, unreachable: bool = False):
+            self.unreachable = unreachable
+            self.asked: list[list[str]] = []
+
+        def __call__(self, argv: list[str], **_kwargs) -> dict:
+            joined = " ".join(str(part) for part in argv)
+            self.asked.append([str(part) for part in argv])
+            if self.unreachable and "ssh" in joined:
+                return {"argv": list(argv), "rc": 255, "output": "ssh: connect: No route to host"}
+            if "product_version" in joined:
+                return {"argv": list(argv), "rc": 0, "output": TestAddingABoxOverHttp.MODEL_ANSWER}
+            return {"argv": list(argv), "rc": 0, "output": ""}
+
+    def settled(self, hub, host: str, timeout: float = 5.0) -> dict:
+        """Wait for the provisioning thread to finish, because the whole point of the thread is that it does not block."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            record = hub.store.box(host)
+            if record.get("state") and record["state"] != "provisioning":
+                return record
+            time.sleep(0.05)
+        raise AssertionError(f"the box never left provisioning: {hub.store.box(host)}")
+
+    def test_a_box_added_by_form_ends_up_on_the_page_by_model_with_a_state(self):
+        with Served() as hub:
+            hub.hub.run_command = self.Fake()
+            status, _html, url = hub.post("/boxes/add", {"host": HOST_B, "user": "system76", "password": "pw"})
+            assert status == 200 and "/boxes" in url, url
+            record = self.settled(hub, HOST_B)
+            assert record["state"] == "ready", record
+            _status, page = hub.get("/boxes")
+            assert "oryp14" in page and "ready" in page, "listed by model, in a named state"
+            assert "boxes configured" in page and "boxes that have reported" in page, \
+                "a configured box that has never reported is counted as itself, not hidden"
+
+    def test_a_box_that_could_not_be_reached_is_listed_with_that_state_and_its_log(self):
+        """Criterion 2's "including on failure", over the route that produced the failure."""
+        with Served() as hub:
+            hub.hub.run_command = self.Fake(unreachable=True)
+            hub.post("/boxes/add", {"host": HOST_B, "user": "system76", "password": "pw"})
+            record = self.settled(hub, HOST_B)
+            assert record["state"] == "unreachable", record
+            _status, page = hub.get("/boxes")
+            assert "unreachable" in page and HOST_B in page and "No route to host" in page
+
+    def test_an_address_the_hub_will_not_dial_is_refused_before_anything_is_written(self):
+        """The refusal is a page, not a row with a bad state in it."""
+        with Served() as hub:
+            hub.hub.run_command = self.Fake()
+            status, html, _url = hub.post("/boxes/add", {"host": "10.17.90.120;reboot", "user": "system76",
+                                                          "password": "pw"})
+            assert status == 400, status
+            assert "address" in html
+            assert hub.store.all_boxes() == {}, "a refused address leaves no box behind"
+
+    def test_a_box_the_hub_never_added_cannot_be_retried(self):
+        with Served() as hub:
+            status, html, _url = hub.post("/boxes/10.17.99.99/retry", {"password": "pw"})
+            assert status == 404, status
+            assert "Add it with the form" in html
+
+    def test_the_state_a_box_reports_is_one_of_the_glossary_states(self):
+        """Criterion 9 applied to the new column: the state cell may only spell the words the glossary defines."""
+        from hub import vocabulary as words
+
+        with Served() as hub:
+            hub.hub.run_command = self.Fake(unreachable=True)
+            hub.post("/boxes/add", {"host": HOST_B, "user": "system76", "password": "pw"})
+            self.settled(hub, HOST_B)
+            for row in hub.store.boxes():
+                assert row["state"] in words.BOX_STATES or row["state"] == "", row
+            _status, glossary = hub.get("/glossary")
+            assert "unreachable" in glossary and "provisioning" in glossary
+
+    def test_the_boxes_page_is_a_page_and_not_a_route_that_404s_on_its_subpaths(self):
+        """`/boxes/add` is a POST target; getting it is nobody's destination."""
+        with Served() as hub:
+            assert hub.get_status("/boxes") == 200
+            assert hub.get_status("/boxes/add") == 404, "a GET on a POST target answers 404, not the page"
 
 
 class TestTheAddressBar:

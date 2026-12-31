@@ -137,6 +137,16 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
              "presented as a machine type"},
     {"needle": "/sys/class/dmi/id/product_version", "routes": ("boxes",), "source": "hub/store.py",
      "note": "where a machine label comes from, stated on the page that shows machine labels"},
+    # Section 5.1's one form.  The copy about the password is the user's consent and the hub's promise, so it is
+    # claimed on the page that asks for it: a form that stopped saying what it does with a password is a defect.
+    {"needle": "Add a box", "routes": ("boxes",), "source": "hub/render.py"},
+    {"needle": "the password is discarded", "routes": ("boxes",), "source": "hub/render.py",
+     "stem": "the password is ",
+     "note": "the sentence is wrapped across two literals in `_box_add_form`; the page carries it whole"},
+    {"needle": "authorized_keys", "routes": ("boxes",), "source": "hub/render.py",
+     "note": "where the hub's key ends up, said out loud next to the field that asks for a password"},
+    {"needle": "boxes configured", "routes": ("boxes",), "source": "hub/render.py",
+     "note": "section 5.1.4: the page counts configured boxes, not only reporting ones, or a broken box is hidden"},
     {"needle": "A row is a run", "routes": ("history",), "source": "hub/render.py"},
     {"needle": "Nothing is in flight", "routes": ("running",), "source": "hub/render.py"},
     # The sentence is wrapped across two string literals in render.py, so the grounding probe is the first half and

@@ -11,6 +11,10 @@ Layout (all under one root, so the whole thing is one rsync/backup):
     <root>/runs/<host>/<run_id>/meta.json   how the run was asked for, and the version evidence
     <root>/runs/<host>/<run_id>/versions.txt  `apt-cache policy` output, verbatim
     <root>/jobs/<job_id>.json               submitted work, queued through done
+    <root>/campaigns/<id>.json              one pull request: its two sides, its runs, its activity
+    <root>/machines/<host>.json             what a box said the machine is (model, product, OS)
+    <root>/provisioning/<host>.json         how a box is put together (overlay, subvolume, tool)
+    <root>/registry/<host>.json             a box a person added: address, user, state, setup log - no password
     <root>/manual/<entry_id>.json           manually-driven checklist items, with their evidence
     <root>/resources/                       files boxes pull (probe noises and friends)
 
@@ -312,16 +316,60 @@ class Store:
                     return True
         return newest > indexed
 
+    # ---------- the boxes this hub is configured for ----------
+    #
+    # The run rows say what a box has *done*.  This says what the hub *believes about the machine*: the address it
+    # dials, the user it dials as, how the hub authenticates, and where setup got to.  It exists because the redesign
+    # asked that a box a person added is visible before it has ever reported - a lab box that is configured but
+    # silent is a fact worth seeing, and under the old rule it simply was not a row.
+    #
+    # No password lives here, ever: the form uses it once to install the hub's key and the hub authenticates by key
+    # afterwards.  The record carries which key file the hub installed from, not a key.
+
+    def box_path(self, host: str) -> Path:
+        return self.root / "registry" / f"{_slug(host)}.json"
+
+    def save_box(self, record: dict[str, Any]) -> Path:
+        path = self.box_path(str(record["host"]))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_json(path, record)
+        return path
+
+    def box(self, host: str) -> dict[str, Any]:
+        """What the hub believes about one configured box, or `{}` when nobody has added it."""
+        path = self.box_path(host)
+        return _read_json(path) if path.is_file() else {}
+
+    def all_boxes(self) -> dict[str, dict[str, Any]]:
+        """Every box a person has added, by address.  A box that has only ever reported a run is not here."""
+        return {path.stem: _read_json(path) for path in sorted((self.root / "registry").glob("*.json"))}
+
     def boxes(self) -> list[dict[str, Any]]:
-        """One row per box, counted from the runs on disk - no separate box registry to drift."""
+        """One row per box: the configured ones and the ones that have reported, with the counts from the runs.
+
+        The union is deliberate.  A box the hub added but could not reach has to appear, or the page hides exactly the
+        failures the person needs to act on; a box that has reported but was never added (a run collected by hand)
+        also appears, because pretending it does not exist would lose verdicts that are in this store.  A configured
+        box with no runs reports `runs: 0` and keeps its state, which is the difference between "silent" and "absent".
+        """
         by_host: dict[str, dict[str, Any]] = {}
         provisioning = self.all_provisioning()
         identities = self.all_machines()
+        registry = self.all_boxes()
+        for host, configured in registry.items():
+            by_host[host] = {"host": host, "runs": 0, "last": None,
+                             "last_status": None, "passed": 0, "failed": 0,
+                             "skipped": 0, "unknown": 0,
+                             "configured": True, "state": str(configured.get("state") or ""),
+                             "user": str(configured.get("user") or ""), "added": configured.get("added") or "",
+                             "failure": configured.get("failure") or None}
         for meta in self.runs():
             host = str(meta.get("host") or "unknown")
             row = by_host.setdefault(host, {"host": host, "runs": 0, "last": None,
-                                           "last_status": None, "passed": 0, "failed": 0,
-                                           "skipped": 0, "unknown": 0})
+                                            "last_status": None, "passed": 0, "failed": 0,
+                                            "skipped": 0, "unknown": 0,
+                                            "configured": False, "state": "", "user": "", "added": "",
+                                            "failure": None})
             row["runs"] += 1
             if row["last"] is None or str(meta.get("started") or "") > str(row["last"]):
                 row["last"] = meta.get("started")
@@ -332,6 +380,7 @@ class Store:
         for host, row in by_host.items():
             record = provisioning.get(host) or {}
             identity = identities.get(host) or {}
+            configured = registry.get(host) or {}
             row["model"] = identity.get("model") or ""
             row["product"] = identity.get("product") or ""
             row["os"] = identity.get("os") or ""
@@ -339,7 +388,12 @@ class Store:
             row["overlay"] = record.get("overlay") or ""
             row["scheme"] = record.get("scheme") or ""
             row["provisioning_collected"] = record.get("collected") or ""
-        return sorted(by_host.values(), key=lambda row: row["host"])
+            row["last_attempt"] = configured.get("last_attempt") or ""
+            row["setup_log"] = configured.get("setup_log") or ""
+            # `state` stays empty for a box that has reported but was never added.  It gets no glossary state,
+            # because none of the five is true of it: the hub knows this machine exists because evidence arrived
+            # from it, not because somebody set it up, and the page says that in a note rather than inventing a word.
+        return sorted(by_host.values(), key=lambda row: (str(row.get("model") or ""), str(row["host"])))
 
     # ---------- a box's provisioning state ----------
     #

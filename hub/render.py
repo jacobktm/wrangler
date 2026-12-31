@@ -2252,8 +2252,8 @@ def _box_label(row: dict[str, Any]) -> str:
     host = str(row["host"])
     link = f'<a href="/box/{esc(host)}"><code>{esc(host)}</code></a>'
     if not row.get("model"):
-        return link + '<br><span class=note>model not recorded - <a href="/boxes">the boxes page</a> says how to ask' \
-                      '</span>'
+        return link + ('<br><span class=note>model not recorded - add this box with the form below, or ask it '
+                       'directly with <code>python3 -m hub identify &lt;address&gt;</code> on the hub</span>')
     return (f'<b>{esc(row["model"])}</b> {link}'
             + (f'<br><span class=note>{esc(row["product"])} · asked {esc(_when(row.get("machine_collected")))}'
                '</span>' if row.get("product") else ''))
@@ -3379,37 +3379,133 @@ def box(store: Store, host: str) -> str:
                 subtitle="Everything this store holds about one machine.")
 
 
-def boxes(store: Store) -> str:
+def _box_state_cell(row: dict[str, Any]) -> str:
+    """The box's state, in the glossary's words, or a note when it has no state to claim."""
+    state = str(row.get("state") or "")
+    if not state:
+        return ('<span class=note>not added to this hub - it has only ever been collected from</span>')
+    failure = row.get("failure") or {}
+    cell = badge(state)
+    if failure.get("kind"):
+        cell += f'<br><span class=note>stopped at {esc(str(failure.get("step") or "?"))}: ' \
+                f'{esc(str(failure.get("kind")))} - {esc(str(failure.get("next") or ""))}</span>'
+    if state == words.BOX_PROVISIONING:
+        cell += '<br><span class=note>the hub is working on this box now</span>'
+    return cell
+
+
+def _box_add_form() -> str:
+    """The one form section 5.1 asked for: address, username, password, and nothing else.
+
+    The password field says what happens to it, because asking for a machine's password without saying so is how a
+    person ends up typing one they did not mean to give away.  Nothing here is a secret the hub keeps: the field is
+    used once to install the hub's key, and the record that comes out the other side has no password in it.
+    """
+    return ('<details class=admin><summary>Add a box</summary>'
+            '<p class=note>The hub needs three things to reach a machine: its address, the user to log in as, and a '
+            'password for one session. That session puts the hub\'s public key in the box\'s '
+            '<code>~/.ssh/authorized_keys</code>; after that the hub authenticates by key and the password is '
+            'discarded - it is not written to the store, not shown on any page, and not put in a command line, where '
+            'the box could read it off its own process list.</p>'
+            '<form method=post action="/boxes/add" class=grid>'
+            '<label>address <input name=host required placeholder="the address the hub dials">'
+            '</label><label>username <input name=user required value=system76></label>'
+            '<label>password (used once) <input name=password type=password required '
+            'autocomplete=new-password></label>'
+            '<button type=submit>Add the box</button></form>'
+            '<p class=note>What happens next is recorded on the box\'s row: <code>provisioning</code> while the hub '
+            'works, then <code>ready</code>, or the state that names what failed - unreachable, a refused login, a '
+            'step that stopped - with the setup log attached.</p></details>')
+
+
+def boxes(store: Store, *, checklists: Path | None = None) -> str:
+    """Every box this hub knows about, by model, each with a state.
+
+    Two kinds of row, and the page says which is which.  A box a person added has a state - what the hub last
+    managed to do about it - whether or not it has ever run a suite; a box that has only ever been collected from
+    (a run pulled by hand, or one added before this registry existed) is listed too, because the verdicts in this
+    store came from it and pretending otherwise would lose them.
+
+    Section 5.1's rule against a "boxes reporting" subset is the reason the counts say both numbers: a hub that
+    shows three boxes and has four configured is a hub hiding a broken one.
+    """
+    from hub import campaigns as campaign_records
+
+    every = store.boxes()
+    # What a box "can run" is a claim about the hub as much as about the machine: the suites available are the ones
+    # this hub holds a checklist for, and a box the hub has not confirmed ready has never been asked anything.
+    suites = sorted({suite for suite in campaign_records.known_repos(checklists).values()})
+    can_run = ", ".join(suites) if suites else "no checklist is installed on this hub"
     rows = []
-    for row in store.boxes():
-        rows.append([_box_label(row),
-                     f'<span class=n>{esc(row["runs"])}</span>', badge(row.get("last_status")),
-                     _when(row.get("last")), f'<span class=n>{esc(row.get("passed", 0))}</span>',
+    for row in every:
+        ready = row.get("state") == words.BOX_READY
+        rows.append([_box_label(row), _box_state_cell(row),
+                     can_run if ready else (
+                         '<span class=note>not confirmed ready, so not asked</span>' if row.get("configured")
+                         else '<span class=note>not added to this hub</span>'),
+                     f'<span class=n>{esc(row["runs"])}</span>',
+                     badge(row.get("last_status")) if row.get("last_status")
+                     else '<span class=note>never reported</span>',
+                     _when(row.get("last")),
+                     f'<span class=n>{esc(row.get("passed", 0))}</span>',
                      f'<span class=n>{esc(row.get("failed", 0))}</span>',
                      f'<span class=n>{esc(row.get("unknown", 0))}</span>',
                      (f'<span class=mono>{esc(row["overlay"])}</span>' if row.get("overlay")
                       else '<span class=note>not asked</span>'),
-                     f'<a href="/items?host={esc(row["host"])}">items recorded here</a>'])
+                     _box_actions(row)])
+    configured = [row for row in every if row.get("configured")]
+    reported = [row for row in every if int(row["runs"]) > 0]
     body = [strip({}, extra={
-        "boxes reporting": len(rows),
-        "runs total": sum(int(row["runs"]) for row in store.boxes()),
+        "boxes configured": len(configured),
+        "boxes that have reported": len(reported),
+        "runs total": sum(int(row["runs"]) for row in every),
     }),
+            _box_add_form(),
             search_box(placeholder="filter by model or address"),
-            table(["box", "#runs", "last run", "last run started", "#passed", "#failed", "#not recorded",
-                   "overlay it was last seen in", ""],
-                  rows, empty="no box has reported a run to this hub yet"),
-            '<p class=note>A box appears here because a run was collected from it; there is no separate registry '
-            'to drift out of date. A box that is merely configured on the Settings page but has never reported is '
-            'not listed, because it has said nothing.</p>',
-            '<p class=note>The model on the left is what the box itself answered from '
-            '<code>/sys/class/dmi/id/product_version</code> - <code>bonw16</code>, <code>oryp14</code> - which is '
-            'how a person names these machines. Both lab boxes call themselves <code>pop-os</code>, so the address '
-            'is the only thing that has ever told them apart, and an address says nothing about which machine a '
-            'verdict came off. The hub asks during every run and every collect; to fill in a box without running '
-            'a suite, run <code>python3 -m hub identify system76@&lt;address&gt;</code> on the hub. A box whose '
-            'firmware will not answer, or which has never been asked, shows its address and says so.</p>']
+            table(["box", "state", "what it can run", "#runs", "last run", "last run started", "#passed",
+                   "#failed", "#not recorded", "overlay it was last seen in", ""],
+                  rows, empty="no box has been added to this hub, and none has reported a run to it"),
+            '<p class=note>A box is listed by the model it reported from '
+            '<code>/sys/class/dmi/id/product_version</code> - <code>bonw16</code>, <code>oryp14</code> - because '
+            'that is how a person names these machines. Both lab boxes call themselves <code>pop-os</code>, so the '
+            'address is the only thing that has ever told them apart, and an address says nothing about which '
+            'machine a verdict came off. A box whose firmware will not answer, or which has never been asked, shows '
+            'its address and says so. To fill in a label without running a suite, add the box with the form above, '
+            'or ask it directly on the hub with <code>python3 -m hub identify &lt;address&gt;</code>.</p>',
+            '<p class=note>The two counts are different on purpose. Configured means somebody told the hub about '
+            'the machine; reported means a run came back from it. A box in the first and not the second is idle or '
+            'broken, and its state says which.</p>']
     return page("Boxes", "\n".join(body), current="/boxes",
-                subtitle="One row per machine that has reported results here.")
+                subtitle="Every box the hub has been told about, and every box that has reported to it.")
+
+
+def _box_actions(row: dict[str, Any]) -> str:
+    """What a person can do with this box from this row.
+
+    The retry is on the row rather than on a page of its own because the failure is right there: the log that explains
+    it, the state that names it and the action that follows it belong in one place.  A box the hub has never added
+    gets no retry, because the hub does not know a user to dial.
+    """
+    host = str(row["host"])
+    links = [f'<a href="/box/{esc(host)}">this box</a>', f'<a href="/items?host={esc(host)}">items recorded here</a>']
+    if not row.get("configured"):
+        return " · ".join(links) + '<br><span class=note>never added, so no state to retry - add it with the form ' \
+                                   'above to give the hub a way in</span>'
+    user = esc(str(row.get("user") or ""))
+    log = str(row.get("setup_log") or "")
+    if log:
+        # Section 5.1.2: a failed box has its setup log attached.  Kept as the text that came back rather than a
+        # summary, because the reason a setup failed is usually three lines into what the box printed.
+        links.append('<details class=admin><summary>setup log</summary>'
+                     f'<pre>{esc(log)}</pre></details>')
+    links.append('<details class=admin><summary>retry setup</summary>'
+                 '<p class=note>A box the hub can already reach on its key needs no password; a box that refused the '
+                 'last time needs one again.</p>'
+                 f'<form method=post action="/boxes/{esc(host)}/retry" class=grid>'
+                 f'<input type=hidden name=user value="{user}">'
+                 '<label>password (only if the key is not on the box) <input name=password type=password '
+                 'autocomplete=new-password></label><button type=submit>Retry setup</button></form></details>')
+    return " · ".join(links)
 
 
 # ---------------------------------------------------------------------------------

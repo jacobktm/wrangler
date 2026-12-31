@@ -20,9 +20,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from hub import builds
+from hub import boxes as box_records
 from hub import campaigns
 from hub import config as hubconfig
 from hub import render
+from hub import vocabulary as words
 from hub.theme import esc
 from hub.store import Store, host_allowed
 from hub.worker import process_job, push_dut_config, recover_run, start_manual_evidence
@@ -33,6 +35,11 @@ class Hub:
         self.repo = repo
         self.store = store
         self.working = False
+        #: How this hub executes a command.  `None` means `hub.worker.run_command`, which is what a live hub does.
+        #: It is a seam rather than a feature: adding a box is three ssh round trips and a harness deploy, and the
+        #: pins over that flow have to answer like a box without dialling one - a pin that dialled a lab machine
+        #: would be a product test in disguise, and this project does not run those on the hub's own workstation.
+        self.run_command = None
 
 
 def _one(query: dict[str, list[str]], key: str) -> str:
@@ -178,8 +185,8 @@ class Handler(BaseHTTPRequestHandler):
             query = parse_qs(parsed.query)
             self._page(render.item(store, _one(query, "name"), host=_one(query, "host"),
                                    checklists=self.hub.repo / "checklists"))
-        elif parts[0] == "boxes":
-            self._page(render.boxes(store))
+        elif parts[0] == "boxes" and len(parts) == 1:
+            self._page(render.boxes(store, checklists=self.hub.repo / "checklists"))
         elif parts[0] == "settings" and len(parts) == 1:
             query = parse_qs(parsed.query)
             self._page(render.config_page(store, store.load_config(),
@@ -240,6 +247,10 @@ class Handler(BaseHTTPRequestHandler):
             self._campaign_start(parts[1], fields)
         elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "baseline":
             self._campaign_baseline(parts[1], fields)
+        elif parts == ["boxes", "add"]:
+            self._box_add(fields)
+        elif len(parts) == 3 and parts[0] == "boxes" and parts[2] == "retry":
+            self._box_retry(parts[1], fields)
         elif parts == ["manual", "register"]:
             self._manual_register(fields)
         elif len(parts) == 3 and parts[0] == "manual" and parts[2] in ("record", "close"):
@@ -568,6 +579,68 @@ class Handler(BaseHTTPRequestHandler):
         self._send(400, render.campaign_page(
             self.hub.store, campaign_ident, checklists=self.hub.repo / "checklists",
             notice=("That run cannot be this campaign's baseline", str(outcome.get("reason") or ""))).encode())
+
+    def _box_add(self, fields: dict[str, str]) -> None:
+        """Add a box: address, username, and a password used once.
+
+        The form is the whole flow (section 5.1), so the refusals have to be here rather than in a state a person
+        goes looking for: `hub.boxes.refusal` is asked synchronously, before anything is written or dialled, and the
+        reason goes back on the page that asked.  The setup itself runs in a thread - three ssh round trips and a
+        harness deploy is minutes, and a hub that sits silent through them looks dead - with the box's row saying
+        `provisioning` the whole time.
+        """
+        host = (fields.get("host") or "").strip()
+        user = (fields.get("user") or "").strip()
+        password = fields.get("password") or ""
+        reason = box_records.refusal(host, user, password)
+        if reason:
+            self._send(400, render.page(
+                "box not added", f'<div class=banner>{esc(reason)}</div>',
+                current="/boxes", crumbs=(("/boxes", "Boxes"), (None, "add a box"))).encode())
+            return
+        self._provision(host, user, password)
+        self._redirect("/boxes")
+
+    def _box_retry(self, host: str, fields: dict[str, str]) -> None:
+        """Run setup again for a box the hub already has a row for.
+
+        No password is required, and that is the point: if the hub's key is on the box, a retry after an outage needs
+        only the address.  A box the hub has never added is refused in words, because the hub does not know a user or
+        an address to retry and guessing one would be a command line built from a form field nobody typed.
+        """
+        record = self.hub.store.box(host)
+        if not record.get("host"):
+            self._send(404, render.page(
+                "no such box", '<div class=banner>This hub has no box by that address. Add it with the form on the '
+                               '<a href="/boxes">Boxes page</a>, which asks for a password once.</div>',
+                current="/boxes").encode())
+            return
+        self._provision(str(record["host"]), str(record.get("user") or ""), fields.get("password") or "",
+                        retry=True)
+        self._redirect("/boxes")
+
+    def _provision(self, host: str, user: str, password: str, *, retry: bool = False) -> None:
+        """The ssh ladder, in a thread, with whatever it learns written to the box's row.
+
+        The exception path keeps the redaction: an ssh or rsync failure that quoted its own command line would
+        otherwise put the password in the store under the name of a bug report.
+        """
+        def work() -> None:
+            try:
+                box_records.add_box(self.hub.store, host=host, user=user, password=password,
+                                    repo=self.hub.repo, run=self.hub.run_command, retry=retry)
+                return
+            except Exception as error:  # a box the hub failed to add says so on its row; it never vanishes
+                detail = box_records.redact(f"{type(error).__name__}: {error}", password)
+                record = self.hub.store.box(host) or {"host": host}
+                record.update({"host": host, "user": user, "state": words.BOX_ERROR,
+                               "last_attempt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                               "failure": {"step": "add", "kind": "the hub itself", "detail": detail,
+                                           "next": "The hub could not finish this box at all. The reason is above; "
+                                                   "retry from the box's row once it is fixed."}})
+                self.hub.store.save_box(record)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _manual_register(self, fields: dict[str, str]) -> None:
         box_host = (fields.get("box") or "").strip()

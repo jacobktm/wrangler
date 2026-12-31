@@ -60,7 +60,12 @@ class TestRunsAreWhatTheirBundlesSay:
         assert row["summary"]["not_run"] == 30
         assert row["items"] == 2
 
-    def test_the_box_rows_are_counted_from_runs_not_a_registry(self, store):
+    def test_the_box_counts_come_from_runs_and_a_configured_box_is_a_row_without_one(self, store):
+        """The numbers are still counted from runs; the *rows* now include boxes that have never run.
+
+        Section 5.1.4 of the redesign: a box a person added but which has not reported is visible, with a state.  The
+        counts still come from the runs, because nothing else can say what a box did.
+        """
         for run_id, status in (("r1", "passed"), ("r2", "failed")):
             store.save_run("10.17.90.120", run_id, {"host": "10.17.90.120", "run_id": run_id,
                                                     "started": run_id})
@@ -69,10 +74,14 @@ class TestRunsAreWhatTheirBundlesSay:
                             "summary": {"passed": 1 if status == "passed" else 0,
                                         "failed": 1 if status == "failed" else 0},
                             "tests": []})
+        store.save_box({"host": "10.17.99.5", "user": "system76", "state": "ready",
+                        "added": "2026-12-31T09:00:00+0000"})
         boxes = store.boxes()
-        assert [box_["host"] for box_ in boxes] == ["10.17.90.120"]
+        assert [box_["host"] for box_ in boxes] == ["10.17.90.120", "10.17.99.5"], "both boxes are rows"
         assert boxes[0]["runs"] == 2
         assert boxes[0]["last"] == "r2", "newest by the recorded start, and the start is what we stored"
+        assert boxes[1]["runs"] == 0 and boxes[1]["state"] == "ready", \
+            "a configured box with no runs is present, and says so, rather than being absent"
 
 
 class TestVersionEvidence:

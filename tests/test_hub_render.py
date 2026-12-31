@@ -337,18 +337,25 @@ class TestTheStoreIsBrowseable:
         html = box(store, "192.168.0.9")
         assert "No runs collected from this box" in html
 
-    def test_the_boxes_page_comes_from_runs_and_says_so(self, store):
+    def test_a_reporting_box_that_was_never_added_says_so(self, store):
+        """The registry is real now, so the page says which kind of row each box is.
+
+        This pin used to assert "no separate registry" - the old page's promise that it derived everything from
+        runs.  Section 5.1.4 changed the rule: a configured box is listed whether or not it has reported.  What did
+        not change, and what is still worth pinning, is that a box the hub only knows from collected runs says so
+        rather than borrowing a state it never earned.
+        """
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
         html = boxes(store)
         assert "10.17.90.120" in html
-        assert "no separate registry" in html
+        assert "not added to this hub" in html
 
     def test_a_number_is_never_shown_without_its_unit(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
         for html in (index(store), history(store), items(store), boxes(store)):
             assert "no counts recorded" in html or "runs in the store" in html or \
                    "runs collected" in html or "items with a verdict" in html or \
-                   "boxes reporting" in html or "files published" in html, \
+                   "boxes configured" in html or "files published" in html, \
                    "every strip on a store page must name what it counted"
 
 
