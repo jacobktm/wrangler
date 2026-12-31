@@ -185,6 +185,11 @@ class Handler(BaseHTTPRequestHandler):
             query = parse_qs(parsed.query)
             self._page(render.item(store, _one(query, "name"), host=_one(query, "host"),
                                    checklists=self.hub.repo / "checklists"))
+        elif parts[0] == "compare" and len(parts) == 1:
+            query = parse_qs(parsed.query)
+            self._page(render.compare_page(store, baseline=_one(query, "baseline"),
+                                           candidate=_one(query, "candidate"),
+                                           checklists=self.hub.repo / "checklists"))
         elif parts[0] == "boxes" and len(parts) == 1:
             self._page(render.boxes(store, checklists=self.hub.repo / "checklists"))
         elif parts[0] == "settings" and len(parts) == 1:

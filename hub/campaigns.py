@@ -541,6 +541,53 @@ def compare_runs(store: Store, baseline: dict[str, Any], candidate: dict[str, An
     return {"rows": rows, "headline": comparison.headline(rows), "reason": ""}
 
 
+def ad_hoc_pair(store: Store, baseline_id: str, candidate_id: str) -> dict[str, Any]:
+    """Two runs out of history, checked for whether putting them side by side means anything.
+
+    Acceptance criterion 5 asks that any two historical runs **of one checklist** be comparable per checkbox.  The
+    qualifier is the whole rule, and these are the same refusals `choose_baseline` makes, for the same reason: two
+    runs measured against two revisions of a checklist are not measuring the same contract, and a table that
+    presented their difference as a regression would be a fabricated finding.
+
+    Refusing is not the same as being unable.  Each answer says which run is missing what, so the next try is not
+    another guess.
+    """
+    found: dict[str, dict[str, Any]] = {}
+    for side, run_id in (("baseline", baseline_id), ("candidate", candidate_id)):
+        run_id = str(run_id or "").strip()
+        if not run_id:
+            return {"ok": False, "reason": "name both runs - a comparison needs two sides"}
+        matches = store.find_run(run_id)
+        if not matches:
+            return {"ok": False, "reason": f"no run `{run_id}` in this store. `/history` lists what this hub holds"}
+        if len(matches) > 1:
+            return {"ok": False, "reason": f"`{run_id}` came from more than one box "
+                                           f"({', '.join(sorted(str(m.get('host')) for m in matches))}); "
+                                           "this hub addresses runs by id alone, so it will not pick one silently"}
+        found[side] = run_brief(store, str(matches[0].get("host")), run_id)
+    baseline, candidate = found["baseline"], found["candidate"]
+    if baseline["run_id"] == candidate["run_id"]:
+        return {"ok": False, "reason": "a comparison needs two different runs; you named the same one twice"}
+    if baseline["suite"] != candidate["suite"]:
+        return {"ok": False, "reason": f"those runs tested different checklists - {baseline['suite'] or 'no suite'} "
+                                       f"and {candidate['suite'] or 'no suite'}. There is no per-checkbox "
+                                       "comparison between two different contracts"}
+    if not baseline["has_bundle"] or not candidate["has_bundle"]:
+        missing = [brief["run_id"] for brief in (baseline, candidate) if not brief["has_bundle"]]
+        return {"ok": False, "reason": f"{' and '.join(missing)} has no bundle in this store, so it holds no "
+                                       "verdicts to compare"}
+    if not baseline["checklist_digest"] or not candidate["checklist_digest"]:
+        missing = [brief["run_id"] for brief in (baseline, candidate) if not brief["checklist_digest"]]
+        return {"ok": False, "reason": f"{' and '.join(missing)} never recorded which revision of the checklist it "
+                                       "answered, so the hub cannot show these two runs answered the same questions"}
+    if baseline["checklist_digest"] != candidate["checklist_digest"]:
+        return {"ok": False, "reason": f"those runs answered different revisions of the checklist "
+                                       f"({baseline['checklist_digest']} and {candidate['checklist_digest']}). "
+                                       "A changed checklist needs a fresh run; comparing across two documents turns "
+                                       "a renamed checkbox into a phantom regression"}
+    return {"ok": True, "baseline": baseline, "candidate": candidate, "suite": baseline["suite"]}
+
+
 def campaign_comparison(store: Store, campaign_ident: str, manifest: dict[str, Any], *,
                         running: bool = False, against: str = "") -> dict[str, Any]:
     """A campaign's answer: the table, the headline, the state, and what is missing to make them meaningful.

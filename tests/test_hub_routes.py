@@ -33,6 +33,11 @@ HOST_A = "10.17.91.235"
 #: A second address for the pins that need two boxes - adding one, filtering runs by campaign.  It is a fixture,
 #: and these pins dial nothing: `Hub.run_command` is replaced, so no ssh leaves the process.
 HOST_B = "10.17.90.120"
+#: The three runs `seed` writes: a baseline, a candidate that found something, and the newer candidate that
+#: superseded it.  Named because criterion 10's pins and criterion 5's pins both have to cite them exactly.
+RUN_BASE = "20261229T100000Z-baseaaaa"
+RUN_OLDER = "20261230T080000Z-olderbbb"
+RUN_NEWEST = "20261230T211807Z-candcccc"
 #: The revision this checkout's checklists actually are.  A fixture that invented one would make every campaign in
 #: these pins internally consistent and externally wrong: the hub refuses a baseline measured against a different
 #: revision, and that refusal is only testable against the revision the hub really stands on.
@@ -220,6 +225,92 @@ class TestAddingABoxOverHttp:
         with Served() as hub:
             assert hub.get_status("/boxes") == 200
             assert hub.get_status("/boxes/add") == 404, "a GET on a POST target answers 404, not the page"
+
+
+class TestComparingAnyTwoRuns:
+    """Criterion 5: any two runs of one checklist, per checkbox, through the same machinery a campaign uses."""
+
+    def test_two_runs_of_one_checklist_get_the_table_with_their_classes(self):
+        with Served() as hub:
+            status, html = hub.get(f"/compare?baseline={RUN_BASE}&candidate={RUN_OLDER}")
+            assert status == 200
+            assert RUN_BASE in html and RUN_OLDER in html, "the page says which two runs are on the table"
+            assert "regression" in html, "the older run is where the regression shows"
+            assert "This is not a campaign" in html, \
+                "an ad hoc comparison must not read like a campaign's verdict (the apostrophe is escaped, so the " \
+                "needle stops before it)"
+
+    def test_the_ad_hoc_table_counts_what_the_campaign_table_counts(self):
+        """The two surfaces run the same call, and the numbers are compared, not assumed.
+
+        Criterion 7 already pins the campaign page against its export; this is criterion 5's version of the same
+        rule: a second way to ask the question must not be a second way to answer it.  The counts line is lifted out
+        of each page and compared as text, because "the same function is used" is not something a reader can see.
+        """
+        def counts_of(page: str) -> str:
+            start = page.index('<span class=row>')
+            end = page.index('checkboxes have a comparison')
+            return page[start:end]
+
+        with Served() as hub:
+            _status, campaign_page = hub.get(f"/campaigns/{hub.campaign}")
+            _status, ad_hoc = hub.get(f"/compare?baseline={RUN_BASE}&candidate={RUN_NEWEST}")
+            assert counts_of(campaign_page) == counts_of(ad_hoc), \
+                "the campaign's own pair and an ad hoc pair of the same two runs state different numbers"
+
+    def test_a_run_that_is_not_in_the_store_is_answered_in_words(self):
+        with Served() as hub:
+            _status, html = hub.get(f"/compare?baseline={RUN_BASE}&candidate=20310101T000000Z-nowhere")
+            assert "That pair cannot be compared" in html and "20310101T000000Z-nowhere" in html
+            assert "/history" in html, "and it says where the real run ids live"
+
+    def test_naming_one_run_twice_is_refused_rather_than_compared_against_itself(self):
+        with Served() as hub:
+            _status, html = hub.get(f"/compare?baseline={RUN_BASE}&candidate={RUN_BASE}")
+            assert "same one twice" in html
+
+    def test_two_runs_of_different_checklists_are_not_compared(self):
+        """The qualifier in criterion 5 is a rule, so it has a refusal and a reason."""
+        with Served() as hub:
+            host, run_id = HOST_B, "20310101T000000Z-power"
+            hub.store.save_run(host, run_id, {"host": host, "run_id": run_id, "suite": "system76-power",
+                                              "run_status": "finished", "started": "2031-01-01T00:00:00+0000",
+                                              "checklist": {"digest": CURRENT_DIGEST}})
+            bundle = hub.store.run_dir(host, run_id) / "bundle"
+            bundle.mkdir(parents=True, exist_ok=True)
+            (bundle / "manifest.json").write_text(json.dumps({"status": "finished", "tests": []}), encoding="utf-8")
+            _status, html = hub.get(f"/compare?baseline={RUN_BASE}&candidate={run_id}")
+            assert "different checklists" in html
+            assert "system76-power" in html and SUITE in html, "the refusal names both, so the next try is informed"
+
+    def test_two_runs_of_different_checklist_revisions_are_not_compared(self):
+        """Decision 11.3, applied to an ad hoc question as much as to a campaign's baseline."""
+        with Served() as hub:
+            host, run_id = HOST_B, "20310101T000000Z-stale"
+            hub.store.save_run(host, run_id, {"host": host, "run_id": run_id, "suite": SUITE,
+                                              "run_status": "finished", "started": "2031-01-01T00:00:00+0000",
+                                              "checklist": {"digest": "0" * 12}})
+            bundle = hub.store.run_dir(host, run_id) / "bundle"
+            bundle.mkdir(parents=True, exist_ok=True)
+            (bundle / "manifest.json").write_text(json.dumps({"status": "finished", "tests": []}), encoding="utf-8")
+            _status, html = hub.get(f"/compare?baseline={RUN_BASE}&candidate={run_id}")
+            assert "different revisions" in html
+            assert "000000000000" in html and CURRENT_DIGEST in html, "the two revisions are both quoted"
+
+    def test_a_run_with_no_bundle_in_the_store_is_said_to_have_no_verdicts(self):
+        with Served() as hub:
+            host, run_id = HOST_B, "20310101T000000Z-nobundle"
+            hub.store.save_run(host, run_id, {"host": host, "run_id": run_id, "suite": SUITE,
+                                              "run_status": "finished", "started": "2031-01-01T00:00:00+0000",
+                                              "checklist": {"digest": CURRENT_DIGEST}})
+            _status, html = hub.get(f"/compare?baseline={RUN_BASE}&candidate={run_id}")
+            assert "no bundle in this store" in html
+
+    def test_the_history_page_reaches_this_page(self):
+        """A page that lists runs is where the question gets asked, so the link belongs there."""
+        with Served() as hub:
+            _status, html = hub.get("/history")
+            assert 'href="/compare"' in html
 
 
 class TestTheAddressBar:

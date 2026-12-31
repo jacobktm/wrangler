@@ -63,6 +63,7 @@ LADDER = (
     ("/checklists/<suite>/<n>", "one checkbox - what it asks, what covers it, every verdict recorded for it"),
     ("/boxes", "every configured box, by model, with its state"),
     ("/history", "the runs - one row per run, with its counts"),
+    ("/compare", "any two runs of one checklist, checkbox by checkbox"),
     ("/runs/<id>", "one run - what it settled, checkbox by checkbox"),
     ("/bundle/<box>/<id>/", "the files that are the proof, folder by folder"),
     ("/glossary", "the one status vocabulary every page on this site uses"),
@@ -670,6 +671,74 @@ def _campaign_run_form(ident: str, answer: dict[str, Any]) -> str:
         'placeholder="kept for this job only"></label>'
         '<label>which tests <input name=tests placeholder="empty runs the whole suite"></label>'
         '<button type=submit>Start the run</button></form></details>')
+
+
+def compare_page(store: Store, *, baseline: str = "", candidate: str = "",
+                 checklists: Path | None = None) -> str:
+    """Two runs out of history, per checkbox - the same table a campaign page shows.
+
+    Acceptance criterion 5 exists so an ad hoc question ("is this older run really the same as this newer one?") uses
+    the same machinery as a campaign rather than a second counting rule.  `hub.campaigns.ad_hoc_pair` decides whether
+    the two runs may be compared at all, and this page shows its reason verbatim when they may not: a table of two
+    runs that answered different checklists is not a comparison, it is a fabrication with column headers.
+    """
+    from hub import campaigns as campaign_records
+
+    body = [_compare_form(store, baseline=baseline, candidate=candidate)]
+    if not baseline and not candidate:
+        body.append('<p class=note>A comparison is two runs of <b>one checklist</b>.  The hub refuses the pairs that '
+                    'are not - a different checklist, a different revision of it, a run with no bundle here, or the '
+                    'same run twice - and says which, rather than printing a table that would read like an answer.</p>')
+        return page("Compare two runs", "\n".join(body), current="/history",
+                    crumbs=(("/history", "History"), (None, "compare two runs")),
+                    subtitle="the per-checkbox comparison, for any two runs of one checklist")
+
+    pair = campaign_records.ad_hoc_pair(store, baseline, candidate)
+    if not pair.get("ok"):
+        body.append(banner("That pair cannot be compared", str(pair.get("reason") or "")))
+        return page("Compare two runs", "\n".join(body), current="/history",
+                    crumbs=(("/history", "History"), (None, "compare two runs")))
+
+    answer = {"rows": [], "headline": None, "suite": pair["suite"],
+              "baseline": pair["baseline"], "candidate": pair["candidate"]}
+    manifest = _manifest_for(checklists, pair["suite"])
+    result = campaign_records.compare_runs(store, pair["baseline"], pair["candidate"], manifest)
+    answer["rows"], answer["headline"] = result["rows"], result["headline"]
+    body.append(banner("This is not a campaign's answer",
+                       "It is these two runs, checkbox by checkbox. Nothing here picked a baseline, started a run, "
+                       "or changed which run any campaign considers its candidate.", info=True))
+    body.append(_counts_line(answer["headline"]))
+    body.append("<h2>The two sides</h2>")
+    body.append(facts([("baseline (A)", _side_facts(store, pair["baseline"], False)),
+                       ("candidate (B)", _side_facts(store, pair["candidate"], False))]))
+    body.append("<h2>The comparison</h2>")
+    body.append(_comparison_table(store, answer))
+    body.append(f'<p class=action><a class=button href="/history?query={esc(str(pair["candidate"]))}">'
+                'Find these runs again</a> ')
+    body.append('<a class=button href="/campaigns">Campaigns</a></p>')
+    return page("Compare two runs", "\n".join(body), current="/history",
+                crumbs=(("/history", "History"), (None, "compare two runs")),
+                subtitle=f"{pair['baseline']['run_id']} against {pair['candidate']['run_id']}")
+
+
+def _compare_form(store: Store, *, baseline: str, candidate: str) -> str:
+    """The two run ids, with the store's runs offered as suggestions.
+
+    A get form, not a post, because the comparison is a question worth pasting into a bug report - the same rule
+    `/history`'s filters follow.  The datalist is convenience only: the ids are typed as freely as they are cited
+    everywhere else on this site.
+    """
+    options = "".join(f'<option value="{esc(str(run.get("run_id")))}">'
+                      f'{esc(str(store.machine(str(run.get("host") or "")).get("model") or "model not reported"))} '
+                      f'- {esc(str(run.get("suite") or "no suite"))} - {esc(_when(run.get("started")))}</option>'
+                      for run in store.runs()[:40])
+    return (f'<form method=get action=/compare class=grid>'
+            f'<label>run A (the side you are comparing against) <input name=baseline list=runs value="{esc(baseline)}"'
+            f' size=28></label>'
+            f'<label>run B (the side under test) <input name=candidate list=runs value="{esc(candidate)}"'
+            f' size=28></label>'
+            f'<datalist id=runs>{options}</datalist>'
+            '<button type=submit>Compare</button></form>')
 
 
 def campaign_new_form(store: Store, checklists: Path | None) -> str:
@@ -2819,6 +2888,10 @@ def history(store: Store, *, query: str = "", host: str = "", verdict: str = "",
                            "A run collected before campaigns existed, or started from a box page, carries no "
                            "campaign and never appears here - which is why the unfiltered count stays on the page."
                            f'  <a href="/campaigns/{esc(campaign)}">Back to the campaign</a>'))
+
+    body.append('<p class=action><a class=button href="/compare">Compare two runs checkbox by checkbox</a> '
+                '<span class=note>the same table a campaign page shows, for any two runs of one checklist this hub '
+                'holds</span></p>')
 
     body.append("<h2>Runs</h2>")
     body.append(search_box(placeholder="narrow these rows as you type"))

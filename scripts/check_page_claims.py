@@ -72,6 +72,7 @@ ROUTES: dict[str, str] = {
     "export-suite": "/export/cosmic-settings",
     "box": "/box/10.17.90.120",
     "boxes": "/boxes",
+    "compare": "/compare",
 }
 
 #: Copy this project owns: it must be on these pages whether the store is empty or full, so it is checkable
@@ -147,6 +148,11 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
      "note": "where the hub's key ends up, said out loud next to the field that asks for a password"},
     {"needle": "boxes configured", "routes": ("boxes",), "source": "hub/render.py",
      "note": "section 5.1.4: the page counts configured boxes, not only reporting ones, or a broken box is hidden"},
+    # Criterion 5's page: any two runs of one checklist, and the page that asks says what a comparison requires
+    # before it will make one.
+    {"needle": "A comparison is two runs of", "routes": ("compare",), "source": "hub/render.py"},
+    {"needle": "Compare two runs checkbox by checkbox", "routes": ("history",), "source": "hub/render.py",
+     "note": "the way into the ad hoc comparison is the page that lists runs"},
     {"needle": "A row is a run", "routes": ("history",), "source": "hub/render.py"},
     {"needle": "Nothing is in flight", "routes": ("running",), "source": "hub/render.py"},
     # The sentence is wrapped across two string literals in render.py, so the grounding probe is the first half and
@@ -223,6 +229,10 @@ STATIC_ABSENT: list[dict[str, str]] = [
             "queue a run that no campaign owns"},
     {"needle": "action=/submit", "route": "history",
      "why": "/history is the record, not the switch"},
+    # The compare page asks before it answers.  Rendering counts for a pair nobody named would be the hub answering
+    # a question that was not asked, which is the defect class this whole page exists to avoid.
+    {"needle": "checkboxes have a comparison that is an answer", "route": "compare",
+     "why": "no pair has been named, so there is nothing to count"},
     {"needle": "action=/submit", "route": "checklist-suite",
      "why": "a checkbox page explains a claim; the decision to measure it is made on a campaign"},
     # The export cites the checklist at the page a person can read, not the endpoint a script fetched, and its
@@ -385,7 +395,8 @@ def offline_pages() -> dict[str, str]:
         "export": render.export_index(store, checklists=checklists),
         "export-suite": render.export_page(store, "cosmic-settings", checklists=checklists),
         "box": render.box(store, "10.17.90.120"),
-        "boxes": render.boxes(store),
+        "boxes": render.boxes(store, checklists=checklists),
+        "compare": render.compare_page(store, checklists=checklists),
         "start": render.start(store),
     }
 
