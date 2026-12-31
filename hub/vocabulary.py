@@ -6,7 +6,7 @@ each carried a slightly different meaning on a slightly different page, and a re
 tell whether they were looking at the same fact.  A page that needs a paragraph to explain what its numbers do not
 mean has the wrong numbers, so the meaning moves here, into named states, and the pages get one line each.
 
-Four families, kept apart because they answer different questions:
+Six families, kept apart because they answer different questions:
 
 * **verdicts** - what one checkbox measured on one side: `passed`, `failed`, `unknown` (it ran and no determination
   was possible), `not run`.
@@ -15,7 +15,7 @@ Four families, kept apart because they answer different questions:
   work for different people, and neither is a result about the product.
 * **comparison classes** - what two sides say together: `proven`, `regression`, `fixed`, `failing both`,
   `candidate only`, `baseline only`, `no verdict`.  This is the headline of a campaign; a single side's count never is.
-* **states** - a box's lifecycle and a campaign's lifecycle.
+* **states** - a box's lifecycle, a campaign's lifecycle, and whether a manual session is still being filled in.
 
 Colour follows meaning across all of them: green only for `passed` and `proven`, red only for `failed` and
 `regression`, amber for `unknown` and anything waiting, grey for absence.  A reader who has learned one colour can
@@ -90,6 +90,20 @@ CAMPAIGN_DRAFT, CAMPAIGN_RUNNING = "draft", "running"
 CAMPAIGN_WAITING_MANUAL, CAMPAIGN_COMPLETE, CAMPAIGN_ERROR = "waiting on manual", "complete", "error"
 CAMPAIGN_STATES = (CAMPAIGN_DRAFT, CAMPAIGN_RUNNING, CAMPAIGN_WAITING_MANUAL, CAMPAIGN_COMPLETE, CAMPAIGN_ERROR)
 
+# --- manual session states -------------------------------------------------------------------------------
+#
+# Two words, because there is one transition: a person starts a session, and a person ends it.  Ending it is the same
+# action whether or not anything was recorded, which is why there is no `abandoned`: a session that was started and
+# walked away from ends with no verdicts, the campaign keeps asking for those checkboxes, and a third state would let
+# an incomplete session look like a settled question.
+#
+# Neither word is green.  A sealed session is not a judgement about the product - the judgements inside it are, and
+# those are already `passed` and `failed` - so the colour rule ("green only for passed and proven") stays intact and
+# the session's own state stays grey.
+
+SESSION_OPEN, SESSION_SEALED = "in progress", "sealed"
+SESSION_STATES = (SESSION_OPEN, SESSION_SEALED)
+
 # --- colour, by meaning ---------------------------------------------------------------------------------
 
 #: CSS custom properties, not hex codes: the theme owns the palette, this owns the meaning.
@@ -102,6 +116,7 @@ COLOUR = {
     NO_TEST_YET: "notrun", MANUAL_PENDING: "notrun", NEEDS_STAND_IN: "notrun", DESELECTED: "notrun",
     BOX_READY: "passed", BOX_UNREACHABLE: "failed", BOX_ERROR: "failed", CAMPAIGN_ERROR: "failed",
     CAMPAIGN_COMPLETE: "passed", CAMPAIGN_DRAFT: "notrun",
+    SESSION_OPEN: "unknown", SESSION_SEALED: "notrun",
 }
 
 
@@ -194,6 +209,8 @@ def glossary() -> list[tuple[str, str, str]]:
         ("campaign state", CAMPAIGN_WAITING_MANUAL, "automated sides are done and manual checkboxes remain"),
         ("campaign state", CAMPAIGN_COMPLETE, "every checkbox has a class that is an answer"),
         ("campaign state", CAMPAIGN_ERROR, "a side or a collection failed in a way that needs a decision"),
+        ("session state", SESSION_OPEN, "someone is checking it now; nothing in it is a verdict on the campaign yet"),
+        ("session state", SESSION_SEALED, "ended; what it recorded is now that side's answer, beside that side's run"),
     ]
 
 

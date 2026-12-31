@@ -117,7 +117,7 @@ def _bundle_root(host: str, run_id: str) -> str:
 # to be the same call.
 
 
-def _manifest_for(checklists: Path | None, suite: str) -> dict[str, Any]:
+def manifest_for(checklists: Path | None, suite: str) -> dict[str, Any]:
     """The checklist a campaign answers, from the hub's own tree.
 
     A campaign with no manifest is not a campaign with an empty checklist: the hub has lost the document, and saying
@@ -160,7 +160,7 @@ def campaign_export_markdown(store: Store, ident: str, checklists: Path | None, 
     if not record.get("id"):
         return None
     answer = _campaign_answer(store, ident, checklists)
-    manifest = _manifest_for(checklists, str(answer.get("suite") or ""))
+    manifest = manifest_for(checklists, str(answer.get("suite") or ""))
     if not manifest:
         return None
     return campaign_export.export(answer, manifest, base=base,
@@ -178,13 +178,14 @@ def _campaign_answer(store: Store, ident: str, checklists: Path | None, *, again
 
     record = store.campaign(ident)
     suite = str(record.get("suite") or "")
-    manifest = _manifest_for(checklists, suite)
+    manifest = manifest_for(checklists, suite)
     jobs = store.jobs_for(ident)
     answer = campaigns.campaign_comparison(store, ident, manifest,
                                            running=any(str(job.get("state") or "") in LIVE_JOB_STATES for job in jobs),
                                            against=against)
     answer["jobs"] = jobs
     answer["suite"] = suite
+    answer["manifest"] = manifest
     answer["manifest_items"] = len(manifest.get("items") or [])
     answer["manifest_missing"] = not manifest
     return answer
@@ -370,6 +371,10 @@ def _side_verdict(store: Store, side: dict[str, Any] | None, row: dict[str, Any]
 
     The link goes to the coverage folder in that run's bundle - the frames, witness text and logs for those ids -
     because a verdict that takes two clicks to check is a verdict a reviewer will not check.
+
+    A line a person settled is linked to the session that settled it, and to whatever was captured while they were
+    doing it.  Both are one click, like a test's evidence folder: "a person said so" is a claim about a person's
+    observation, and the note and the capture are what make it checkable.
     """
     if not side or not side.get("run_id"):
         return f'<span class=note>{esc(words.NO_VERDICT)}: no run on this side</span>'
@@ -380,8 +385,15 @@ def _side_verdict(store: Store, side: dict[str, Any] | None, row: dict[str, Any]
     host, run_id = str(side.get("host") or ""), str(side.get("run_id") or "")
     ids = (row.get("evidence") or {}).get(f"{which}_ids") or []
     links = [_item_evidence(store, host, run_id, str(name)) for name in ids]
-    return badge(str(verdict)) + (f'<br><span class=evid>{" ".join(links)}</span>' if links
-                                  else '<br><span class=note>no coverage id recorded this line</span>')
+    for record in (row.get("manual") or {}).get(which) or []:
+        session = str(record.get("session") or "")
+        links.append(f'<a href="/sessions/{esc(session)}">the session that recorded this</a>')
+        for path in record.get("evidence") or []:
+            links.append(f'<a href="{_bundle_root(host, run_id)}/{esc(str(path))}">what was captured</a>')
+    if links:
+        return badge(str(verdict)) + f'<br><span class=evid>{" ".join(links)}</span>'
+    return (badge(str(verdict)) + '<br><span class=note>nothing recorded this line - neither a coverage id in this '
+            'bundle nor a session on this run</span>')
 
 
 def _comparison_table(store: Store, answer: dict[str, Any]) -> str:
@@ -544,15 +556,7 @@ def campaign_page(store: Store, ident: str, *, checklists: Path | None = None, a
     body.append(search_box(placeholder="filter these checkboxes"))
     body.append(_comparison_table(store, answer))
 
-    manual = [row for row in answer.get("rows") or [] if str(row.get("absence") or "") == words.MANUAL_PENDING]
-    body.append(f'<h2>Manual checkboxes ({len(manual)})</h2>')
-    if manual:
-        body.append(table(["#", "checkbox", "state"],
-                          [[f'{row.get("n")}', _checkbox_text(row),
-                            '<span class=note>no session has recorded a verdict on either side</span>']
-                           for row in manual]))
-    else:
-        body.append('<p class=note>No checkbox on this checklist is left for a person to check by hand.</p>')
+    body.append(_manual_section(store, ident, answer))
 
     body.append("<h2>Activity</h2>")
     jobs = answer.get("jobs") or []
@@ -701,7 +705,7 @@ def compare_page(store: Store, *, baseline: str = "", candidate: str = "",
 
     answer = {"rows": [], "headline": None, "suite": pair["suite"],
               "baseline": pair["baseline"], "candidate": pair["candidate"]}
-    manifest = _manifest_for(checklists, pair["suite"])
+    manifest = manifest_for(checklists, pair["suite"])
     result = campaign_records.compare_runs(store, pair["baseline"], pair["candidate"], manifest)
     answer["rows"], answer["headline"] = result["rows"], result["headline"]
     body.append(banner("This is not a campaign's answer",
@@ -739,6 +743,243 @@ def _compare_form(store: Store, *, baseline: str, candidate: str) -> str:
             f' size=28></label>'
             f'<datalist id=runs>{options}</datalist>'
             '<button type=submit>Compare</button></form>')
+
+
+def _manual_section(store: Store, ident: str, answer: dict[str, Any]) -> str:
+    """The checkboxes a person has to check, what the campaign's sessions have recorded, and how to start one.
+
+    Split by side, because that is what a session is for: the same line checked on the baseline and on the candidate
+    is a comparison, and the same line checked on one side only is one verdict (and the table says so).  The reason a
+    side cannot have a session is shown here rather than only on the refusal, so the person at the box learns it
+    before walking to the machine.
+    """
+    from hub import manual as sessions
+
+    recordable, keyless = sessions.lines(answer.get("manifest") or {})
+    by_n = {int(row["n"]): row for row in answer.get("rows") or [] if str(row.get("n") or "").isdigit()}
+    parts = [f'<h2>Manual checkboxes ({len(recordable)})</h2>']
+    if not recordable:
+        parts.append('<p class=note>This checklist declares no checkbox a person can record. A line becomes '
+                     'recordable by declaring a hand join key in the checklist\'s decisions file; until it does, a '
+                     'verdict recorded against it would join nothing, and the hub will not offer a form for an answer '
+                     'it cannot place.</p>')
+        if keyless:
+            parts.append(table(["#", "checkbox", "why it cannot be recorded"],
+                               [[f'{line.get("n")}', esc(str(line.get("checkbox") or "")),
+                                 '<span class=note>no hand join key is declared for this line</span>']
+                                for line in keyless]))
+        return "".join(parts)
+
+    for side in ("baseline", "candidate"):
+        label = "baseline (A)" if side == "baseline" else "candidate (B)"
+        parts.append(f'<h3>{label}</h3>')
+        rows = []
+        for line in recordable:
+            row = by_n.get(int(line["n"])) if line.get("n") is not None else None
+            hand = ((row or {}).get("manual") or {}).get(side) or []
+            if hand:
+                recorded = "; ".join(
+                    f'{badge(str(rec.get("verdict")))} in '
+                    f'<a href="/sessions/{esc(str(rec.get("session") or ""))}">{esc(str(rec.get("session") or ""))}</a>'
+                    + (f' — {esc(str(rec.get("note") or ""))}' if rec.get("note") else "") for rec in hand)
+            elif str((row or {}).get("absence") or "") == words.MANUAL_PENDING:
+                recorded = f'<span class=note>{esc(words.MANUAL_PENDING)} - no session on this side has recorded it</span>'
+            else:
+                recorded = '<span class=note>settled by this run\'s test, not by a session</span>'
+            capture = sessions.capture_for(str(line.get("id") or ""))
+            watch = (f'<code>{esc(capture["command"])}</code>' if capture["command"]
+                     else f'<span class=note>{esc(capture["why"])}</span>')
+            rows.append([f'{line.get("n")}',
+                         f'{esc(str(line.get("checkbox") or ""))}'
+                         f'<br><span class=mono>{esc(str(line.get("id") or ""))}</span>', recorded, watch])
+        parts.append(table(["#", "checkbox", "what this side records", "captured while it is checked"], rows))
+        allowed = sessions.recordable(store, ident, side)
+        in_progress = sessions.open_session(store, ident, side)
+        if in_progress:
+            parts.append(f'<p class=action><a class=button href="/sessions/{esc(str(in_progress["id"]))}">'
+                         'Open the session in progress on this side</a> '
+                         '<span class=note>one session at a time per side: two open sessions would leave the '
+                         'comparison not knowing which one is this side\'s answer</span></p>')
+        elif allowed.get("ok"):
+            parts.append(f'<form method=post action="/campaigns/{esc(ident)}/manual" class=inline>'
+                         f'<input type=hidden name=side value="{esc(side)}">'
+                         '<button type=submit>Start a manual session for this side</button></form>'
+                         '<p class=note>The session is stored under this side\'s run, so every verdict it records '
+                         'carries the same package version, box and checklist revision as the run\'s own verdicts. '
+                         'It counts when you end it.</p>')
+        else:
+            parts.append(f'<p class=note>{esc(str(allowed.get("reason") or ""))}.  '
+                         f'Next: {esc(str(allowed.get("next") or ""))}</p>')
+
+    every = sessions.for_campaign(store, ident)
+    parts.append(f'<h3>Sessions on this campaign ({len(every)})</h3>')
+    if not every:
+        parts.append('<p class=note>No manual session has been opened on this campaign.</p>')
+    else:
+        parts.append(table(["session", "side", "state", "started", "ended", "lines recorded"],
+                           [[f'<a href="/sessions/{esc(str(session.get("id")))}">'
+                             f'{esc(str(session.get("id")))}</a>',
+                             esc(str(session.get("side") or "")), badge(str(session.get("state") or "")),
+                             _when(session.get("started")), _when(session.get("ended")) if session.get("ended")
+                             else '<span class=note>still open</span>',
+                             str(len([entry for entry in session.get("records") or [] if entry.get("verdict")]))]
+                            for session in every]))
+    if keyless:
+        parts.append('<p class=note>' + str(len(keyless)) + ' manual line(s) on this checklist cannot be recorded '
+                     'because no hand join key is declared for them.</p>')
+    return "".join(parts)
+
+
+def _capture_line(entry: dict[str, Any] | None, declaration: dict[str, str]) -> str:
+    """What this line's capture is doing right now, in words the hub can prove.
+
+    Section 5.4.1 asks the session page to say what is being captured for the item in progress.  "In progress" is a
+    fact about a process on a box, so the sentence is built from what the hub actually did about it: started, kept,
+    produced nothing, or never started because this hub could not dial the box.  A line with no declared capture says
+    that too - the alternative is a blank cell that reads like a failure.
+    """
+    if not declaration["command"]:
+        return f'<span class=note>{esc(declaration["why"])}</span>'
+    head = f'<code>{esc(declaration["command"])}</code>'
+    if not entry:
+        return f'{head}<br><span class=note>not started on this session</span>'
+    if entry.get("file"):
+        return f'{head}<br><span class=note>kept - {entry.get("lines")} line(s) in `{esc(str(entry["file"]))}`</span>'
+    if entry.get("started"):
+        return f'{head}<br><span class=note>being captured now, since {_when(entry.get("at"))}</span>'
+    return (f'{head}<br><span class=note>not running: exit {esc(str(entry.get("rc") or ""))} - '
+            f'{esc(str(entry.get("detail") or ""))[:140]}</span>')
+
+
+def session_page(store: Store, session_id: str, *, checklists: Path | None = None,
+                 notice: tuple[str, str] | None = None) -> str:
+    """One manual session: the lines it was opened for, the verdict form, and what was captured.
+
+    Ordered the way section 7 asks - the session's own state first, then what it recorded, then provenance.  The
+    state matters more here than on most pages: while a session is open its records are notes, and a person at the
+    box who believed otherwise would think the campaign had an answer it does not have yet.
+    """
+    from hub import manual as sessions
+
+    session = store.find_session(session_id)
+    if not session.get("id"):
+        return page("session not found",
+                    banner("No manual session with that id",
+                           "Sessions are stored under the run they were started for. The campaign page lists the "
+                           "sessions it has had.", info=True)
+                    + '<p class=action><a class=button href="/campaigns">All campaigns</a></p>',
+                    current="/campaigns", crumbs=(("/campaigns", "Campaigns"), (None, "session not found")))
+
+    ident = str(session.get("campaign") or "")
+    record = store.campaign(ident)
+    label = f'{record.get("repo") or ""} {record.get("branch") or ""}'.strip() or ident
+    host, run_id = str(session.get("host") or ""), str(session.get("run_id") or "")
+    open_now = str(session.get("state") or "") == words.SESSION_OPEN
+    body: list[str] = []
+    if notice:
+        body.append(banner(notice[0], notice[1]))
+    body.append(banner(f'Session {session.get("state")} - {session.get("side")} side',
+                       ("Nothing recorded in an open session is a verdict on the campaign yet. Ending the session "
+                        "seals it into the campaign, and the comparison on the campaign page starts using it."
+                        if open_now else
+                        "This session is sealed: what it recorded is the "
+                        f'{session.get("side")} side\'s answer, carried with that run\'s package version.'),
+                       info=open_now))
+
+    manifest = manifest_for(checklists, str(session.get("suite") or ""))
+    declared = {str(line["id"]): line for line in session.get("lines") or []}
+    recorded = {str(entry.get("id")): entry for entry in session.get("records") or [] if entry.get("verdict")}
+    captures = {str(entry.get("id")): entry for entry in session.get("captures") or []}
+    rows = []
+    for key, line in declared.items():
+        entry = recorded.get(key)
+        watch = _capture_line(captures.get(key), sessions.capture_for(key))
+        verdict = (badge(str(entry.get("verdict"))) + (f'<br><span class=note>{esc(str(entry.get("note") or ""))}</span>'
+                                                       if entry.get("note") else "")) if entry \
+            else f'<span class=note>{esc(words.MANUAL_PENDING)}</span>'
+        rows.append([f'{line.get("n")}', esc(str(line.get("checkbox") or "")), watch, verdict])
+    body.append("<h2>The lines this session was opened for</h2>")
+    body.append(table(["#", "checkbox", "what is captured while you check it", "recorded so far"], rows))
+
+    if open_now:
+        fields = "".join(
+            f'<tr><td>{esc(str(line.get("n")))}<br><span class=mono>{esc(key)}</span></td>'
+            f'<td>{esc(str(line.get("checkbox") or ""))}</td>'
+            f'<td><select name="verdict:{esc(key)}"><option value=""></option>'
+            f'<option value="{words.PASSED}">{esc(words.PASSED)}</option>'
+            f'<option value="{words.FAILED}">{esc(words.FAILED)}</option></select></td>'
+            f'<td><input name="note:{esc(key)}" size=48 placeholder="what you saw"></td></tr>'
+            for key, line in declared.items())
+        body.append('<h2>Record what you saw</h2>'
+                    '<p class=note>A verdict is <b>passed</b> or <b>failed</b>, and a line you did not check is left '
+                    'blank: filing a verdict for a line nobody checked would be the hub recording an observation '
+                    'that was never made. A note without a verdict is kept as a note.</p>'
+                    f'<form method=post action="/sessions/{esc(str(session.get("id")))}/record">'
+                    f'<table><tr><th>#</th><th>checkbox</th><th>verdict</th><th>note</th></tr>{fields}</table>'
+                    '<p class=action><button type=submit>Save these rows</button></p></form>')
+
+        capture_fields = "".join(
+            f'<tr><td>{esc(str(line.get("n")))}<br><span class=mono>{esc(key)}</span></td>'
+            f'<td><code>{esc(sessions.capture_for(key)["command"])}</code>'
+            f'<br>{_capture_line(captures.get(key), sessions.capture_for(key))}</td>'
+            f'<td><button name="action" value="start">start it again</button> '
+            f'<button name="action" value="collect">collect now</button></td></tr>'
+            for key, line in declared.items() if sessions.capture_for(key)["command"])
+        if capture_fields:
+            body.append('<h2>Capture</h2>'
+                        '<p class=note>These start when the session starts, run on the box, and are kept beside this '
+                        'session in the store, linked from the verdict they belong to.  Ending the session stops them '
+                        'and files what they produced.  The controls here are for the cases that need a second try: a '
+                        'capture the box refused (no passwordless sudo, no such tool), or one you want filed before '
+                        'you move on.  A capture that fails is written down as a failed capture - your verdict still '
+                        f'stands, and a tool that did not run is not a result about the product. Each capture ends by '
+                        f'itself after {sessions.CAPTURE_SECONDS} seconds.</p>'
+                        f'<form method=post action="/sessions/{esc(str(session.get("id")))}/capture">'
+                        '<table><tr><th># / line</th><th>command and what it is doing</th><th>action</th></tr>'
+                        f'{capture_fields}</table>'
+                        '<p class=action><input name=id placeholder="the line id above" size=34>'
+                        '<button type=submit>Send</button></p></form>')
+        body.append(f'<form method=post action="/sessions/{esc(str(session.get("id")))}/end">'
+                    '<p class=action><button type=submit>End this session and seal it into the campaign</button></p>'
+                    '</form>')
+    else:
+        body.append('<p class=action><a class=button href="/campaigns/'
+                    f'{esc(ident)}">Back to the campaign</a> <span class=note>a sealed session records nothing '
+                    'further; start a new one for more lines</span></p>')
+
+    if captures:
+        body.append("<h2>Captures</h2>")
+        body.append(table(["line", "what was captured", "evidence"],
+                          [[f'<span class=mono>{esc(str(entry.get("id")))}</span>',
+                            _capture_line(entry, {"command": str(entry.get("command") or ""), "why": ""}),
+                            (f'<a href="/bundle/{esc(host)}/{esc(run_id)}/manual/{esc(str(session.get("id")))}'
+                             f'/{esc(str(entry.get("file")))}">open the log</a>' if entry.get("file")
+                             else '<span class=note>nothing was filed for this line, so there is no log to open; '
+                                  'the session\'s activity log says why</span>')]
+                           for entry in captures.values()]))
+
+    events = session.get("events") or []
+    if events:
+        body.append("<h2>Activity</h2><ul class=timeline>" + "".join(
+            f'<li><b>{esc(str(event.get("text") or ""))}</b><span class=note>{_when(event.get("at"))}</span></li>'
+            for event in events) + "</ul>")
+
+    body.append('<details class=admin><summary>Provenance and identifiers</summary>' + facts([
+        ("session", f'<code>{esc(str(session.get("id")))}</code>'),
+        ("campaign", f'<a href="/campaigns/{esc(ident)}">{esc(label)}</a>'),
+        ("side", esc(str(session.get("side") or ""))),
+        ("the run these verdicts belong to", f'<a href="/runs/{esc(run_id)}"><code>{esc(run_id)}</code></a> '
+         f'on <code>{esc(host)}</code>'),
+        ("checklist revision this session answers", f'<code>{esc(str(session.get("checklist_digest") or ""))}</code>'),
+        ("opened", _when(session.get("started"))), ("ended", _when(session.get("ended"))),
+    ]) + "</details>")
+    body.append(f'<p class=action><a class=button href="/campaigns/{esc(ident)}">Back to the campaign</a> '
+                f'<a class=button href="/runs/{esc(run_id)}">The run this session hangs off</a></p>')
+    return page(f'manual session {session.get("id")}', "".join(body), current="/campaigns",
+                crumbs=(("/campaigns", "Campaigns"), (f"/campaigns/{esc(ident)}", label),
+                        (f"/runs/{esc(run_id)}", run_id), (None, "manual session")),
+                subtitle=f'{session.get("side")} side - {len(declared)} line(s) - '
+                         f'{len(recorded)} recorded')
 
 
 def campaign_new_form(store: Store, checklists: Path | None) -> str:

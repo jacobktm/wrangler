@@ -10,7 +10,10 @@ What each class marks
 ---------------------
 Rendering is rules-based per class (decision 11.6), with the COSMIC regression checklists as the reference shape:
 
-* `proven` - `[x]`, nothing owed: passed on the baseline and on the candidate.
+* `proven` - `[x]`, and for two tests nothing more is owed: passed on the baseline and on the candidate.  A line a
+  person checked by hand on both sides earns the same mark plus one sentence naming the sessions it came from
+  (acceptance criterion 4) - the class is the same, the evidence is not, and this document is the thing a reviewer
+  pastes into a pull request.
 * `regression` - `[ ]` and **REGRESSION** in words: passed on A, failed on B.  This is the line a reviewer is reading
   the document for, so it also appears at the top.
 * `fixed` - `[x]`, noted as improving on the candidate.
@@ -89,10 +92,15 @@ def states(answer: dict[str, Any]) -> dict[int, tuple[str, str, str]]:
         mark = MARK.get(cls, " ")
         reason = str(row.get("reason") or "")
         absence = str(row.get("absence") or "")
+        hands = row.get("manual") or {}
+        by_hand = bool(hands.get("baseline")) or bool(hands.get("candidate"))
         if cls == words.NO_VERDICT:
             note = ABSENCE_SENTENCE.get(absence) or reason or "neither side settled this line"
         elif cls == words.PROVEN:
-            note = ""
+            # A line settled by two tests owes no sentence - that is the ordinary case section 5.6 describes.  A line
+            # settled by a person does: the mark is the same, the evidence is not, and a reviewer deciding whether to
+            # trust a check mark is entitled to know which kind they are looking at.
+            note = reason if by_hand else ""
         elif cls in FRAMING:
             note = f"{FRAMING[cls]}: {reason}" if cls == words.REGRESSION else f"{reason} - {FRAMING[cls]}"
         else:
@@ -101,15 +109,20 @@ def states(answer: dict[str, Any]) -> dict[int, tuple[str, str, str]]:
         if row.get("children"):
             rule = "a parent line, decided by its sub-items"
             note = reason or note
+        if by_hand:
+            rule = f"{rule}; " if rule else ""
+            rule += "a person recorded this line by hand, in a session on one of the two runs"
         out[int(row["n"])] = (mark, note, rule)
     return out
 
 
 def links(row: dict[str, Any], answer: dict[str, Any], suite: str, *, base: str = "") -> list[str]:
-    """The links behind one checkbox: its own page, then each side's run and the evidence folders that settled it.
+    """The links behind one checkbox: its own page, then each side's run and the evidence that settled it.
 
     Every verdict is one click from its proof, which is acceptance criterion 6, and the two sides are labelled A and B
-    because a link that does not say which build it proves cannot support a claim about a build.
+    because a link that does not say which build it proves cannot support a claim about a build.  A verdict a person
+    recorded links the **session** they recorded it in, and the capture that ran while they were doing it: a reviewer
+    who cannot open what a hand check saw has been handed an assertion, not evidence.
     """
     out = [f"[this checkbox]({base}/checklist/{suite}/{row['n']})"]
     for which, short in (("baseline", "A"), ("candidate", "B")):
@@ -120,6 +133,12 @@ def links(row: dict[str, Any], answer: dict[str, Any], suite: str, *, base: str 
         out.append(f"[{short} run `{run_id}`]({base}/runs/{run_id})")
         for name in (row.get("evidence") or {}).get(f"{which}_ids") or []:
             out.append(f"[`{name}` {short} evidence]({base}/bundle/{host}/{run_id}/items/{name})")
+        for record in (row.get("manual") or {}).get(which) or []:
+            session = str(record.get("session") or "")
+            if session:
+                out.append(f"[{short} session `{session}`]({base}/sessions/{session})")
+            for path in record.get("evidence") or []:
+                out.append(f"[{short} capture taken by hand]({base}/bundle/{host}/{run_id}/{path})")
     observed = (row.get("evidence") or {}).get("observed_ids") or []
     if observed and not any(side.get("run_id") for side in (answer.get("baseline"), answer.get("candidate"))):
         out.append("*looked at: " + ", ".join(f"`{name}`" for name in observed) + " - settles nothing*")

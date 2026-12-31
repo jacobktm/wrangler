@@ -219,6 +219,34 @@ def test_an_absence_is_never_a_bare_unchecked_box(tmp_path):
         assert sentence in text, sentence
 
 
+def test_a_hand_checked_line_exports_checked_and_links_the_sessions_behind_it(tmp_path):
+    """Acceptance criterion 4 in the document a reviewer pastes into a pull request.
+
+    "A manual checkbox completed in a session on both sides exports as checked and proven" - so the mark has to be
+    `[x]`, the sentence has to say a person made it rather than a test, and each of the two sessions has to be one
+    click away.  The line is upstream's own touchpad checkbox, the join key is the checklist's own, and both runs are
+    the ones this fixture already measured: the only thing added here is a person checking the box on each side.
+    """
+    from hub import checklist
+    from hub import manual as sessions
+
+    store = build_store(tmp_path)
+    ident = campaigns.campaign_id("pop-os/cosmic-settings", "pr-2378")
+    manifest = checklist.load_manifest(CHECKLISTS, SUITE)
+    for side in ("baseline", "candidate"):
+        opened = sessions.start(store, campaign_ident=ident, side=side, manifest=manifest)
+        assert opened["ok"], opened
+        sessions.record(store, opened["session"]["id"], {"verdict:touchpad.click_behaviour": words.PASSED})
+        assert sessions.seal(store, opened["session"]["id"])["ok"]
+
+    text = markdown(store)
+    boxes = [line for line in text.splitlines() if line.startswith("- [")]
+    line = next(row for row in boxes if "All click behavior settings work as expected." in row)
+    assert "[x]" in line, f"completed on both sides, so the box is checked: {line}"
+    assert "recorded by hand on both sides" in line, line
+    assert line.count("/sessions/manual-") == 2, f"both sessions are linked, not mentioned: {line}"
+
+
 def test_the_four_absences_each_have_their_own_sentence_and_no_absence_lacks_one():
     """The absence sentences are a closed set, one per vocabulary absence.
 

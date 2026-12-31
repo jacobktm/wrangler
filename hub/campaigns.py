@@ -530,15 +530,23 @@ def compare_runs(store: Store, baseline: dict[str, Any], candidate: dict[str, An
 
     This is the seam acceptance criterion 5 needs: History lets a person pick any two runs of one checklist and gets
     the same table a campaign page shows, because it is the same call.
+
+    Each side brings two kinds of verdict: what its bundle measured, and what a person recorded in a sealed manual
+    session on that same run.  Both are passed to `comparison.table` - the hand ones separately, so the row can say
+    where a verdict came from - which is what makes acceptance criterion 4 true instead of nearly true: a checkbox
+    checked by hand on both sides is two verdicts on one checklist, and `compare()` classes them like any other pair.
     """
-    from hub import comparison
+    from hub import comparison, manual
 
     if not baseline or not candidate or not baseline.get("has_bundle") or not candidate.get("has_bundle"):
         return {"rows": [], "headline": None, "reason": "both sides need a bundle with a manifest to be compared"}
+    hands = {side: manual.verdicts(store, str(run["host"]), str(run["run_id"]))
+             for side, run in (("baseline", baseline), ("candidate", candidate))}
     rows = comparison.table(manifest,
                             store.run_verdicts(str(baseline["host"]), str(baseline["run_id"])),
-                            store.run_verdicts(str(candidate["host"]), str(candidate["run_id"])))
-    return {"rows": rows, "headline": comparison.headline(rows), "reason": ""}
+                            store.run_verdicts(str(candidate["host"]), str(candidate["run_id"])),
+                            manual=hands)
+    return {"rows": rows, "headline": comparison.headline(rows), "reason": "", "manual": hands}
 
 
 def ad_hoc_pair(store: Store, baseline_id: str, candidate_id: str) -> dict[str, Any]:

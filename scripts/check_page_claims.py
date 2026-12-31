@@ -97,6 +97,12 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
     {"needle": "Copy the marked checklist", "routes": ("campaign",), "source": "hub/render.py"},
     {"needle": "Start a run from this campaign", "routes": ("campaign",), "source": "hub/render.py"},
     {"needle": "Every checkbox", "routes": ("campaign",), "source": "hub/render.py"},
+    # The manual half of a campaign page (acceptance criterion 4).  Claimed here because the section is the only place
+    # a person learns which lines are theirs, what the hub watches while they check them, and why a side cannot hold a
+    # session yet - and all three sentences are copy, so the offline render can check them.
+    {"needle": "Manual checkboxes", "routes": ("campaign",), "source": "hub/render.py"},
+    {"needle": "captured while it is checked", "routes": ("campaign",), "source": "hub/render.py"},
+    {"needle": "no run on that side yet", "routes": ("campaign",), "source": "hub/manual.py"},
     # The glossary is one page, and the footer of every page points at it: a word a reader can look up is the
     # difference between a status vocabulary and a set of coloured blobs.
     {"needle": "what each status word means", "routes": tuple(ROUTES), "source": "hub/theme.py"},
@@ -240,6 +246,11 @@ STATIC_ABSENT: list[dict[str, str]] = [
     {"needle": "raw.githubusercontent.com", "route": "export-suite",
      "why": "the fetch URL; a reader gets the blob page with line numbers and history"},
     {"needle": "bluetooth.pairing", "route": "export", "why": "an item id, which belongs on a line or an item page"},
+    # A manual session hangs off a measured run (issue #1, 5.4.3), so a campaign with nothing measured on either side
+    # has nothing for a session's verdicts to belong to.  The page explains that; it must not also offer the button,
+    # which would be a control that cannot work - the class of defect this hub keeps finding in itself.
+    {"needle": "Start a manual session for this side", "route": "campaign",
+     "why": "this campaign has no run on either side, so no run exists for a session to carry its verdicts on"},
 ]
 
 #: What the deployed store happens to make true today.  Checked live only, and never offline, because a pin that

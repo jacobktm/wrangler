@@ -32,7 +32,12 @@ def test_the_glossary_defines_every_term_and_nothing_else():
     """
     entries = words.glossary()
     families = {family for family, _term, _meaning in entries}
-    assert families == {"verdict", "absence reason", "comparison", "box state", "campaign state"}, families
+    # `session state` is the sixth family, added deliberately for acceptance criterion 4: a manual session has a state
+    # of its own, and giving it one is only honest if it is declared here rather than borrowed from a verdict or a
+    # campaign.  What keeps it from being a loophole is pinned next door - neither of its words is an answer about the
+    # software, so neither is green and none of them enters a comparison count.
+    assert families == {"verdict", "absence reason", "comparison", "box state", "campaign state", "session state"}, \
+        families
     terms = [(family, term) for family, term, _meaning in entries]
     assert len(terms) == len(set(terms)), "a term is defined twice, which is how two meanings start sharing a word"
     declared = {
@@ -41,6 +46,7 @@ def test_the_glossary_defines_every_term_and_nothing_else():
         "comparison": set(words.COMPARISON_CLASSES),
         "box state": set(words.BOX_STATES),
         "campaign state": set(words.CAMPAIGN_STATES),
+        "session state": set(words.SESSION_STATES),
     }
     for family, names in declared.items():
         assert {term for fam, term in terms if fam == family} == names, family
@@ -317,7 +323,7 @@ def test_an_added_line_is_marked_ours_in_the_table_that_every_page_shares():
 def test_every_term_the_site_can_print_has_a_colour_and_no_colour_is_undocumented():
     """A status word with no colour is a badge that renders unstyled - and a vocabulary the theme does not know."""
     known = set(words.VERDICTS) | set(words.COMPARISON_CLASSES) | set(words.ABSENCE_REASONS) \
-        | set(words.BOX_STATES) | set(words.CAMPAIGN_STATES)
+        | set(words.BOX_STATES) | set(words.CAMPAIGN_STATES) | set(words.SESSION_STATES)
     for term in known:
         assert term in words.COLOUR, f"{term} can appear on a page and has no colour"
     for term in words.COLOUR:

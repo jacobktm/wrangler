@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import threading
 import time
 import urllib.error
@@ -21,6 +22,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 
 from hub import campaigns, render
+from hub import vocabulary as words
 from hub.checklist import digest as checklist_digest
 from hub.serve import Handler, Hub
 from hub.store import Store
@@ -209,8 +211,6 @@ class TestAddingABoxOverHttp:
 
     def test_the_state_a_box_reports_is_one_of_the_glossary_states(self):
         """Criterion 9 applied to the new column: the state cell may only spell the words the glossary defines."""
-        from hub import vocabulary as words
-
         with Served() as hub:
             hub.hub.run_command = self.Fake(unreachable=True)
             hub.post("/boxes/add", {"host": HOST_B, "user": "system76", "password": "pw"})
@@ -225,6 +225,193 @@ class TestAddingABoxOverHttp:
         with Served() as hub:
             assert hub.get_status("/boxes") == 200
             assert hub.get_status("/boxes/add") == 404, "a GET on a POST target answers 404, not the page"
+
+
+class TestManualSessionsOverHttp:
+    """Criterion 4 through the address bar: the campaign asks, a session records, the comparison changes.
+
+    These are the pins for the part of criterion 4 a render function cannot show - that the campaign page's control
+    reaches the handler, that the handler's receipt comes back to the person who posted it, and that the export a
+    reviewer pastes into a pull request carries the same check mark the table does.
+    """
+
+    HAND_KEY = "touchpad.click_behaviour"
+
+    @staticmethod
+    def receipt(html: str) -> str:
+        """The banner the hub answered with, for an assertion message worth reading.
+
+        Slicing on the word `banner` alone lands in the stylesheet's `.banner` rule, which tells you nothing about
+        what the page said.
+        """
+        place = html.find('class="banner')
+        return html[place:place + 400] if place >= 0 else html[:400]
+
+    def open_session(self, hub, side: str) -> str:
+        """Start a session through the campaign page's own form and return the session id."""
+        _status, _html, url = hub.post(f"/campaigns/{hub.campaign}/manual", {"side": side})
+        assert "/sessions/manual-" in url, url
+        return url.split("/sessions/")[1]
+
+    def test_the_campaign_page_asks_for_the_lines_the_checklist_declares(self):
+        with Served() as hub:
+            _status, html = hub.get(f"/campaigns/{hub.campaign}")
+            assert "Manual checkboxes (2)" in html, "the two hand lines the checklist's decisions file declares"
+            assert "Start a manual session for this side" in html
+            assert self.HAND_KEY in html, "the line id a hand verdict joins by is on the page that asks for it"
+            assert "libinput debug-events" in html, "and it says what gets captured for it"
+
+    def test_a_side_with_no_run_is_told_on_the_page_rather_than_given_a_form(self):
+        with Served() as hub:
+            fresh = campaigns.new_campaign(hub.store, repo="pop-os/cosmic-settings", branch="pr-9999", suite=SUITE)
+            status, html, _url = hub.post(f"/campaigns/{fresh['id']}/manual", {"side": "candidate"})
+            assert status == 400, "a refusal is an answer, and it belongs on the page that asked"
+            assert "no run on that side yet" in html, html[:400]
+
+    def test_starting_a_session_lands_on_that_session(self):
+        with Served() as hub:
+            session_id = self.open_session(hub, "baseline")
+            _status, html = hub.get(f"/sessions/{session_id}")
+            assert "All click behavior settings work as expected." in html
+            assert "Nothing recorded in an open session is a verdict on the campaign yet" in html, \
+                "an open session must not read like an answer"
+            assert f'verdict:{self.HAND_KEY}' in html, "the form posts the field names the handler reads"
+
+    def test_recording_a_row_comes_back_with_the_receipt_for_that_row(self):
+        with Served() as hub:
+            session_id = self.open_session(hub, "baseline")
+            _status, html, _url = hub.post(f"/sessions/{session_id}/record",
+                                     {f"verdict:{self.HAND_KEY}": "passed", f"note:{self.HAND_KEY}": "it followed"})
+            assert "recorded 1 line(s)" in html and "passed" in html, html[html.find("banner"):][:400]
+
+    def test_a_refused_word_is_named_on_the_page_that_asked(self):
+        with Served() as hub:
+            session_id = self.open_session(hub, "baseline")
+            _status, html, _url = hub.post(f"/sessions/{session_id}/record", {f"verdict:{self.HAND_KEY}": "looks fine"})
+            assert "refused" in html and "looks fine" in html
+
+    def test_sealing_both_sides_makes_the_line_proven_on_the_campaign_page(self):
+        """The criterion, stated as the criterion states it: completed on both sides, and the table says proven."""
+        with Served() as hub:
+            for side in ("baseline", "candidate"):
+                session_id = self.open_session(hub, side)
+                hub.post(f"/sessions/{session_id}/record", {f"verdict:{self.HAND_KEY}": "passed"})
+                _status, html, _url = hub.post(f"/sessions/{session_id}/end", {})
+            assert "Session sealed" in html
+            _status, page = hub.get(f"/campaigns/{hub.campaign}")
+            assert "recorded by hand on both sides" in page, \
+                "the class is proven and the page says a person, not a test, settled it"
+
+    def test_the_export_checks_the_same_line_the_table_marks(self):
+        """Criterion 4's "exports as checked and proven", against the same campaign the page shows."""
+        with Served() as hub:
+            for side in ("baseline", "candidate"):
+                session_id = self.open_session(hub, side)
+                hub.post(f"/sessions/{session_id}/record", {f"verdict:{self.HAND_KEY}": "passed"})
+                hub.post(f"/sessions/{session_id}/end", {})
+            _status, markdown = hub.get(f"/campaigns/{hub.campaign}/checklist.md")
+            assert "[x] All click behavior settings work as expected." in markdown, markdown[:600]
+            assert "a person recorded this line by hand" in markdown
+
+    def test_a_hand_verdict_reaches_its_evidence_in_one_click(self):
+        """Criterion 6 for the new kind of verdict: the table cell links the session that made it."""
+        with Served() as hub:
+            session_id = self.open_session(hub, "baseline")
+            hub.post(f"/sessions/{session_id}/record", {f"verdict:{self.HAND_KEY}": "passed"})
+            hub.post(f"/sessions/{session_id}/end", {})
+            _status, page = hub.get(f"/campaigns/{hub.campaign}")
+            assert f'/sessions/{session_id}' in page, "the verdict links to the session it came from"
+
+    def test_the_campaign_page_lists_its_sessions_with_their_state(self):
+        with Served() as hub:
+            session_id = self.open_session(hub, "baseline")
+            _status, html = hub.get(f"/campaigns/{hub.campaign}")
+            assert session_id in html and words.SESSION_OPEN in html
+            hub.post(f"/sessions/{session_id}/end", {})
+            _status, html = hub.get(f"/campaigns/{hub.campaign}")
+            assert words.SESSION_SEALED in html
+
+    def test_capture_started_and_collected_over_http_lands_beside_the_run(self):
+        """The capture flow, with the box answered by the same seam adding a box uses.
+
+        The capture is already running by the time this route is used - the session's start started it - so what is
+        being exercised here is the recovery half: starting one again, and filing one early.
+        """
+        asked: list[list[str]] = []
+
+        def fake(argv, **_kwargs):
+            asked.append(list(argv))
+            return {"argv": argv, "rc": 0, "output": "event9 - BUTTON_DOWN\nevent9 - BUTTON_UP\n"}
+
+        with Served() as hub:
+            hub.hub.run_command = fake
+            hub.store.save_box({"host": HOST_A, "user": "tester", "state": words.BOX_READY})
+            session_id = self.open_session(hub, "baseline")
+            assert any("setsid nohup" in " ".join(argv) for argv in asked), \
+                "opening the session dialled the box and started the capture the line declares"
+            _status, html, _url = hub.post(f"/sessions/{session_id}/capture", {"id": self.HAND_KEY, "action": "start"})
+            assert "is running on tester@" in html, self.receipt(html)
+            _status, html, _url = hub.post(f"/sessions/{session_id}/capture", {"id": self.HAND_KEY, "action": "collect"})
+            assert "capture for" in html and "kept: 2 line(s)" in html, self.receipt(html)
+            stored = hub.store.run_dir(HOST_A, RUN_BASE) / "manual" / session_id
+            assert (stored / "capture-touchpad.click_behaviour.log").is_file()
+            _status, html = hub.get(f"/sessions/{session_id}")
+            assert f"/bundle/{HOST_A}/{RUN_BASE}/manual/{session_id}/capture-touchpad.click_behaviour.log" in html, \
+                "the capture is one click from the session that made it"
+            assert "kept - 2 line(s)" in html, "the line that was collected says it was collected"
+            assert "being captured now" in html, "the line that was not collected is still described as running"
+            _status, html, _url = hub.post(f"/sessions/{session_id}/end", {})
+            assert "Session sealed" in html, self.receipt(html)
+            sealed = hub.store.find_session(session_id)
+            assert all(entry["file"] for entry in sealed["captures"]), \
+                f"ending the session stopped and filed both captures: {sealed['captures']}"
+
+    def test_a_capture_the_box_refused_is_said_on_the_page_and_changes_nothing(self):
+        """The common real case: a finished run drops its sudoers grant, so `sudo -n` says no.
+
+        That is this project's tooling, and the hub says so out loud - on the page, in the session's log, and in the
+        campaign's - without letting it touch what the person actually observed.
+        """
+        def fake(argv, **_kwargs):
+            return {"argv": argv, "rc": 1, "output": "sudo: a password is required\n"}
+
+        with Served() as hub:
+            hub.hub.run_command = fake
+            hub.store.save_box({"host": HOST_A, "user": "tester", "state": words.BOX_READY})
+            session_id = self.open_session(hub, "baseline")
+            _status, html = hub.get(f"/sessions/{session_id}")
+            assert "did not start on tester@" in html, self.receipt(html)
+            assert "being captured now" not in html, "a capture the box refused is not described as running"
+            _status, html, _url = hub.post(f"/sessions/{session_id}/capture", {"id": self.HAND_KEY, "action": "collect"})
+            assert "produced nothing" in html, self.receipt(html)
+            hub.post(f"/sessions/{session_id}/record", {f"verdict:{self.HAND_KEY}": "passed"})
+            _status, html, _url = hub.post(f"/sessions/{session_id}/end", {})
+            assert "Session sealed" in html and "1 of 2 line(s) recorded, 0 capture(s) kept" in html, \
+                "the receipt counts the lines the session was opened for, and says the witness is missing"
+            _status, page = hub.get(f"/campaigns/{hub.campaign}")
+            assert "1 of 2 line(s) recorded, 0 capture(s) kept" in page, \
+                "the campaign's own record of this session says the capture did not happen"
+
+    def test_every_form_on_the_session_page_posts_to_a_real_url(self):
+        """The old manual page's defect, pinned so it cannot come back: a form whose action the page never filled in.
+
+        `render.py` once built a form action out of a template string that was never substituted, so the button
+        posted to a literal and the hub answered 404 - the page looked used and nothing was ever recorded.  Checking
+        the rendered actions is cheap and catches that whole class, including an unescaped brace left behind.
+        """
+        with Served() as hub:
+            session_id = self.open_session(hub, "baseline")
+            _status, html = hub.get(f"/sessions/{session_id}")
+            actions = [value for _quote, value in re.findall(r'action=("?)([^"\s>]+)\1', html)]
+            assert actions, "the session page has forms; a page with none would pass this pin by accident"
+            for action in actions:
+                assert "{" not in action and session_id in action, f"a form posts to {action!r}"
+
+    def test_an_unknown_session_address_says_so_rather_than_showing_an_empty_page(self):
+        with Served() as hub:
+            assert hub.get_status("/sessions/manual-20310101T000000Z-nope") == 200
+            _status, html = hub.get("/sessions/manual-20310101T000000Z-nope")
+            assert "No manual session with that id" in html
 
 
 class TestComparingAnyTwoRuns:
@@ -344,8 +531,6 @@ class TestTheAddressBar:
         An ip address in a title makes two pages indistinguishable in a browser's tab strip, and a timestamp makes a
         page about a moment rather than about a run.
         """
-        import re
-
         with Served() as hub:
             for path in ("/campaigns", f"/campaigns/{hub.campaign}", "/glossary", "/checklists",
                          "/boxes", "/history", "/runs/20261229T100000Z-baseaaaa"):
@@ -569,8 +754,6 @@ class TestPostingACampaign:
         what catches the actual failure mode - a page inventing a sixteenth spelling of absence, which by construction
         is not in the glossary.
         """
-        import re
-
         from hub import vocabulary as words
 
         with Served() as hub:
@@ -578,12 +761,34 @@ class TestPostingACampaign:
             for term in (words.PASSED, words.FAILED, words.UNKNOWN, words.NOT_RUN,
                          words.NO_TEST_YET, words.MANUAL_PENDING, words.NEEDS_STAND_IN, words.DESELECTED,
                          words.PROVEN, words.REGRESSION, words.FIXED, words.FAILING_BOTH,
-                         words.CANDIDATE_ONLY, words.BASELINE_ONLY, words.NO_VERDICT):
+                         words.CANDIDATE_ONLY, words.BASELINE_ONLY, words.NO_VERDICT,
+                         words.SESSION_OPEN, words.SESSION_SEALED):
                 assert term in glossary, f"the glossary does not define {term!r}"
             _status, page = hub.get(f"/campaigns/{hub.campaign}")
+            # A manual session has its own two words (section 6's vocabulary, extended deliberately for criterion 4),
+            # and they are the only new spellings the campaign page is allowed to print.
             known = set(words.VERDICTS) | set(words.ABSENCE_REASONS) | set(words.COMPARISON_ORDER) \
-                | set(words.CAMPAIGN_STATES)
+                | set(words.CAMPAIGN_STATES) | set(words.SESSION_STATES)
             used = set(re.findall(r'<span class="badge b-[a-z-]+">([^<]+)</span>', page))
             unknown = {word for word in used if word not in known}
             assert not unknown, f"the campaign page uses words the glossary has never heard of: {unknown}"
             assert 'href="/glossary"' in page, "a page that shows a status word links to where it is defined"
+
+    def test_a_session_page_prints_no_status_word_the_glossary_has_never_heard_of(self):
+        """Criterion 9 again, on the page this slice added rather than the ones it inherited.
+
+        The closure check has to follow the site, not the file list: a new page is where a new spelling appears.
+        """
+        from hub import vocabulary as words
+
+        with Served() as hub:
+            _status, _html, url = hub.post(f"/campaigns/{hub.campaign}/manual", {"side": "baseline"})
+            session_id = url.split("/sessions/")[1]
+            hub.post(f"/sessions/{session_id}/record", {"verdict:touchpad.click_behaviour": "passed"})
+            known = set(words.VERDICTS) | set(words.ABSENCE_REASONS) | set(words.COMPARISON_ORDER) \
+                | set(words.CAMPAIGN_STATES) | set(words.SESSION_STATES)
+            for page in (hub.get(f"/sessions/{session_id}")[1],
+                         hub.post(f"/sessions/{session_id}/end", {})[1]):
+                used = set(re.findall(r'<span class="badge b-[a-z-]+">([^<]+)</span>', page))
+                unknown = {word for word in used if word not in known}
+                assert not unknown, f"a session page uses words the glossary has never heard of: {unknown}"

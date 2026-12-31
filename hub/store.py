@@ -16,6 +16,8 @@ Layout (all under one root, so the whole thing is one rsync/backup):
     <root>/provisioning/<host>.json         how a box is put together (overlay, subvolume, tool)
     <root>/registry/<host>.json             a box a person added: address, user, state, setup log - no password
     <root>/manual/<entry_id>.json           manually-driven checklist items, with their evidence
+    <root>/runs/<host>/<run_id>/manual/<session_id>/session.json   one manual session on one side
+    <root>/runs/<host>/<run_id>/manual/<session_id>/capture-*.log  what was captured while a person checked
     <root>/resources/                       files boxes pull (probe noises and friends)
 
 Version evidence is not decoration.  On this OS the package version carries the source commit
@@ -653,6 +655,73 @@ class Store:
     def manuals(self) -> list[dict[str, Any]]:
         return sorted((_read_json(path) for path in (self.root / "manual").glob("*.json")),
                       key=lambda entry: str(entry.get("started") or ""), reverse=True)
+
+    # ---------- manual sessions ----------
+    #
+    # A manual session belongs to one side of one campaign, and a side is a run.  So the session is stored under
+    # that run (issue #1, section 5.4.3: "verdicts carry side and package-version attribution identical to
+    # automated verdicts").  A session stored in its own silo would have to be *told* its version, box and
+    # checklist revision, and a verdict whose build is a separate opinion is a verdict nobody can check.  Under the
+    # run, the attribution is not a field a person filled in - it is the run's own record, the same one an
+    # automated verdict is read from, and the evidence a session captures sits beside the bundle it describes.
+
+    def session_dir(self, host: str, run_id: str, session_id: str) -> Path:
+        return self.run_dir(host, run_id) / "manual" / _slug(session_id)
+
+    def save_session(self, session: dict[str, Any]) -> Path:
+        directory = self.session_dir(str(session["host"]), str(session["run_id"]), str(session["id"]))
+        directory.mkdir(parents=True, exist_ok=True)
+        _write_json(directory / "session.json", session)
+        return directory
+
+    def session(self, host: str, run_id: str, session_id: str) -> dict[str, Any]:
+        return _read_json(self.session_dir(host, run_id, session_id) / "session.json")
+
+    def sessions(self, host: str | None = None, run_id: str | None = None) -> list[dict[str, Any]]:
+        """Every manual session this store holds, newest first.
+
+        `host`/`run_id` narrow it to one side.  A run with no sessions answers `[]`, which is the same answer a
+        run with no bundle gives: nothing was recorded, and that is a fact about the run, not an error.
+        """
+        found: list[dict[str, Any]] = []
+        for meta in self.runs(host):
+            ident = str(meta.get("run_id") or "")
+            if run_id is not None and ident != str(run_id):
+                continue
+            directory = self.run_dir(str(meta.get("host") or ""), ident) / "manual"
+            if not directory.is_dir():
+                continue
+            for path in directory.glob("*/session.json"):
+                record = _read_json(path)
+                if record.get("id"):
+                    found.append(record)
+        return sorted(found, key=lambda record: str(record.get("started") or ""), reverse=True)
+
+    def find_session(self, session_id: str) -> dict[str, Any]:
+        """One session by id, whichever run it is hanging off.
+
+        Pages address a session by its own id, the same way `/runs/<id>` addresses a run, so the id has to be
+        resolvable without the caller knowing the box.  A session that does not exist answers `{}` and the page
+        says so.
+        """
+        for record in self.sessions():
+            if str(record.get("id") or "") == str(session_id):
+                return record
+        return {}
+
+    def save_session_capture(self, host: str, run_id: str, session_id: str, name: str, text: str) -> Path:
+        """File what a session captured, beside the session record and under the run's own directory.
+
+        The name is the hub's - built from the join key it captures for, extension included - never from anything a
+        person typed, so no submitted field can put a file outside this session's directory.  The
+        `/bundle/<host>/<run_id>/…` route already serves anything under a run, which is how a verdict reaches this
+        file in one click.
+        """
+        directory = self.session_dir(host, run_id, session_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / _slug(name)
+        path.write_text(text, encoding="utf-8")
+        return path
 
     # ---------- campaigns ----------
     #

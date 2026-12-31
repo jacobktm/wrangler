@@ -23,6 +23,7 @@ from hub import builds
 from hub import boxes as box_records
 from hub import campaigns
 from hub import config as hubconfig
+from hub import manual as sessions
 from hub import render
 from hub import vocabulary as words
 from hub.theme import esc
@@ -190,6 +191,8 @@ class Handler(BaseHTTPRequestHandler):
             self._page(render.compare_page(store, baseline=_one(query, "baseline"),
                                            candidate=_one(query, "candidate"),
                                            checklists=self.hub.repo / "checklists"))
+        elif parts[0] == "sessions" and len(parts) == 2:
+            self._page(render.session_page(store, parts[1], checklists=self.hub.repo / "checklists"))
         elif parts[0] == "boxes" and len(parts) == 1:
             self._page(render.boxes(store, checklists=self.hub.repo / "checklists"))
         elif parts[0] == "settings" and len(parts) == 1:
@@ -252,6 +255,14 @@ class Handler(BaseHTTPRequestHandler):
             self._campaign_start(parts[1], fields)
         elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "baseline":
             self._campaign_baseline(parts[1], fields)
+        elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "manual":
+            self._session_start(parts[1], fields)
+        elif len(parts) == 3 and parts[0] == "sessions" and parts[2] == "record":
+            self._session_record(parts[1], fields)
+        elif len(parts) == 3 and parts[0] == "sessions" and parts[2] == "capture":
+            self._session_capture(parts[1], fields)
+        elif len(parts) == 3 and parts[0] == "sessions" and parts[2] == "end":
+            self._session_end(parts[1])
         elif parts == ["boxes", "add"]:
             self._box_add(fields)
         elif len(parts) == 3 and parts[0] == "boxes" and parts[2] == "retry":
@@ -584,6 +595,132 @@ class Handler(BaseHTTPRequestHandler):
         self._send(400, render.campaign_page(
             self.hub.store, campaign_ident, checklists=self.hub.repo / "checklists",
             notice=("That run cannot be this campaign's baseline", str(outcome.get("reason") or ""))).encode())
+
+    def _session_start(self, campaign_ident: str, fields: dict[str, str]) -> None:
+        """Open a manual session for one side of one campaign.
+
+        The side comes from the form and everything else comes from the campaign and its run - the box, the run, the
+        suite, the checklist revision.  That is the whole point of storing the session under the run: a hand verdict
+        inherits its attribution instead of being told it, which is what section 5.4.3 asks for and what
+        `hub.manual.recordable` refuses to fake.
+        """
+        record = self.hub.store.campaign(campaign_ident)
+        if not record.get("id"):
+            self._send(404, render.page("campaign not found",
+                                        '<div class=banner>No campaign with that id. <a href="/campaigns">Campaigns</a> '
+                                        "lists what this hub holds.</div>").encode())
+            return
+        outcome = sessions.start(self.hub.store, campaign_ident=campaign_ident,
+                                 side=(fields.get("side") or "").strip(),
+                                 manifest=render.manifest_for(self.hub.repo / "checklists",
+                                                              str(record.get("suite") or "")),
+                                 runner=self.hub.run_command,
+                                 target=self._capture_target_for(record, (fields.get("side") or "").strip()))
+        if outcome.get("ok"):
+            self._redirect(f"/sessions/{outcome['session']['id']}")
+            return
+        self._send(400, render.campaign_page(
+            self.hub.store, campaign_ident, checklists=self.hub.repo / "checklists",
+            notice=("No manual session was started",
+                    f"{outcome.get('reason')}  Next: {outcome.get('next', '')}")).encode())
+
+    def _session_record(self, session_id: str, fields: dict[str, str]) -> None:
+        """File what a person reported about one or more lines, and show them the receipt.
+
+        No redirect here, for the reason the old manual form got wrong: a redirect that happens whether or not
+        anything was stored is how a form starts lying.  The page comes back with the words `hub.manual.record`
+        wrote, including the rows it refused.
+        """
+        outcome = sessions.record(self.hub.store, session_id, fields)
+        self._page(render.session_page(
+            self.hub.store, session_id, checklists=self.hub.repo / "checklists",
+            notice=("Recorded" if outcome.get("ok") else "Nothing was recorded",
+                    str(outcome.get("notice") or ""))))
+
+    def _session_capture(self, session_id: str, fields: dict[str, str]) -> None:
+        """Restart or collect one line's capture on the box, and show what came of it.
+
+        The session's own captures are started when it opens (section 5.4.1); this route is for the cases that need a
+        second attempt - the first start was refused by `sudo -n`, the person wants the witness again for one line, or
+        the hub could not reach the box until now.  The commands are built in `hub.manual.capture_commands` and executed
+        through `Hub.run_command`, the same seam adding a box uses, so the pins over this flow answer like a box
+        instead of dialling one.  Whatever the box answers goes into the session: a capture that failed is a fact about
+        this project's tooling, and it is never reported as a result about the software being checked.
+        """
+        store = self.hub.store
+        session = store.find_session(session_id)
+        if not session.get("id"):
+            self._send(404, render.session_page(store, session_id, notice=("No such session",
+                                                                           "the hub has no session with that id")))
+            return
+        key = (fields.get("id") or "").strip()
+        declared = {str(line.get("id")) for line in session.get("lines") or []}
+        target = self._capture_target(str(session.get("host") or ""))
+        if key not in declared:
+            notice = (f"`{key}` is not a line this session was opened for. Its lines are: "
+                      + ", ".join(sorted(declared)))
+        elif not target:
+            notice = (f"no capture was run for `{key}`: the hub does not know how to dial "
+                      f"{session.get('host')} for this session. Add the box on /boxes, or use the box page's "
+                      "retry, and the capture will run there")
+        else:
+            action = (fields.get("action") or "").strip()
+            if action == "start":
+                outcome = sessions.capture_start(store, session_id, key, runner=self.hub.run_command, target=target)
+            elif action == "collect":
+                outcome = sessions.capture_collect(store, session_id, key, runner=self.hub.run_command, target=target)
+            else:
+                outcome = {"ok": False, "notice": f"`{action}` is not a capture action - it is `start` or `collect`"}
+            notice = str(outcome.get("notice") or "")
+        self._page(render.session_page(store, session_id, checklists=self.hub.repo / "checklists",
+                                       notice=("Capture", notice)))
+
+    def _capture_target_for(self, record: dict[str, Any], side: str) -> str:
+        """How to dial the box one campaign side ran on, or an empty string when there is no such run."""
+        chosen = (campaigns.sides(self.hub.store, str(record.get("id") or "")) or {}).get(side) or {}
+        if not chosen:
+            return ""
+        return self._capture_target(str(chosen.get("host") or ""))
+
+    def _capture_target(self, host: str) -> str:
+        """How to dial this box for a capture, or an empty string when the hub does not know.
+
+        The user comes from the box registry, and failing that from the job that produced the run - the two places
+        this hub already answers "how do I get into this box".  There is no default username: a hub that guesses at a
+        machine is a hub whose failures stop being explainable, and the caller says what is missing instead.  The lab
+        range is re-checked here rather than trusted from the registry, for the same reason the box routes check it:
+        a store entry is data, and the hub dials addresses only inside the lab.
+        """
+        if not host or not host_allowed(host):
+            return ""
+        user = str((self.hub.store.box(host) or {}).get("user") or "")
+        if not user:
+            for job in self.hub.store.jobs():
+                if str(job.get("host") or "") == host and str(job.get("user") or ""):
+                    user = str(job["user"])
+                    break
+        return f"{user}@{host}" if user else ""
+
+    def _session_end(self, session_id: str) -> None:
+        """Seal a session and put the campaign's answer back on the screen next to it.
+
+        The redirect goes to the campaign, not to the session: sealing is the moment the comparison changes, and the
+        page that shows the comparison is the one a person is standing at.
+        """
+        session = self.hub.store.find_session(session_id)
+        outcome = sessions.seal(self.hub.store, session_id,
+                                runner=self.hub.run_command,
+                                target=self._capture_target(str(session.get("host") or "")))
+        session = outcome.get("session") or session
+        ident = str(session.get("campaign") or "")
+        if not outcome.get("ok"):
+            self._page(render.session_page(self.hub.store, session_id,
+                                           checklists=self.hub.repo / "checklists",
+                                           notice=("Not sealed", str(outcome.get("notice") or ""))))
+            return
+        self._send(200, render.campaign_page(
+            self.hub.store, ident, checklists=self.hub.repo / "checklists",
+            notice=("Session sealed", str(outcome.get("notice") or ""))).encode())
 
     def _box_add(self, fields: dict[str, str]) -> None:
         """Add a box: address, username, and a password used once.
