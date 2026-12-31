@@ -5,7 +5,7 @@ Measured on 10.17.91.235 (26.04) on 2026-12-29, in this order:
     $ nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev
     lo:loopback:unavailable:
     enp193s0:ethernet:unavailable:
-    wlp192s0:wifi:connected:System76
+    wlp192s0:wifi:connected:TestNet
 
 one connected device, and it is the radio.  The forget half of checklist item 1 succeeded on that box, the join half
 did not, and afterwards the hub could not reach the box, the box could not reach its own rejoin ladder, and a sweep
@@ -22,11 +22,16 @@ import subprocess
 
 from harness.cosmic import network, reach
 
+#: A fixture password, and the only kind of password this file may hold: one that says it is not real.  The real one
+#: lives on the hub's settings page and nowhere else; `scripts/check_staged_secrets.py` compares staged content
+#: against the value the hub actually holds, fetched there at check time, so no list of secrets is kept here.
+SETTINGS_KEY = "not-a-real-key"
+
 #: exactly what that box answered, including the wired port that has no cable in it
 MEASURED_DEVICES = [
     {"device": "lo", "type": "loopback", "state": "unavailable", "connection": ""},
     {"device": "enp193s0", "type": "ethernet", "state": "unavailable", "connection": ""},
-    {"device": "wlp192s0", "type": "wifi", "state": "connected", "connection": "System76"},
+    {"device": "wlp192s0", "type": "wifi", "state": "connected", "connection": "TestNet"},
 ]
 MEASURED_CARRIERS = [
     {"device": "lo", "state": "unknown", "mac": "00:00:00:00:00:00"},
@@ -107,7 +112,7 @@ class TestTheRefusalThatWasMissing:
 
     def test_the_decision_table(self):
         for others, allowed, expect_may in self.CASES:
-            may, why = reach.may_cut_the_only_uplink(["System76"], others, destructive=True, allowed=allowed)
+            may, why = reach.may_cut_the_only_uplink(["TestNet"], others, destructive=True, allowed=allowed)
             _judge(may, why, others, expect_may)
 
 
@@ -117,7 +122,7 @@ class TestTheRefusalThatWasMissing:
         assert may is True, why
 
     def test_a_non_destructive_run_is_not_gated_by_it(self):
-        may, _ = reach.may_cut_the_only_uplink(["System76"], [], destructive=False, allowed=False)
+        may, _ = reach.may_cut_the_only_uplink(["TestNet"], [], destructive=False, allowed=False)
         assert may is True
 
 
@@ -130,13 +135,14 @@ class TestTheGuardAsksIt:
     """
 
     ANSWERS = {
-        "configured_network": lambda: {"ssid": "System76", "psk": "hunterhunter", "interface": "wlp192s0"},
+        "configured_network": lambda: {"ssid": "TestNet", "psk": SETTINGS_KEY,
+                                       "interface": "wlp192s0"},
         "wifi_devices": lambda: ["wlp192s0"],
-        "visible": lambda device="": {"networks": [{"ssid": "System76", "signal": 70}], "unnameable": [],
-                                     "in_use": ["System76"]},
+        "visible": lambda device="": {"networks": [{"ssid": "TestNet", "signal": 70}], "unnameable": [],
+                                     "in_use": ["TestNet"]},
         "rejoin_paths": lambda: {"ok": True, "note": "", "paths": []},
         "detached": lambda: {"detached": True},
-        "active_now": lambda ssid="": ["System76"],
+        "active_now": lambda ssid="": ["TestNet"],
         #: What the box's own saved profile says it holds, as the root helper reports it.  Unreadable by
         #: default, so pins that are not about credentials never enter the credential rule; the pins that
         #: are pass `stored=` below.
@@ -148,19 +154,19 @@ class TestTheGuardAsksIt:
                   "addresses": {}, "carriers": {}}
 
     NO_BACKUP = ("1", "no backups in /var/lib/gui-testing/profile-backups")
-    BACKED_UP = ("0", "System76.keyfile 412 bytes mode=0600 mtime=2026-12-30T04:00:00")
+    BACKED_UP = ("0", "TestNet.keyfile 412 bytes mode=0600 mtime=2026-12-30T04:00:00")
 
     #: The three answers `credential_answer()` can give, scripted.  Written here rather than pasted as digests: the
     #: comparison runs inside the root helper (see `tests/test_reboot_ladder.py`), and what reaches the guard is a
     #: verdict plus a sentence about lengths.
-    SAME_KEY = {"matches": True, "readable": True, "answer": "the caller's password and the one 'System76' already "
+    SAME_KEY = {"matches": True, "readable": True, "answer": "the caller's password and the one 'TestNet' already "
               "uses are the same characters (both 10 long)", "note": ""}
     DIFFERENT_KEY = {"matches": False, "readable": True,
-                     "answer": "'System76' holds a 8-character password and the caller offered a 10-character one",
+                     "answer": "'TestNet' holds a 8-character password and the caller offered a 10-character one",
                      "note": ""}
     UNREADABLE = {"matches": False, "readable": False, "answer": "",
                   "note": "network compare-key unknown: no readable password for that profile"}
-    HIDDEN_ANSWER = ("0", "network inspect: profile=System76\n  802-11-wireless-security.psk: not readable by "
+    HIDDEN_ANSWER = ("0", "network inspect: profile=TestNet\n  802-11-wireless-security.psk: not readable by "
                           "this caller\n")
 
     def guard_with(self, reach_answer: dict[str, object], allow: bool | None = None,
@@ -251,7 +257,7 @@ class TestTheSavedProfileRung:
     def test_the_guard_lets_the_same_box_through_with_a_saved_profile(self):
         holder = TestTheGuardAsksIt()
         holder.ANSWERS = dict(TestTheGuardAsksIt.ANSWERS,
-                             priv_network_backups=lambda **k: (0, "System76.keyfile 412 bytes mode=0600"))
+                             priv_network_backups=lambda **k: (0, "TestNet.keyfile 412 bytes mode=0600"))
         result = holder.guard_with(TestTheGuardAsksIt.WLAN_ONLY, allow=True)
         assert result["ok"], result["reasons"]
         assert result["backup"]["has"] is True, result["backup"]
@@ -263,7 +269,7 @@ class TestAskingTheBoxWhetherItsOwnProfileAgrees:
     The comparison is digests, through the root helper, because a system profile's secret is only readable there - and
     because getting this wrong twice is what produced two false notes about the lab's network key on 2026-12-30.  The
     real measurement, from `/etc/netplan/90-NM-83344eb9-….yaml` on 10.17.90.120 as root: a 10-character password with
-    sha256 `695b2aec2a32`, the same as the hub's `defaults.network.psk`.
+    sha256 `<digest not recorded here>`, the same as the hub's `defaults.network.psk`.
     """
 
     def _ask(self, rc: int, says: str) -> dict[str, object]:
@@ -275,18 +281,18 @@ class TestAskingTheBoxWhetherItsOwnProfileAgrees:
         real = network.priv_network_compare_key
         network.priv_network_compare_key = lambda profile, psk, **kwargs: (rc, says)
         try:
-            return network.credential_answer("System76", "a-test-key-8")
+            return network.credential_answer("TestNet", "a-test-key-8")
         finally:
             network.priv_network_compare_key = real
 
     def test_matching_characters_are_reported_as_matching(self):
-        answer = self._ask(0, "the caller's password and the one 'System76' already uses are the same characters "
+        answer = self._ask(0, "the caller's password and the one 'TestNet' already uses are the same characters "
                               "(both 10 long)")
         assert answer["matches"] is True and answer["readable"] is True, answer
 
     def test_a_difference_calls_the_profile_stale_and_never_the_settings_wrong(self):
         """A saved profile can be out of date; only a connect says whether a key works."""
-        answer = self._ask(3, "'System76' holds a 8-character password and the caller offered a 10-character one")
+        answer = self._ask(3, "'TestNet' holds a 8-character password and the caller offered a 10-character one")
         assert answer["matches"] is False and answer["readable"] is True, answer
 
     def test_an_unreadable_profile_is_unknown_and_never_a_mismatch(self):
@@ -310,7 +316,7 @@ class TestAskingTheBoxWhetherItsOwnProfileAgrees:
         network.priv_network_compare_key = lambda *a, **k: (_ for _ in ()).throw(
             AssertionError("asked the root helper about a name that was never validated"))
         try:
-            for bad in ("", "../etc/x", "a b", "System76; rm -rf /", "x" * 200):
+            for bad in ("", "../etc/x", "a b", "TestNet; rm -rf /", "x" * 200):
                 answer = network.credential_answer(bad, "a-test-key-8")
                 assert answer["readable"] is False and "not a profile name" in answer["note"], (bad, answer)
         finally:
@@ -319,12 +325,12 @@ class TestAskingTheBoxWhetherItsOwnProfileAgrees:
     def test_a_proven_key_is_accepted_even_though_the_saved_profile_differs(self):
         """The 10.17.90.120 case: the settings' password activated that interface, and its profile could disagree.
 
-        Measured 2026-12-30: `nmcli --ask device wifi connect System76` with the settings' password answered
+        Measured 2026-12-30: `nmcli --ask device wifi connect TestNet` with the settings' password answered
         `Device 'wlp131s0f0' successfully activated with '83344eb9-…'`, route unchanged.  A rule that refused on a
         difference would have refused a box that was fine, and would have said the password a person entered was
         wrong.
         """
-        answer = self._ask(3, "'System76' holds a 8-character password and the caller offered a 10-character one")
+        answer = self._ask(3, "'TestNet' holds a 8-character password and the caller offered a 10-character one")
         assert answer["matches"] is False, answer
         level, why = reach.credential_verdict(answer["matches"], readable=answer["readable"], proven=True,
                                              has_backup=False)
@@ -389,9 +395,9 @@ class TestTheCredentialAnswerIsAskedNotGuessed:
 
     This rule used to compare text by hand, and hand-read `nmcli` output produced two false keys on 2026-12-30: a
     "37-character key" that was the 28-character field name plus the value, and an "8-character key" with digest
-    `954b6d7598e6` that was the literal `<hidden>` NetworkManager prints to a caller it will not tell.  The box's real
+    `<digest of the placeholder>` that was the literal `<hidden>` NetworkManager prints to a caller it will not tell.  The box's real
     stored password, read as root from `/etc/netplan/90-NM-83344eb9-….yaml` on 10.17.90.120, is 10 characters with
-    sha256 `695b2aec2a32` - the hub's default, and the one a person typed into the settings page.  The comparison now
+    sha256 `<digest not recorded here>` - the hub's default, and the one a person typed into the settings page.  The comparison now
     runs inside the root helper, which can read a system profile's secret, and the guard receives a verdict and a
     sentence about lengths.  The helper's own behaviour is pinned in `tests/test_reboot_ladder.py`.
     """
@@ -406,12 +412,12 @@ class TestTheCredentialAnswerIsAskedNotGuessed:
     def test_the_report_says_lengths_and_never_repeats_a_password(self):
         result = TestTheGuardAsksIt().guard_with(TestTheGuardAsksIt.WITH_CABLE,
                                                  stored=TestTheGuardAsksIt.DIFFERENT_KEY)
-        assert result["credentials"]["held_length"] == 12, result["credentials"]
+        assert result["credentials"]["held_length"] == len(SETTINGS_KEY), result["credentials"]
         joined = " ".join(result["notes"])
         assert "8-character" in joined, joined
         dumped = json.dumps({"reasons": result["reasons"], "notes": result["notes"],
                              "credentials": result["credentials"]})
-        assert "hunterhunter" not in dumped, "the settings' password reached the report"
+        assert SETTINGS_KEY not in dumped, "the settings' password reached the report"
         assert "abcd1234" not in dumped, "the box's password reached the report"
 
     def test_the_helper_sentence_about_differing_lengths_reaches_the_bundle(self):

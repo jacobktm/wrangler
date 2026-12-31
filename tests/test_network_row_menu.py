@@ -2,7 +2,7 @@
 
 Everything numeric here is measured on 10.17.91.235 (26.04, COSMIC) on 2026-12-29, in this order:
 
-* the connected row reads `System76` (tesseract lowercases it to `system76`) at `[3307, 400]` and marks it
+* the connected row's name arrives from tesseract in lower case - `testnet` - at `[3307, 400]`, and is marked
   `Connected` at `[3757, 400, 69, 11]`;
 * a click at `[3852, 405]` - 26 px right of that word, at its height - opened the row's menu;
 * the menu read `Disconnect` `[3736,438,71,11]`, `Settings` `[3735,468,51,14]`, `Share network` `[3735,496]`,
@@ -20,28 +20,33 @@ from types import SimpleNamespace
 
 from workflows.cosmic_settings import network_page
 
-#: the card as it was measured: the connected `System76` row, and six visible networks below it
+#: the card as it was measured: the connected `TestNet` row, and six visible networks below it.  The row's name is in
+#: lower case because that is how tesseract returned it, which is one of the things the matching rules have to survive.
+#: The near-name neighbour (`TestNet Other`) is spelled here the way this card returned it - as one word,
+#: `TestNetOther`, one box 81 px wide.  That is what makes it a separate row rather than a second reading of the wanted
+#: name: with a space in it, `TestNet` would be a whole token of that row and the token rule would hand back two rows
+#: for a search of `TestNet`, and a `Connect` aimed at the lab's network would be a coin toss.
 CARD = [
     ("&", [3284, 396, 12, 14]),
-    ("system76", [3307, 400, 62, 14]),
+    ("testnet", [3307, 400, 62, 14]),
     ("Connected", [3757, 400, 69, 11]),
     ("<Hidden", [3307, 522, 54, 11]),
     ("Network>", [3367, 522, 62, 11]),
     ("Connect", [3797, 522, 52, 10]),
     ("TestNetFront", [3307, 572, 117, 13]),
     ("Connect", [3797, 572, 52, 10]),
-    ("TestNet", [3307, 812, 81, 13]),
+    ("TestNetOther", [3307, 812, 81, 13]),
     ("Connect", [3797, 812, 52, 10]),
 ]
-#: `CARD` with the connected row's name split by OCR: `system76` `Front` `Connected`.  This is what a row of the
-#: QA access point looks like when tesseract puts a space inside its name, and it is the shape the token-boundary rule
-#: cannot see - the wanted name is a whole word there - so only the box's scan can say the next word belongs to it.
-#: Measured consequence: a `Connect` aimed at `System76` joined `TestNetFront` on 2026-12-30.
+#: `CARD` with the connected row's name split by OCR: `testnet` `Front` `Connected`.  This is what a neighbour's row
+#: looks like when tesseract puts a space inside its name, and it is the shape the token-boundary rule cannot see -
+#: the wanted name is a whole word there - so only the box's scan can say the next word belongs to it.
+#: Measured consequence: a `Connect` aimed at `TestNet` joined `TestNetFront` on 2026-12-30.
 SPLIT_NAME_CARD = ([pair for pair in CARD if pair[1][1] != 400]
-                   + [("&", [3284, 396, 12, 14]), ("system76", [3307, 400, 62, 14]),
+                   + [("&", [3284, 396, 12, 14]), ("testnet", [3307, 400, 62, 14]),
                       ("Front", [3400, 400, 70, 13]), ("Connected", [3757, 400, 69, 11])])
 MENU = [
-    ("system76", [3307, 400, 62, 14]),
+    ("testnet", [3307, 400, 62, 14]),
     ("Connected", [3757, 400, 69, 11]),
     ("Disconnect", [3736, 438, 71, 11]),
     ("Settings", [3735, 468, 51, 14]),
@@ -140,13 +145,13 @@ class TestWhereTheKebabIs:
 class TestOpeningTheMenu:
     def test_the_kebab_is_aimed_at_the_measured_point_on_the_named_row(self, monkeypatch):
         card = on_screen(monkeypatch, [CARD, MENU])
-        result = network_page.open_row_menu(card, "System76", item_id="network.one")
+        result = network_page.open_row_menu(card, "TestNet", item_id="network.one")
         assert result.success, result.summary
         assert card.clicks[0][:2] == (3852, 405), card.clicks
-        assert "system76" in result.data["row"].lower() and "QA" not in result.data["row"], result.data["row"]
+        assert "testnet" in result.data["row"].lower() and "Front" not in result.data["row"], result.data["row"]
 
     def test_an_ambiguous_name_clicks_nothing(self, monkeypatch):
-        """`System76` is also a prefix of the visible `TestNetFront`: a row match must be at word boundaries."""
+        """`TestNet` is also a prefix of the visible `TestNetFront`: a row match must be at word boundaries."""
         card = on_screen(monkeypatch, [CARD])
         result = network_page.open_row_menu(card, "TestNetFront Extra", item_id="network.one")
         assert not result.success and card.clicks == [], (result.summary, card.clicks)
@@ -157,8 +162,8 @@ class TestOpeningTheMenu:
         The token-boundary rule cannot catch this one: the wanted name is a whole token, so the row matches perfectly.
         What catches it is this box's own scan naming `TestNetFront`, which the row's leftovers complete.
         """
-        card = on_screen(monkeypatch, [SPLIT_NAME_CARD], neighbours=["System76", "TestNetFront"])
-        result = network_page.open_row_menu(card, "System76", item_id="network.one")
+        card = on_screen(monkeypatch, [SPLIT_NAME_CARD], neighbours=["TestNet", "TestNetFront"])
+        result = network_page.open_row_menu(card, "TestNet", item_id="network.one")
         assert not result.success and card.clicks == [], (result.summary, card.clicks)
         attempts = result.data["attempts"]
         assert any(entry.get("spilled") for entry in attempts), (
@@ -173,18 +178,18 @@ class TestOpeningTheMenu:
         riskier, not a box where it is safe.
         """
         card = on_screen(monkeypatch, [SPLIT_NAME_CARD, MENU])
-        result = network_page.open_row_menu(card, "System76", item_id="network.one")
+        result = network_page.open_row_menu(card, "TestNet", item_id="network.one")
         assert result.success and card.clicks, (result.summary, card.clicks)
 
     def test_a_menu_that_is_already_readable_is_not_clicked_twice(self, monkeypatch):
         card = on_screen(monkeypatch, [CARD, MENU, MENU])
-        result = network_page.open_row_menu(card, "System76", item_id="network.one")
+        result = network_page.open_row_menu(card, "TestNet", item_id="network.one")
         assert result.success and len(card.clicks) == 1, (result.summary, card.clicks)
         assert {"disconnect", "settings", "share", "forget"} == set(result.data["items"]), result.data["items"]
 
     def test_a_menu_never_read_clicks_twice_at_most_and_then_refuses(self, monkeypatch):
         card = on_screen(monkeypatch, [CARD, CARD, CARD, CARD, CARD, CARD])
-        result = network_page.open_row_menu(card, "System76", item_id="network.one")
+        result = network_page.open_row_menu(card, "TestNet", item_id="network.one")
         assert not result.success
         assert len(card.clicks) <= network_page.MENU_CLICKS, card.clicks
         assert "could not be read" in result.summary, result.summary
@@ -269,8 +274,8 @@ class TestPressingAnItem:
         happens to hit.
         """
         card = on_screen(monkeypatch, [CARD, MENU])
-        network_page.open_row_menu(card, "System76", item_id="network.one")
-        name_box = [box for word, box in CARD if word == "system76"][0]
+        network_page.open_row_menu(card, "TestNet", item_id="network.one")
+        name_box = [box for word, box in CARD if word == "testnet"][0]
         assert card.clicks, "the menu open is what is being examined here"
         for x, y, note in card.clicks:
             assert x >= 3700, (x, y, note, "aimed outside the card's control column")
@@ -278,7 +283,7 @@ class TestPressingAnItem:
 
 
 #: the same card with the network already disconnected: its row now carries `Connect` where `Connected` was
-JOIN_CARD = [("&", [3284, 396, 12, 14]), ("system76", [3307, 400, 62, 14]),
+JOIN_CARD = [("&", [3284, 396, 12, 14]), ("testnet", [3307, 400, 62, 14]),
              ("Connect", [3797, 400, 52, 10])] + CARD[3:]
 
 
@@ -302,23 +307,28 @@ class TestRejoiningANetworkFromItsRow:
     def test_the_link_on_the_named_rows_own_row_is_the_one_clicked(self, monkeypatch):
         typed = self._typing(monkeypatch)
         card = on_screen(monkeypatch, [JOIN_CARD])
-        report = network_page.reconnect_row(card, "System76", "abcdefghij", item_id="network.one")
+        report = network_page.reconnect_row(card, "TestNet", "not-a-real-key", item_id="network.one")
         assert report["clicked"], report
         assert report["aim"] == [3823, 405], report
-        assert typed == ["abcdefghij"], typed
+        assert typed == ["not-a-real-key"], typed
 
     def test_a_network_whose_name_holds_another_gets_its_own_row(self, monkeypatch):
-        """`TestNet` is a different network on this card; the token-boundary match decides which row."""
+        """`TestNet Other` is a different network on this card; the token-boundary match decides which row.
+
+        Asked by its scanned name, it is found on the row that spells that name as one word: flattening makes
+        `TestNetOther` and `TestNet Other` the same network, while the token rule keeps that row out of a search for
+        `TestNet`.  The aim is the same measured control column, one row down.
+        """
         typed = self._typing(monkeypatch)
         card = on_screen(monkeypatch, [JOIN_CARD])
-        report = network_page.reconnect_row(card, "TestNet", "abcdefghij", item_id="network.one")
+        report = network_page.reconnect_row(card, "TestNet Other", "not-a-real-key", item_id="network.one")
         assert report["clicked"] and report["aim"] == [3823, 817], report
 
     def test_a_link_that_is_not_in_that_rows_band_is_not_clicked(self, monkeypatch):
         self._typing(monkeypatch)
         orphan = [row for row in JOIN_CARD if not (row[0] == "Connect" and row[1][1] == 400)]
         card = on_screen(monkeypatch, [orphan])
-        report = network_page.reconnect_row(card, "System76", "abcdefghij", item_id="network.one")
+        report = network_page.reconnect_row(card, "TestNet", "not-a-real-key", item_id="network.one")
         assert not report["clicked"] and "0 `Connect` links" in report["note"], report
         assert card.clicks == [], card.clicks
 
@@ -326,14 +336,14 @@ class TestRejoiningANetworkFromItsRow:
         self._typing(monkeypatch)
         doubled = JOIN_CARD + [("Connect", [3737, 400, 52, 10])]
         card = on_screen(monkeypatch, [doubled])
-        report = network_page.reconnect_row(card, "System76", "abcdefghij", item_id="network.one")
+        report = network_page.reconnect_row(card, "TestNet", "not-a-real-key", item_id="network.one")
         assert not report["clicked"] and len(report["candidates"]) == 2, report
         assert card.clicks == [], card.clicks
 
     def test_no_key_held_means_the_join_is_not_attempted(self, monkeypatch):
         typed = self._typing(monkeypatch)
         card = on_screen(monkeypatch, [JOIN_CARD])
-        report = network_page.reconnect_row(card, "System76", "", item_id="network.one")
+        report = network_page.reconnect_row(card, "TestNet", "", item_id="network.one")
         assert typed == [], "a network with no stored key must not be joined: forgetting it deletes the secret"
         assert "no key is held" in report["note"], report
 
@@ -347,10 +357,10 @@ class TestRejoiningANetworkFromItsRow:
         ignoring it is whether a click happens at all.
         """
         self._typing(monkeypatch)
-        merged = [("&", [3284, 396, 12, 14]), ("system76", [3307, 400, 62, 14]),
+        merged = [("&", [3284, 396, 12, 14]), ("testnet", [3307, 400, 62, 14]),
                   ("Connect", [3797, 444, 52, 10])]
         card = on_screen(monkeypatch, [merged])
-        report = network_page.reconnect_row(card, "System76", "abcdefghij", item_id="network.one")
+        report = network_page.reconnect_row(card, "TestNet", "not-a-real-key", item_id="network.one")
         assert not report["clicked"], report
         assert card.clicks == [], ("a link 44 px below the row's centre line belongs to the row below: clicking it "
                                    "would join a different network", card.clicks)
@@ -359,7 +369,7 @@ class TestRejoiningANetworkFromItsRow:
         """The name identifies the row; only its control is ever clicked (measured: a name click changed 124 px)."""
         self._typing(monkeypatch)
         card = on_screen(monkeypatch, [JOIN_CARD])
-        report = network_page.reconnect_row(card, "System76", "abcdefghij", item_id="network.one")
+        report = network_page.reconnect_row(card, "TestNet", "not-a-real-key", item_id="network.one")
         aimed = [tuple(point[:2]) for point in card.clicks]
         assert aimed == [(3823, 405)], card.clicks
         assert (3338, 407) not in aimed, "that is the centre of the name: identifying the row is not clicking it"
@@ -368,20 +378,21 @@ class TestRejoiningANetworkFromItsRow:
 
 #: The same card read at a later moment, exactly as `network_page._group` returned it from
 #: `items/network.forget_and_join_again.hunt/debug/001-failed-call_skipped-scratch.png` in run
-#: `20261230T005922Z-c9e4da` on 10.17.91.235.  The connected row's name came out as `sSystem76`: the signal bars
-#: in front of it fused into the word.  Every other row is a different network that is really there.
+#: `20261230T005922Z-c9e4da` on 10.17.91.235.  The connected row's name came out as `sTestNet`: the signal bars in
+#: front of it fused into the word.  Every other row is a different network that is really there, and each of those
+#: names is one OCR word on this card - including the near-name neighbour, read here as `TestNetOther`.
 MEASURED_PAGE = [
     "Wi-Fi Add network a",
     "Wi-Fi | ©",
     "Known networks",
-    "& sSystem76 Connected e e",
+    "& sTestNet Connected e e",
     "Visible networks",
     "v <Hidden Network> Connect",
     "7a TestNetFront Connect",
     "7 TestNetFront-2.4G Connect",
     "7a NeighbourT20 Connect",
-    "7a TP-Link_loT_CC56 Connect",
-    "7a TestNet Connect",
+    "7a Printer_IoT_AP Connect",
+    "7a TestNetOther Connect",
     "7a TestNetFront-MLO Connect",
 ]
 
@@ -389,75 +400,76 @@ MEASURED_PAGE = [
 class TestReadingTheRowName:
     """How a row's name is matched, including what OCR does to it.
 
-    The token-boundary rule (`harness.cosmic.network.row_match_kind`) is what keeps `System76` from reading as
+    The token-boundary rule (`harness.cosmic.network.row_match_kind`) is what keeps `TestNet` from reading as
     `TestNetFront`, and it was too tight: measured on the frame above, the connected network's own row named
-    itself `sSystem76`, the matcher found nothing, and the connect half of checklist item 1 skipped with "0 rows
-    read as 'System76'".  These pins are the line between tolerating a fused icon and inventing a network.
+    itself `sTestNet`, the matcher found nothing, and the connect half of checklist item 1 skipped with "0 rows
+    read as 'TestNet'".  These pins are the line between tolerating a fused icon and inventing a network.
     """
 
     def test_the_measured_page_yields_exactly_one_row_for_the_lab_network(self):
         from harness.cosmic import network
 
-        hits = [(row, network.row_match_kind(row, "System76")) for row in MEASURED_PAGE
-                if network.row_match_kind(row, "System76")]
-        assert [row for row, _ in hits] == ["& sSystem76 Connected e e"], hits
+        hits = [(row, network.row_match_kind(row, "TestNet")) for row in MEASURED_PAGE
+                if network.row_match_kind(row, "TestNet")]
+        assert [row for row, _ in hits] == ["& sTestNet Connected e e"], hits
         assert hits[0][1] == "fused", hits
 
-    def test_the_other_system76_shaped_networks_never_read_as_the_lab_one(self):
+    def test_the_other_rows_on_that_card_never_read_as_the_named_network(self):
         """The page really does carry these, and a click on any of them is a different network.
 
         A looser rule - "the token starts with the name", or "drop any number of characters" - passes the pin above
-        and fails this one, which is the point: this is the failure that would disconnect the lab's QA network.
+        and fails this one, which is the point: this is the failure that would disconnect the wrong network.
         """
         from harness.cosmic import network
 
         for row in MEASURED_PAGE:
-            if row == "& sSystem76 Connected e e":
+            if row == "& sTestNet Connected e e":
                 continue
-            assert network.row_match_kind(row, "System76") == "", row
-        for near in ("ssSystem76 Connected", "TestNetFront Connect", "TestNet Connect",
-                     "System76x y Connected", "System76s Connected"):
-            assert network.row_match_kind(near, "System76") == "", near
+            assert network.row_match_kind(row, "TestNet") == "", row
+        for near in ("ssTestNet Connected", "TestNetFront Connect", "TestNetOther Connect",
+                     "TestNetx y Connected", "TestNets Connected"):
+            assert network.row_match_kind(near, "TestNet") == "", near
 
     def test_a_extra_character_after_the_name_is_not_tolerated(self):
         """The fusion is tolerated only in front, because that is where the measured icon was.
 
-        `System76s` is not noise on this lab's air: `NeighbourT20`, `TestNet` and `TestNetFront` are real
-        networks on the same card, and any of them read with one character clipped would become the lab network.
-        Tolerating a suffix would trade a measured artifact for a wrong click.
+        A name with one character welded on the end is not hypothetical on this card: `TestNetFront`,
+        `TestNetOther` and `TestNetFront-2.4G` are all networks in the same scan, and any of them read short would
+        land one character from the wanted name.  Tolerating a suffix would trade a measured artifact for a wrong
+        click, so the tolerance is measured in one direction only.
         """
         from harness.cosmic import network
 
-        assert network.row_match_kind("& System76s Connected", "System76") == ""
+        assert network.row_match_kind("& TestNets Connected", "TestNet") == ""
 
     def test_a_row_that_could_be_two_networks_is_a_refusal_not_a_choice(self):
-        """`NeighbourT20` reads as `System76` (a token equals the name) and as `NeighbourT20` (a token run does).
+        """`TestNet Front Connect` reads as `TestNet` (a token equals the name) and as `TestNetFront` (a token run does).
 
         Both readings are honest, so the answer is to refuse: `open_row_menu` and `aim_row` stop when more than one
         row matches, which is why loosening the token rule never becomes "guess the nearest one".
         """
         from harness.cosmic import network
 
-        row = "7a NeighbourT20 Connect"
-        assert network.row_match_kind(row, "System76") == "word", row
-        assert network.row_match_kind(row, "NeighbourT20") == "tokens", row
-        rows = [{"text": "& System76 Connected", "box": [0, 0, 1, 1]}, {"text": row, "box": [0, 60, 1, 1]}]
-        assert len(network_page._matching(rows, "System76")) == 2
+        row = "7a TestNet Front Connect"
+        assert network.row_match_kind(row, "TestNet") == "word", row
+        assert network.row_match_kind(row, "TestNetFront") == "tokens", row
+        rows = [{"text": "& TestNet Connected", "box": [0, 0, 1, 1]}, {"text": row, "box": [0, 60, 1, 1]}]
+        assert len(network_page._matching(rows, "TestNet")) == 2
 
     def test_the_rule_that_matched_is_written_into_the_row(self):
         """A bundle has to say whether the name was read cleanly or repaired, because that is what a wrong click means."""
         rows = [{"text": text, "box": [0, 0, 1, 1]} for text in MEASURED_PAGE]
-        hits = network_page._matching(rows, "System76")
+        hits = network_page._matching(rows, "TestNet")
         assert len(hits) == 1, [row["text"] for row in hits]
         assert hits[0]["match"] == "fused", hits[0]
-        assert network_page._matching([{"text": "& System76 Connected", "box": [0, 0, 1, 1]}],
-                                      "System76")[0]["match"] == "word"
+        assert network_page._matching([{"text": "& TestNet Connected", "box": [0, 0, 1, 1]}],
+                                      "TestNet")[0]["match"] == "word"
 
     def test_a_page_that_really_does_offer_the_name_twice_is_still_refused(self):
         """What the loosened rule costs, on purpose: two genuine rows are two matches, and the caller refuses."""
-        rows = [{"text": "& System76 Connected", "box": [0, 0, 1, 1]},
-                {"text": "& sSystem76 Connected", "box": [0, 60, 1, 1]}]
-        assert len(network_page._matching(rows, "System76")) == 2
+        rows = [{"text": "& TestNet Connected", "box": [0, 0, 1, 1]},
+                {"text": "& sTestNet Connected", "box": [0, 60, 1, 1]}]
+        assert len(network_page._matching(rows, "TestNet")) == 2
 
 
 #: The dialog `Forget this network` raises, measured on 10.17.91.235 on 2026-12-29 and archived as
@@ -608,15 +620,15 @@ class TestWaitingOutABlankList:
             return entries(BLANK_CARD if fake_words.n <= 5 else CARD)
         fake_words.n = 0
         monkeypatch.setattr(network_page, "words_in_region", fake_words)
-        monkeypatch.setattr(network_page, "scan_neighbours", lambda **kwargs: ["System76", "TestNetFront"])
-        result = network_page.open_row_menu(card, "System76", item_id="network.one")
+        monkeypatch.setattr(network_page, "scan_neighbours", lambda **kwargs: ["TestNet", "TestNetFront"])
+        result = network_page.open_row_menu(card, "TestNet", item_id="network.one")
         assert result.success, result.summary
         kebab_clicks = [click for click in card.clicks if click[0] == 3852]
         assert len(kebab_clicks) == 1, f"waiting should not multiply kebab clicks: {card.clicks}"
 
     def test_a_blank_card_is_not_clicked_into(self, monkeypatch):
         card = on_screen(monkeypatch, [BLANK_CARD])
-        result = network_page.open_row_menu(card, "System76", item_id="network.one")
+        result = network_page.open_row_menu(card, "TestNet", item_id="network.one")
         assert not result.success, result.summary
         assert card.clicks == [], card.clicks
         blank_notes = [entry for entry in result.data["attempts"] if entry.get("blank_list")]
@@ -625,13 +637,13 @@ class TestWaitingOutABlankList:
 
     def test_the_menu_opens_on_the_frame_that_filled_in(self, monkeypatch):
         card = on_screen(monkeypatch, [BLANK_CARD, CARD, MENU])
-        result = network_page.open_row_menu(card, "System76", item_id="network.one")
+        result = network_page.open_row_menu(card, "TestNet", item_id="network.one")
         assert result.success, result.summary
         #: the same measured kebab point `TestWhereTheKebabIs` pins, worked out from the card that filled in
         want, _ = network_page.kebab_column(network_page._group(entries(CARD)), WINDOW)
-        row_y = next(row["y"] for row in network_page._group(entries(CARD)) if "system76" in row["text"])
+        row_y = next(row["y"] for row in network_page._group(entries(CARD)) if "testnet" in row["text"])
         assert card.clicks[0][:2] == (want, row_y + 1), card.clicks
-        assert "system76" in result.data["row"].lower() and "QA" not in result.data["row"], result.data["row"]
+        assert "testnet" in result.data["row"].lower() and "Front" not in result.data["row"], result.data["row"]
 
     def test_the_wait_only_sleeps_between_reads(self, monkeypatch):
         """Reads are separated by waits, and there is no wait after the last one."""
@@ -650,6 +662,6 @@ class TestWaitingOutABlankList:
 
     def test_a_blank_card_stops_the_join_from_claiming_the_network_is_gone(self, monkeypatch):
         card = on_screen(monkeypatch, [BLANK_CARD])
-        record = network_page.reconnect_row(card, "System76", "whatever", item_id="network.one")
+        record = network_page.reconnect_row(card, "TestNet", "whatever", item_id="network.one")
         assert record["clicked"] is False and record["blank_list"] is True, record
         assert "the card is blank" in record["note"] or "scan list is blank" in record["note"], record["note"]

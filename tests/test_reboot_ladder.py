@@ -513,7 +513,7 @@ class TestThePrivilegedCliCarriesItsPayload:
         cli = importlib.import_module("harness.reboot.__main__")
         from harness.reboot import helper
 
-        payload = json.dumps({"ssid": "System76", "psk": "0123456789", "device": "wlp192s0"})
+        payload = json.dumps({"ssid": "TestNet", "psk": "fake-key-1", "device": "wlp192s0"})
         seen = {}
 
         def fake_dispatch(action, args, *, stdin_text=None):
@@ -634,17 +634,17 @@ class TestTheTeardownRebootUsesTheLadder:
 
 
 KEYFILE_BODY = """[connection]
-id=System76
+id=TestNet
 uuid=bb40a6c3-1111-2222-3333-444455556666
 type=802-11-wireless
 
 [802-11-wireless]
-ssid=System76
+ssid=TestNet
 mode=infrastructure
 
 [802-11-wireless-security]
 key-mgmt=wpa-psk
-psk=s3cr3t-passphrase-8
+psk=fake-passphrase-8
 """
 
 
@@ -681,7 +681,7 @@ class TestSavingAProfileBeforeDeletingIt:
             helper.NM_SYSTEM_CONNECTIONS = source
             helper.PROFILE_BACKUP_DIR = self.root / "profile-backups"
 
-            self.profiles = ["System76"]
+            self.profiles = ["TestNet"]
 
             def name_of(command):
                 """The profile a `connection load` is about: the saved file's name, minus its suffix."""
@@ -726,13 +726,13 @@ class TestSavingAProfileBeforeDeletingIt:
             return False
     def test_a_profile_named_by_id_is_copied_and_stays_private(self):
         with self.Box(Path(tempfile.mkdtemp())) as box:
-            rc, out = helper.cmd_network_profile("backup", json.dumps({"profile": "System76"}))
+            rc, out = helper.cmd_network_profile("backup", json.dumps({"profile": "TestNet"}))
             assert rc == 0, out
-            saved = helper.PROFILE_BACKUP_DIR / "System76.keyfile"
+            saved = helper.PROFILE_BACKUP_DIR / "TestNet.keyfile"
             assert saved.is_file(), out
             assert saved.stat().st_mode & 0o777 == 0o600, oct(saved.stat().st_mode & 0o777)
             assert helper.PROFILE_BACKUP_DIR.stat().st_mode & 0o777 == 0o700
-            assert "s3cr3t-passphrase-8" not in out, "the answer must not carry the secret it just saved"
+            assert "fake-passphrase-8" not in out, "the answer must not carry the secret it just saved"
 
     def test_the_id_is_never_used_as_a_path(self):
         with self.Box(Path(tempfile.mkdtemp())):
@@ -749,21 +749,21 @@ class TestSavingAProfileBeforeDeletingIt:
 
     def test_restoring_without_a_backup_says_so_and_loads_nothing(self):
         with self.Box(Path(tempfile.mkdtemp())) as box:
-            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "System76"}))
+            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "TestNet"}))
             assert rc != 0 and "no backup of" in out, out
             assert box.ran == [], "nothing may be run when there is nothing to restore"
 
     def test_a_forgotten_profile_is_loaded_back_and_brought_up(self):
         with self.Box(Path(tempfile.mkdtemp())) as box:
-            assert helper.cmd_network_profile("backup", json.dumps({"profile": "System76"}))[0] == 0
+            assert helper.cmd_network_profile("backup", json.dumps({"profile": "TestNet"}))[0] == 0
             box.profiles = []  # the state a forget leaves behind
             box.ran.clear()
-            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "System76"}))
+            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "TestNet"}))
             assert rc == 0, out
             assert ["nmcli", "connection", "load",
-                    str(helper.PROFILE_BACKUP_DIR / "System76.keyfile")] in box.ran, box.ran
-            assert ["nmcli", "connection", "up", "System76"] in box.ran, box.ran
-            assert "s3cr3t-passphrase-8" not in out, out
+                    str(helper.PROFILE_BACKUP_DIR / "TestNet.keyfile")] in box.ran, box.ran
+            assert ["nmcli", "connection", "up", "TestNet"] in box.ran, box.ran
+            assert "fake-passphrase-8" not in out, out
 
     def test_a_profile_the_box_never_lost_is_only_brought_back_up(self):
         """`restore` when nothing is missing must not overwrite settings it did not choose.
@@ -773,19 +773,19 @@ class TestSavingAProfileBeforeDeletingIt:
         reconnect, not a load that might replace a richer profile with this helper's shorter one.
         """
         with self.Box(Path(tempfile.mkdtemp())) as box:
-            assert helper.cmd_network_profile("backup", json.dumps({"profile": "System76"}))[0] == 0
+            assert helper.cmd_network_profile("backup", json.dumps({"profile": "TestNet"}))[0] == 0
             box.ran.clear()
-            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "System76"}))
+            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "TestNet"}))
             assert rc == 0, out
-            assert ["nmcli", "connection", "up", "System76"] in box.ran, box.ran
+            assert ["nmcli", "connection", "up", "TestNet"] in box.ran, box.ran
             assert not any("load" in command for command in box.ran), box.ran
 
     def test_the_listing_names_backups_without_opening_them(self):
         with self.Box(Path(tempfile.mkdtemp())):
-            helper.cmd_network_profile("backup", json.dumps({"profile": "System76"}))
+            helper.cmd_network_profile("backup", json.dumps({"profile": "TestNet"}))
             rc, out = helper.cmd_network_profile("show", "")
-            assert rc == 0 and "System76.keyfile" in out and "mode=0600" in out, out
-            assert "s3cr3t-passphrase-8" not in out, out
+            assert rc == 0 and "TestNet.keyfile" in out and "mode=0600" in out, out
+            assert "fake-passphrase-8" not in out, out
 
 
     def _patch(self, name, value):
@@ -804,10 +804,10 @@ class TestSavingAProfileBeforeDeletingIt:
 
         saved = self._patch("cmd_network_profile", fake_profile)
         try:
-            assert helper.dispatch("network", ["backup"], stdin_text='{"profile": "System76"}') == (0, "")
+            assert helper.dispatch("network", ["backup"], stdin_text='{"profile": "TestNet"}') == (0, "")
         finally:
             self._patch("cmd_network_profile", saved)
-        assert seen == {"action": "backup", "payload": '{"profile": "System76"}'}, seen
+        assert seen == {"action": "backup", "payload": '{"profile": "TestNet"}'}, seen
 
     def test_the_client_sends_the_profile_on_stdin_not_in_argv(self):
         """The sudoers rule whitelists one command; what it does is decided by root-owned code reading stdin."""
@@ -820,10 +820,10 @@ class TestSavingAProfileBeforeDeletingIt:
 
         saved = self._patch("_invoke_status", fake_invoke)
         try:
-            helper.priv_network_backup("System76")
+            helper.priv_network_backup("TestNet")
             assert seen["args"] == ["network", "backup"], seen
-            assert json.loads(seen["stdin_text"]) == {"profile": "System76"}, seen
-            helper.priv_network_restore("System76")
+            assert json.loads(seen["stdin_text"]) == {"profile": "TestNet"}, seen
+            helper.priv_network_restore("TestNet")
             assert seen["args"] == ["network", "restore"], seen
             helper.priv_network_backups()
             assert seen["args"] == ["network", "show"] and seen["stdin_text"] == "", seen
@@ -841,7 +841,7 @@ class TestAProfileThatIsNotAFile:
         $ ls /etc/netplan/
         90-NM-83344eb9-165f-4371-b8b9-07b4d32db7e6.yaml
 
-    the `System76` profile is there (`nmcli connection show` lists it) but that directory is empty, because Ubuntu
+    the `TestNet` profile is there (`nmcli connection show` lists it) but that directory is empty, because Ubuntu
     keeps NetworkManager's settings in netplan.  A backup that only scans keyfile directories therefore refuses on a
     working box, which is the worst possible moment to discover it: the second source is the one that runs.
     """
@@ -849,7 +849,7 @@ class TestAProfileThatIsNotAFile:
     def test_the_settings_are_asked_of_the_service_by_name_not_by_path(self):
         """`--format KEYFILE` does not exist on this nmcli, so the fields are asked for by name.
 
-        Measured on 10.17.90.120 (nmcli 1.46): `nmcli connection show --format KEYFILE System76` answers
+        Measured on 10.17.90.120 (nmcli 1.46): `nmcli connection show --format KEYFILE TestNet` answers
         `Error: --format - no such connection profile`.  `nmcli --show-secrets -t -f <fields> connection show <id>`
         works, and its output is the documented keyfile settings.
         """
@@ -859,20 +859,20 @@ class TestAProfileThatIsNotAFile:
 
         def fake_run(command, **kwargs):
             seen["command"] = list(command)
-            return subprocess.CompletedProcess(command, 0, stdout="connection.id:System76\n"
-                                               "802-11-wireless.ssid:System76\n"
-                                               "802-11-wireless-security.psk:hunterhunter\n", stderr="")
+            return subprocess.CompletedProcess(command, 0, stdout="connection.id:TestNet\n"
+                                               "802-11-wireless.ssid:TestNet\n"
+                                               "802-11-wireless-security.psk:fake-key-1\n", stderr="")
 
         saved_run = helper.subprocess.run
         helper.subprocess.run = fake_run
         try:
-            body, why = _keyfile_text("System76")
+            body, why = _keyfile_text("TestNet")
         finally:
             helper.subprocess.run = saved_run
         assert seen["command"][0].endswith("nmcli") and seen["command"][1] == "--show-secrets", seen
         assert seen["command"][-2:] == ["connection", "show"] or "connection" in seen["command"], seen
-        assert seen["command"][-1] == "System76", seen
-        assert "[connection]" in body and "psk=hunterhunter" in body, body
+        assert seen["command"][-1] == "TestNet", seen
+        assert "[connection]" in body and "psk=fake-key-1" in body, body
         assert why == "", why
 
     def test_a_name_that_is_not_a_profile_name_never_reaches_argv(self):
@@ -900,20 +900,20 @@ class TestAProfileThatIsNotAFile:
                 box.ran.append(list(command))
                 if "--show-secrets" in command:
                     return subprocess.CompletedProcess(command, 0, stdout=(
-                        "connection.id:System76\nconnection.uuid:83344eb9\nconnection.type:802-11-wireless\n"
-                        "connection.autoconnect:yes\n802-11-wireless.ssid:System76\n802-11-wireless.mode:"
+                        "connection.id:TestNet\nconnection.uuid:83344eb9\nconnection.type:802-11-wireless\n"
+                        "connection.autoconnect:yes\n802-11-wireless.ssid:TestNet\n802-11-wireless.mode:"
                         "infrastructure\n802-11-wireless-security.key-mgmt:wpa-psk\n802-11-wireless-security.psk:"
-                        "s3cr3t-passphrase-8\nipv4.method:auto\n"), stderr="")
+                        "fake-passphrase-8\nipv4.method:auto\n"), stderr="")
                 return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
 
             helper.subprocess.run = fake_run
-            rc, out = helper.cmd_network_profile("backup", json.dumps({"profile": "System76"}))
+            rc, out = helper.cmd_network_profile("backup", json.dumps({"profile": "TestNet"}))
             assert rc == 0, out
             assert "--show-secrets" in " ".join(box.ran[0]), box.ran
-            saved = helper.PROFILE_BACKUP_DIR / "System76.keyfile"
+            saved = helper.PROFILE_BACKUP_DIR / "TestNet.keyfile"
             assert saved.is_file() and saved.stat().st_mode & 0o777 == 0o600, out
-            assert "s3cr3t-passphrase-8" not in out, out
-            assert "System76" in out and ".keyfile" in out, out
+            assert "fake-passphrase-8" not in out, out
+            assert "TestNet" in out and ".keyfile" in out, out
 
     def test_both_sources_failing_says_so_twice(self):
         with TestSavingAProfileBeforeDeletingIt.Box(Path(tempfile.mkdtemp())):
@@ -935,12 +935,12 @@ class TestTheBoxAnswersThePasswordQuestion:
     Two false network keys were reported about this lab on 2026-12-30 by reading `nmcli` text as if it were a
     passphrase.  `nmcli -t` answers `field:value`, so a field name once counted into a length (a "37-character key"
     that was really `802-11-wireless-security.psk:` plus the value), and a caller that may not read a secret is
-    answered with the literal `<hidden>` - eight characters, sha256 `954b6d7598e6` - which was then reported as this
-    box's own key.  Read as root, 10.17.90.120's profile holds a 10-character password with sha256 `695b2aec2a32`,
+    answered with the literal `<hidden>` - eight characters, sha256 `<digest of the placeholder>` - which was then reported as this
+    box's own key.  Read as root, 10.17.90.120's profile holds a 10-character password with sha256 `<digest not recorded here>`,
     the same as the hub's setting: the box and the hub agreed all along.
 
     So the helper does the comparison, and what it sends back is a sentence about lengths.  A digest would not be
-    safer here either: a ten-digit passphrase is searched from its digest in moments, which is why nothing derived
+    safer here either: a ten-character passphrase is searched from its digest in moments, which is why nothing derived
     from the value leaves this process.
     """
 
@@ -951,22 +951,22 @@ class TestTheBoxAnswersThePasswordQuestion:
         saved = helper.subprocess.run
         helper.subprocess.run = fake_run
         try:
-            return helper.cmd_network_compare_key(json.dumps({"profile": "System76", "psk": "0123456789"}))
+            return helper.cmd_network_compare_key(json.dumps({"profile": "TestNet", "psk": "fake-key-1"}))
         finally:
             helper.subprocess.run = saved
 
     def test_the_same_characters_answer_the_same(self):
-        rc, out = self._inspect("802-11-wireless-security.psk:0123456789\n")
+        rc, out = self._inspect("802-11-wireless-security.psk:fake-key-1\n")
         assert rc == 0 and "same characters (both 10 long)" in out, out
 
     def test_different_characters_say_they_differ_without_calling_anyone_wrong(self):
-        rc, out = self._inspect("802-11-wireless-security.psk:abcd1234\n")
+        rc, out = self._inspect("802-11-wireless-security.psk:fake-key\n")
         assert rc == 3, (rc, out)
         assert "8-character password and the caller offered a 10-character one" in out, out
         assert "only a connect attempt shows whether the caller's password works" in out, out
 
     def test_the_placeholder_is_unknown_not_an_eight_character_key(self):
-        """`<hidden>` is eight characters and sha256 `954b6d7598e6`: the exact false key this replaces."""
+        """`<hidden>` is eight characters and sha256 `<digest of the placeholder>`: the exact false key this replaces."""
         rc, out = self._inspect("802-11-wireless-security.psk:<hidden>\n")
         assert rc == 1 and "unknown, not mismatched" in out, out
         assert "<hidden>" in out, "the answer says what it saw, so the reader is not left guessing"
@@ -974,21 +974,21 @@ class TestTheBoxAnswersThePasswordQuestion:
 
     def test_no_profile_to_read_is_unknown_as_well(self):
         def fake_run(command, **kwargs):
-            return subprocess.CompletedProcess(command, 1, stdout="", stderr="no such connection 'System76'")
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="no such connection 'TestNet'")
 
         saved = helper.subprocess.run
         helper.subprocess.run = fake_run
         try:
-            rc, out = helper.cmd_network_compare_key(json.dumps({"profile": "System76", "psk": "0123456789"}))
+            rc, out = helper.cmd_network_compare_key(json.dumps({"profile": "TestNet", "psk": "fake-key-1"}))
         finally:
             helper.subprocess.run = saved
         assert rc == 1 and out.startswith("network compare-key unknown"), out
 
     def test_a_short_password_is_never_answered_with_its_digest(self):
-        """A ten-digit key is searchable from a digest, so the answer carries lengths and nothing else."""
-        rc, out = self._inspect("802-11-wireless-security.psk:0123456789\n")
-        assert "0123456789" not in out, "an inspect or compare answer is printed in tests, bundles and consoles"
-        assert hashlib.sha256(b"0123456789").hexdigest()[:12] not in out, out
+        """A ten-character key is searchable from a digest, so the answer carries lengths and nothing else."""
+        rc, out = self._inspect("802-11-wireless-security.psk:fake-key-1\n")
+        assert "fake-key-1" not in out, "an inspect or compare answer is printed in tests, bundles and consoles"
+        assert hashlib.sha256(b"fake-key-1").hexdigest()[:12] not in out, out
 
 
 class TestPuttingTheProfileBackOnTheBoxThatLostIt:
@@ -996,7 +996,7 @@ class TestPuttingTheProfileBackOnTheBoxThatLostIt:
 
     Measured on 10.17.90.120 (Ubuntu 24.04, NetworkManager 1.46) on 2026-12-30:
 
-        $ nmcli connection load /var/lib/gui-testing/profile-backups/System76.keyfile
+        $ nmcli connection load /var/lib/gui-testing/profile-backups/TestNet.keyfile
         Could not load file '…'
         <warn> settings: load: no settings plugin could load "…"
 
@@ -1005,7 +1005,7 @@ class TestPuttingTheProfileBackOnTheBoxThatLostIt:
     there to help.  Rebuilding works, measured with a throwaway profile that was created, activated, shown to hold
     the copy's passphrase, and deleted:
 
-        $ nmcli connection add type wifi con-name gui-testing-probe ifname wlp131s0f0 ssid System76 \
+        $ nmcli connection add type wifi con-name gui-testing-probe ifname wlp131s0f0 ssid TestNet \
               802-11-wireless-security.key-mgmt wpa-psk 802-11-wireless-security.psk ""
         Connection 'gui-testing-probe' (d7df6ac1-…) successfully added.
         $ nmcli connection up gui-testing-probe passwd-file /var/lib/gui-testing/profile-backups/.probe-passwd
@@ -1016,7 +1016,7 @@ class TestPuttingTheProfileBackOnTheBoxThatLostIt:
     '802-11-wireless-security.psk' is missing`.
     """
 
-    def _box(self, load_fails: bool = False, backed_up: bool = True, profiles=("System76",),
+    def _box(self, load_fails: bool = False, backed_up: bool = True, profiles=("TestNet",),
              load_lies: bool = False):
         """A box, a copy, and a recorder whose log is about `restore` only.
 
@@ -1029,7 +1029,7 @@ class TestPuttingTheProfileBackOnTheBoxThatLostIt:
         box.__enter__()
         box.profiles = list(profiles)
         if backed_up:
-            rc, out = helper.cmd_network_profile("backup", json.dumps({"profile": "System76"}))
+            rc, out = helper.cmd_network_profile("backup", json.dumps({"profile": "TestNet"}))
             assert rc == 0, out
             box.ran.clear()
         return box
@@ -1037,23 +1037,23 @@ class TestPuttingTheProfileBackOnTheBoxThatLostIt:
     def test_a_profile_that_was_never_lost_is_only_brought_back_up(self):
         box = self._box()
         try:
-            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "System76"}))
+            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "TestNet"}))
         finally:
             box.__exit__()
         assert rc == 0, out
-        assert ["nmcli", "connection", "up", "System76"] in box.ran, box.ran
+        assert ["nmcli", "connection", "up", "TestNet"] in box.ran, box.ran
         assert not any("load" in command for command in box.ran), \
             "loading over a profile the box still has would replace settings this helper did not choose"
 
     def test_a_lost_profile_is_loaded_back_when_the_box_can_read_a_keyfile(self):
         box = self._box(profiles=())  # copied while it existed, then forgotten
         try:
-            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "System76"}))
+            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "TestNet"}))
         finally:
             box.__exit__()
         assert rc == 0, out
         assert any("load" in command for command in box.ran), box.ran
-        assert any(command[-1] == "System76" and "up" in command for command in box.ran), box.ran
+        assert any(command[-1] == "TestNet" and "up" in command for command in box.ran), box.ran
 
     def test_a_load_that_answers_zero_and_loaded_nothing_is_still_a_rebuild(self):
         """`nmcli connection load` can say it is fine while the daemon says it loaded nothing.
@@ -1065,7 +1065,7 @@ class TestPuttingTheProfileBackOnTheBoxThatLostIt:
         """
         box = self._box(load_lies=True, profiles=())
         try:
-            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "System76"}))
+            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "TestNet"}))
         finally:
             box.__exit__()
         assert rc == 0, out
@@ -1075,14 +1075,14 @@ class TestPuttingTheProfileBackOnTheBoxThatLostIt:
     def test_the_netplan_box_that_refuses_a_load_is_rebuilt_instead(self):
         box = self._box(load_fails=True, profiles=())
         try:
-            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "System76"}))
+            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "TestNet"}))
         finally:
             box.__exit__()
         assert rc == 0, out
         added = next((command for command in box.ran if "add" in command), None)
         assert added, box.ran
         assert added[:5] == ["nmcli", "connection", "add", "type", "wifi"], added
-        assert "con-name" in added and "System76" in added, added
+        assert "con-name" in added and "TestNet" in added, added
         assert "ssid" in added, added
         #: the empty value is deliberate: it is what keeps the passphrase out of argv
         assert added[added.index("802-11-wireless-security.psk") + 1] == "", added
@@ -1105,23 +1105,23 @@ class TestPuttingTheProfileBackOnTheBoxThatLostIt:
 
         helper.subprocess.run = watching
         try:
-            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "System76"}))
+            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "TestNet"}))
             holders = list(helper.PROFILE_BACKUP_DIR.glob(".*.passwd"))
         finally:
             helper.subprocess.run = real_run
             box.__exit__()
         assert rc == 0, out
         assert seen.get("exists") is True and seen.get("mode") == "0o600", seen
-        assert "s3cr3t-passphrase-8" in seen.get("body", ""), "the whole point of the file is to carry it"
+        assert "fake-passphrase-8" in seen.get("body", ""), "the whole point of the file is to carry it"
         assert not holders, f"a file holding a passphrase outlived the call: {holders}"
-        assert "s3cr3t-passphrase-8" not in out, "and the answer must not carry it either"
+        assert "fake-passphrase-8" not in out, "and the answer must not carry it either"
 
     def test_a_copy_without_a_password_says_so_instead_of_making_a_hollow_profile(self):
         box = self._box(load_fails=True, profiles=())
         try:
-            saved = helper.PROFILE_BACKUP_DIR / "System76.keyfile"
-            saved.write_text("[connection]\nid=System76\n[802-11-wireless]\nssid=System76\n", encoding="utf-8")
-            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "System76"}))
+            saved = helper.PROFILE_BACKUP_DIR / "TestNet.keyfile"
+            saved.write_text("[connection]\nid=TestNet\n[802-11-wireless]\nssid=TestNet\n", encoding="utf-8")
+            rc, out = helper.cmd_network_profile("restore", json.dumps({"profile": "TestNet"}))
         finally:
             box.__exit__()
         assert rc != 0 and "no ssid or no password" in out, out

@@ -69,18 +69,19 @@ def words(*rows: tuple[int, str]) -> list[Word]:
     return found
 
 
-LAB_LIST = words((300, "System76 Connected"), (340, "TestNetFront 100"),
-                 (380, "TP-Link_IoT_CC56 90"), (420, "TestNet Rma 2.4 80"))
+LAB_LIST = words((300, "TestNet Connected"), (340, "TestNetFront 100"),
+                 (380, "Printer_IoT_AP 90"), (420, "TestNet Rma 2.4 80"))
 
 
-#: The names on this lab's air, measured with `nmcli -t -f SSID dev wifi list` on 2026-12-30 - the same air the
+#: The names on this lab's air - **synthetic spellings of names measured** with `nmcli -t -f SSID dev wifi list`
+#: on 2026-12-30, which is the same air the
 #: scripted rows below were read from.  Scripted, never asked: a pin that let `scan_neighbours()` through would read
 #: whatever radio the machine running the tests happens to be near, and report that as a fact about the product.
 #: (Measured on 2026-12-30 that was not hypothetical: this workstation sits on this lab's Wi-Fi, and an unscripted
 #: pin silently gained a real collision and lost an aim for reasons no reader could see in the file.)
-LAB_SCAN = ["System76", "NeighbourT20", "TestNet", "TestNetFront", "TestNetFront-2.4G", "TP-Link_IoT_CC56",
+LAB_SCAN = ["TestNet", "NeighbourT20", "TestNet Other", "TestNetFront", "TestNetFront-2.4G", "Printer_IoT_AP",
             "TestNetFront-MLO", "TestNet Rma 2.4", "TestNet Other-6GHz", "TestNet Rma", "CBCI-FC98-2.4",
-            "TestNetFront-6G", "TestNetFront-5G", "xfinitywifi"]
+            "TestNetFront-6G", "TestNetFront-5G", "OpenNet"]
 
 
 def patched(monkeypatch, wf: FakeWorkflow, *, scan: list[str] | None = None) -> None:
@@ -174,33 +175,33 @@ class TestTheAimIsOneRowOrNoClick:
     def test_one_row_reading_the_name_is_clicked_within_the_budget(self, monkeypatch):
         wf = FakeWorkflow(LAB_LIST)
         patched(monkeypatch, wf)
-        result = network_page.aim_row(wf, "TP-Link_IoT_CC56", item_id="network.one")
+        result = network_page.aim_row(wf, "Printer_IoT_AP", item_id="network.one")
         assert result.success, result.summary
         assert len(wf.clicks) == 1, wf.clicks
         assert result.data["within_budget"] and result.data["aim_ms"] <= network_page.AIM_BUDGET_S * 1000, \
             result.data
-        assert result.data["row_words"] == "TP-Link_IoT_CC56 90", result.data
+        assert result.data["row_words"] == "Printer_IoT_AP 90", result.data
 
     def test_a_name_that_is_a_prefix_of_another_aims_at_its_own_row(self, monkeypatch):
-        """`System76` and `TestNetFront` on one page is not an ambiguity - they are two rows.
+        """`TestNet` and `TestNetFront` on one page is not an ambiguity - they are two rows.
 
-        This pin used to demand a refusal here, because the old matcher found `system76` inside
-        `testnetfront` and reported two hits.  Measured on the Wi-Fi card of 10.17.91.235 on 2026-12-29,
-        that rule reported the lab's own network as six rows and the aim was refused for a reason that had
-        nothing to do with the page.  Refusing an ambiguous aim is still the rule; the matcher now only calls
-        a row a match when the name spans whole OCR words.
+        This pin used to demand a refusal here, because the old matcher found `TestNet` flattened inside
+        `TestNetFront` and reported two hits.  Measured on the Wi-Fi card of 10.17.91.235 on 2026-12-29, that
+        rule reported one network as six rows and the aim was refused for a reason that had nothing to do with
+        the page.  Refusing an ambiguous aim is still the rule; the matcher now only calls a row a match when the
+        name spans whole OCR words.
         """
         wf = FakeWorkflow(LAB_LIST)
         patched(monkeypatch, wf)
-        result = network_page.aim_row(wf, "System76", item_id="network.one")
+        result = network_page.aim_row(wf, "TestNet", item_id="network.one")
         assert result.success, result.summary
-        assert result.data["row_words"] == "System76 Connected", \
-            "the click must land on the lab network's own row, not on the QA one"
+        assert result.data["row_words"] == "TestNet Connected", \
+            "the click must land on the lab network's own row, not on the neighbour's"
         assert len(wf.clicks) == 1 and 300 <= wf.clicks[0][1] < 340, wf.clicks
 
     def test_a_name_ocr_broke_apart_is_still_found_and_aimed_at(self, monkeypatch):
         """`TestNetFront-2.4G` arrives as three words, so token equality alone would lose the row."""
-        wf = FakeWorkflow(words((300, "TestNetFront-2 . 4G Connect"), (340, "System76 Connected")))
+        wf = FakeWorkflow(words((300, "TestNetFront-2 . 4G Connect"), (340, "TestNet Connected")))
         patched(monkeypatch, wf)
         result = network_page.aim_row(wf, "TestNetFront-2.4G", item_id="network.one")
         assert result.success, result.summary
@@ -212,7 +213,7 @@ class TestTheAimIsOneRowOrNoClick:
         result = network_page.aim_row(wf, "NowhereNet", item_id="network.one")
         assert not result.success
         seen = result.data["attempts"][0]["rows_seen"]
-        assert any("TP-Link" in row for row in seen), \
+        assert any("Printer_IoT_AP" in row for row in seen), \
             "a refusal has to say what the page showed, or it reads as the network being absent"
 
     def test_a_click_that_reached_nothing_is_retried_with_a_fresh_read(self, monkeypatch):
@@ -276,9 +277,9 @@ class TestTheAimIsOneRowOrNoClick:
         network the box has joined can appear in both.  Two rows the harness cannot tell apart is a refusal to
         click, with both rows reported - it is the page that is ambiguous, not the matcher.
         """
-        wf = FakeWorkflow(words((300, "System76 Connected Forget"), (340, "System76 95 Connect")))
+        wf = FakeWorkflow(words((300, "TestNet Connected Forget"), (340, "TestNet 95 Connect")))
         patched(monkeypatch, wf)
-        result = network_page.aim_row(wf, "System76", item_id="network.one")
+        result = network_page.aim_row(wf, "TestNet", item_id="network.one")
         assert not result.success and wf.clicks == [], result.summary
         ambiguous = [entry for entry in result.data["attempts"] if entry.get("ambiguous")]
         assert ambiguous and len(ambiguous[0]["rows"]) == 2, result.data
@@ -341,8 +342,10 @@ class TestWaitingForANetworkToAppear:
     half-drawn card is a guess at a control - on this page, a control that can disconnect the wrong network.
     """
 
-    #: Words for a card that shows the lab's other networks and never the one being asked for.
-    ABSENT = words((300, "TestNetFront 100"), (340, "TestNet 90"), (380, "TP-Link_IoT_CC56 80"))
+    #: Words for a card that shows the lab's other networks and never the one being asked for.  The near-name
+    #: neighbour is spelled as one word, the way this card returns it, so it is another network's row rather than a
+    #: second reading of the name the hunt is waiting for.
+    ABSENT = words((300, "TestNetFront 100"), (340, "TestNetOther 90"), (380, "Printer_IoT_AP 80"))
 
     def _hunted(self, monkeypatch, *, after: list, appears_after: int = 10 ** 6, scan: list[str] | None = None):
         """A page whose rows change after a number of reads, with the waits recorded rather than slept.
@@ -376,7 +379,7 @@ class TestWaitingForANetworkToAppear:
 
     def test_a_name_that_never_appears_is_read_at_least_twelve_times(self, monkeypatch):
         wf, reads, slept = self._hunted(monkeypatch, after=self.ABSENT)
-        result = network_page.aim_row(wf, "System76", item_id="network.one")
+        result = network_page.aim_row(wf, "TestNet", item_id="network.one")
         assert not result.success, result.summary
         hunts = [entry for entry in result.data["attempts"] if entry.get("hunt")]
         assert hunts, result.data["attempts"]
@@ -391,7 +394,7 @@ class TestWaitingForANetworkToAppear:
     def test_the_hunt_runs_to_the_five_minute_ceiling_and_not_past_it(self, monkeypatch):
         """The floor is 12 reads; the ceiling is the caller's budget, and with 5 s waits that is the binding limit."""
         wf, reads, slept = self._hunted(monkeypatch, after=self.ABSENT)
-        result = network_page.aim_row(wf, "System76", item_id="network.one")
+        result = network_page.aim_row(wf, "TestNet", item_id="network.one")
         hunts = [entry for entry in result.data["attempts"] if entry.get("hunt")]
         ceiling = int(network_page.DETECT_BUDGET_S // network_page.NOT_FOUND_WAIT_S) + 1
         assert hunts[-1]["reads"] == ceiling, (
@@ -418,7 +421,7 @@ class TestWaitingForANetworkToAppear:
             steps["t"] += seconds + 25.0     #: reading the card is not free: OCR is measured at seconds per read
 
         monkeypatch.setattr(network_page.time, "sleep", fake_sleep)
-        seen = network_page.wait_for_row(wf, "System76", item_id="network.one", clock=clock)
+        seen = network_page.wait_for_row(wf, "TestNet", item_id="network.one", clock=clock)
         assert seen["found"] is False, seen
         assert seen["reads"] == network_page.NOT_FOUND_READS, (
             f"{seen['reads']} reads: the budget was spent, so the floor should have decided - and a count above it "
@@ -433,9 +436,9 @@ class TestWaitingForANetworkToAppear:
 
     def test_a_row_that_arrives_late_is_aimed_at_without_starting_over(self, monkeypatch):
         """The wait is not a reset: the read that finally shows the network is the read the aim uses."""
-        card = words((300, "System76 Connect"), (340, "TestNetFront 100"))
+        card = words((300, "TestNet Connect"), (340, "TestNetFront 100"))
         wf, reads, slept = self._hunted(monkeypatch, after=card, appears_after=9)
-        result = network_page.aim_row(wf, "System76", item_id="network.one")
+        result = network_page.aim_row(wf, "TestNet", item_id="network.one")
         assert result.success, result.summary
         #: A success still says what it cost: nine hunt reads and forty seconds of waiting, so the aim is not
         #: mistaken for a card that showed the network at once.
@@ -447,13 +450,13 @@ class TestWaitingForANetworkToAppear:
     def test_the_wait_never_clicks_anything(self, monkeypatch):
         """Every attempt is a read.  On this page a click is a control, and the card may be half drawn."""
         wf, reads, slept = self._hunted(monkeypatch, after=self.ABSENT)
-        network_page.aim_row(wf, "System76", item_id="network.one")
+        network_page.aim_row(wf, "TestNet", item_id="network.one")
         assert wf.clicks == [], f"the hunt clicked while waiting: {wf.clicks}"
 
     def test_the_refusal_says_how_long_it_waited_and_how_many_times_it_read(self, monkeypatch):
         """Otherwise a refusal reads as "the network is not there" whichever way it was arrived at."""
         wf, reads, slept = self._hunted(monkeypatch, after=self.ABSENT)
-        result = network_page.aim_row(wf, "System76", item_id="network.one")
+        result = network_page.aim_row(wf, "TestNet", item_id="network.one")
         summary = result.summary
         assert str(network_page.NOT_FOUND_READS) in summary or "reads" in summary, summary
         hunt = [entry for entry in result.data["attempts"] if entry.get("hunt")]
@@ -469,18 +472,18 @@ class TestWaitingForANetworkToAppear:
         wf, reads, slept = self._hunted(monkeypatch, after=self.ABSENT)
         wf = Screenless([])
         monkeypatch.setattr(network_page, "words_in_region", lambda frame, box, **kwargs: self.ABSENT)
-        seen = network_page.wait_for_row(wf, "System76", item_id="network.one")
+        seen = network_page.wait_for_row(wf, "TestNet", item_id="network.one")
         assert seen["found"] is False and seen.get("unreadable") is True, seen
         assert seen["reads"] == 1, f"an unread page was re-read {seen['reads']} times"
         assert slept == [], slept
 
     def test_the_join_half_waits_for_the_network_it_just_forgot(self, monkeypatch):
         """After a forget the row is gone for a real while, and the join must wait rather than report it missing."""
-        joined = words((300, "System76 Connect"), (340, "TestNetFront 100"))
+        joined = words((300, "TestNet Connect"), (340, "TestNetFront 100"))
         wf, reads, slept = self._hunted(monkeypatch, after=joined, appears_after=7)
         monkeypatch.setattr(network_page, "type_secret",
                             lambda workflow, text, **kwargs: SimpleNamespace(data={"typed": True}, summary="typed"))
-        report = network_page.reconnect_row(wf, "System76", "abcdefghij", item_id="network.forget_and_join_again")
+        report = network_page.reconnect_row(wf, "TestNet", "not-a-real-key", item_id="network.forget_and_join_again")
         assert report["clicked"], report
         assert reads["n"] >= 8, f"the join did not wait for the forgotten row: {reads['n']} reads"
         assert len(slept) >= 7, slept
