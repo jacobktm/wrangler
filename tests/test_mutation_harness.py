@@ -16,9 +16,12 @@ Nothing here names a network or a key; the fixture spellings are this repository
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import pathlib
 import re
+import tempfile
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 HARNESS = REPO / "scripts" / "mutate_network_witness_pins.py"
@@ -90,22 +93,57 @@ class TestTheCopyHoldsWhatThePinsOpen:
         the module is not in the set - what is not allowed is finding this out from a mutation run's output.
         """
         harness = _harness()
+        #: Both collections count.  A pin may open a root-level file - `tests/test_network_item.py` reads `pytest.sh`,
+        #: the box's entry point - and a root file that is copied is as available in the scratch tree as a package is.
+        #: What stays forbidden is opening anything the copy does not carry, which is the 2026-12-30 shape.
+        carried = set(harness.COPIED_PACKAGES) | set(getattr(harness, "COPIED_FILES", ()))
         offenders = {}
         for name in harness.PIN_MODULES:
             source = (REPO / f"{name.replace('.', '/')}.py").read_text(encoding="utf-8")
             opened = {group for match in self.OPENS.finditer(source) for group in match.groups() if group}
             outside = sorted(item for item in opened
-                             if not item.endswith(".py") and item not in harness.COPIED_PACKAGES)
+                             if not item.endswith(".py") and item not in carried)
             if outside:
                 offenders[name] = outside
         assert not offenders, (
-            f"these pin modules read packages the scratch tree does not contain: {offenders}; "
-            f"copied: {sorted(harness.COPIED_PACKAGES)}")
+            f"these pin modules read files the scratch tree does not contain: {offenders}; "
+            f"copied: {sorted(carried)}")
 
     def test_the_copied_packages_are_packages_of_this_repository(self):
         harness = _harness()
         absent = [name for name in harness.COPIED_PACKAGES if not (REPO / name).is_dir()]
         assert not absent, f"the copy list names directories that do not exist: {absent}"
+
+    def test_the_copy_actually_carries_the_root_files_it_lists(self):
+        """A file in `COPIED_FILES` that is not copied is the same bug as a missing package, one level up.
+
+        `tests/test_network_item.py` reads `pytest.sh`; when that file was added to the copy list this was the check
+        that would have caught a copy that listed a file and forgot to carry it.
+        """
+        harness = _harness()
+        names = list(harness.COPIED_FILES)
+        absent = [name for name in names if not (REPO / name).is_file()]
+        assert not absent, f"the copy list names files that do not exist: {absent}"
+        with tempfile.TemporaryDirectory(prefix="mutate-copy-") as tmp:
+            tree = pathlib.Path(tmp) / "tree"
+            tree.mkdir()
+            harness._copy_tree(tree)
+            missing = [name for name in names if not (tree / name).is_file()]
+            assert not missing, f"the scratch copy does not carry: {missing}"
+
+
+class TestTheFilterStillRefusesToCheckNothing:
+    """Running one mutation is a convenience; a typo in the filter must not look like a clean verdict."""
+
+    def test_a_filter_matching_no_mutation_aborts_rather_than_running_the_baseline_alone(self):
+        harness = _harness()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = harness.main(["this-id-does-not-exist"])
+        text = out.getvalue()
+        assert code == 2, text
+        assert "no mutation id contains" in text, text
+        assert "known ids" in text, "the abort has to say what could be asked for, or it is a dead end"
 
 
 class TestTheHonestyGuardsAreStillThere:

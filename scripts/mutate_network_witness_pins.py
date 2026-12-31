@@ -36,7 +36,7 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 #: means the whole set noticed - and that set now includes the placement pins in `tests.test_display_randr`, because
 #: the item that was lost on 2026-12-30 was lost by a placement attempt, not by a networking rule.
 PIN_MODULES = ("tests.test_network_witness_honesty", "tests.test_switch_shape_aim",
-               "tests.test_network_card_sections", "tests.test_display_randr")
+               "tests.test_network_card_sections", "tests.test_display_randr", "tests.test_network_item")
 PIN_RUNNER = REPO / "scripts" / "run_offline_pins.py"
 
 #: (id, file, exact old text, new text, what it should break)
@@ -212,11 +212,18 @@ MUTATIONS = [
 #: survive for a reason that is not the code.
 COPIED_PACKAGES = ("harness", "hub", "tests", "workflows", "probes")
 
+#: Root-level files the pins read as text.  Same rule as the packages: if a pin reads a file, the copy has to carry it,
+#: or a mutation is "caught" by a `FileNotFoundError` that broke nothing.  `tests/test_network_item.py` reads
+#: `pytest.sh` - the box's entry point, which is where the run's own opt-ins live - so it is here.
+COPIED_FILES = ("pytest.sh",)
+
 
 def _copy_tree(tree: pathlib.Path) -> None:
     """One faithful copy of the packages the pins touch, with no cached bytecode."""
     for package in COPIED_PACKAGES:
         shutil.copytree(REPO / package, tree / package, ignore=shutil.ignore_patterns("__pycache__"))
+    for name in COPIED_FILES:
+        shutil.copyfile(REPO / name, tree / name)
 
 
 #: How the offline runner reports one module.  Compared **per module**, because a total can stay equal while one
@@ -249,7 +256,17 @@ def run(tree: pathlib.Path) -> tuple[int, dict[str, tuple[int, int]], bool, str]
     return proc.returncode, counts, finished, (out.strip().splitlines()[-1] if out.strip() else "no output")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    #: Optional filter by mutation id, so one survivor can be re-run in seconds instead of twenty minutes.  A typo in
+    #: an id is an error rather than a silent no-op: a run that checked nothing and printed no verdict is exactly the
+    #: shape this harness was built to refuse.  `argv` is a parameter rather than a read of `sys.argv` so that pin in
+    #: `tests/test_mutation_harness.py` can ask for a bad filter without editing the process's arguments.
+    wanted = [arg for arg in (sys.argv[1:] if argv is None else argv) if not arg.startswith("-")]
+    unmatched = [name for name in wanted if not any(name in ident for ident, *_rest in MUTATIONS)]
+    if unmatched:
+        print("ABORT: no mutation id contains " + ", ".join(repr(name) for name in unmatched)
+              + " - known ids: " + ", ".join(ident for ident, *_rest in MUTATIONS))
+        return 2
     #: The baseline is an **unmutated** copy, run exactly like a mutation.  Measuring it from the first mutation
     #: instead makes the comparison compare two mutated trees, so a mutation that deletes a pin - the one thing this
     #: check exists to catch - would set its own baseline.
@@ -265,8 +282,12 @@ def main() -> int:
     print(f"baseline: {pins} pin(s) across {len(baseline)} module(s), from an unmutated copy of "
           f"{', '.join(COPIED_PACKAGES)}")
 
+    attempted = 0
     bad = 0
     for ident, rel, old, new, consequence in MUTATIONS:
+        if wanted and not any(name in ident for name in wanted):
+            continue
+        attempted += 1
         if old not in (REPO / rel).read_text():
             print(f"ABORT: target missing for {ident}: {rel}: {old[:70]}")
             return 2
@@ -301,7 +322,8 @@ def main() -> int:
         if survived:
             print(f"         the pins did not notice: {consequence}")
             bad += 1
-    print(f"\n{len(MUTATIONS) - bad}/{len(MUTATIONS)} mutations caught, each against {pins} pin(s)")
+    print(f"\n{attempted - bad}/{attempted} mutations caught, each against {pins} pin(s)"
+          + (f"  (filtered by: {', '.join(wanted)})" if wanted else ""))
     return 1 if bad else 0
 
 

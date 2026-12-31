@@ -26,6 +26,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from hub import vocabulary as words
+
 #: The rule the item index was built with, stamped into `runs/items.json` and checked on every read.
 #:
 #: The index is a cache, and its freshness check compares directory mtimes - which notices a new run, but not a
@@ -597,6 +599,45 @@ class Store:
     def manuals(self) -> list[dict[str, Any]]:
         return sorted((_read_json(path) for path in (self.root / "manual").glob("*.json")),
                       key=lambda entry: str(entry.get("started") or ""), reverse=True)
+
+    # ---------- campaigns ----------
+    #
+    # A campaign is the unit of work the site is organized around (issue #1): one PR, many runs over its life. It is
+    # stored because it outlives any run inside it - the branch stays and the candidate's commit hash changes - and
+    # because "which run is the comparison, and which are history" is a decision a person made, not something to
+    # re-derive from mtimes each page load. What it stores are *references* (host + run id), versions as resolved,
+    # and the checklist digest each referenced run was measured against; the evidence stays in the bundle.
+
+    def campaign_path(self, campaign_id: str) -> Path:
+        return self.root / "campaigns" / f"{_slug(campaign_id)}.json"
+
+    def save_campaign(self, campaign: dict[str, Any]) -> Path:
+        path = self.campaign_path(str(campaign["id"]))
+        _write_json(path, campaign)
+        return path
+
+    def campaign(self, campaign_id: str) -> dict[str, Any]:
+        return _read_json(self.campaign_path(campaign_id))
+
+    def campaigns(self) -> list[dict[str, Any]]:
+        return sorted((_read_json(path) for path in (self.root / "campaigns").glob("*.json")),
+                      key=lambda record: str(record.get("created") or ""), reverse=True)
+
+    def run_verdicts(self, host: str, run_id: str) -> dict[str, str]:
+        """One bundle's verdicts as `{coverage id: verdict}`, which is all a comparison is made of.
+
+        Read from the bundle's own manifest rather than from the item index, because a comparison names its two runs
+        exactly: the index is newest-first across the whole store, and a history comparison must not pick up a newer
+        run of the same test.  A bundle with no manifest answers `{}` - "no verdicts" - which is a different fact
+        from "this run does not exist", and the caller says which.
+        """
+        manifest = self.read_manifest(host, run_id) or {}
+        out: dict[str, str] = {}
+        for test in manifest.get("tests") or []:
+            name = str(test.get("id") or "")
+            if name:
+                out[name] = words.verdict_of(test.get("status"))
+        return out
 
     # ---------- resources ----------
 

@@ -31,6 +31,7 @@ The rules this module inherits, and where they come from:
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from hub.builds import SIDE_LABEL, SIDES
@@ -264,3 +265,207 @@ def blockers(camp: dict[str, Any]) -> list[str]:
         out.append("nothing is paired on both builds yet, so this campaign cannot say whether the candidate "
                    "changed anything")
     return out
+
+
+# --- the campaign as a record (issue #1) -------------------------------------------------------------------
+#
+# Everything above derives a pair from the settings document.  The redesign asks for the other thing: a campaign is
+# **one PR**, which outlives any run inside it - the branch stays and the candidate's commit hash changes - and the
+# choice of which historical run is the baseline is a decision a person made, not something to re-guess from mtimes.
+# So a campaign is stored, as a small record of references: repo, branch, package, the baseline run picked, the
+# candidate runs in order, and the checklist revision each run was measured against.  The evidence stays in the
+# bundles; a campaign points at them.
+
+
+def campaign_id(repo: str, branch: str) -> str:
+    """One campaign per PR: the repo and branch, slugged, because the branch is what stays constant."""
+    from hub.store import _slug
+
+    return f"{_slug(repo)}-{_slug(branch)}"
+
+
+def new_campaign(store: Store, *, repo: str, branch: str, suite: str, created: str = "") -> dict[str, Any]:
+    """A campaign as it starts: a PR named, no sides chosen yet, nothing run.
+
+    The checklist is **not** picked here - it follows from the package, which follows from the repo (the spec's
+    section 11.8) - so `suite` is the only contract this takes, and a campaign whose suite has no manifest is a
+    campaign the hub should refuse to start rather than one it invents a checklist for.
+    """
+    record = {"id": campaign_id(repo, branch), "repo": repo, "branch": branch, "suite": suite,
+              "created": created or time.strftime("%Y-%m-%dT%H:%M:%S%z"), "started": "",
+              "baseline": None, "candidate_runs": [], "failed_runs": [], "events": []}
+    store.save_campaign(record)
+    return record
+
+
+def _run_brief(store: Store, host: str, run_id: str) -> dict[str, Any]:
+    """What a campaign keeps about a run it points at: identity, side, build, and the checklist revision."""
+    meta = store.read_meta(host, run_id) or {}
+    build = meta.get("build") if isinstance(meta.get("build"), dict) else {}
+    found = build.get("found") if isinstance(build.get("found"), dict) else {}
+    suite = str(meta.get("suite") or "")
+    version = str((found.get(suite) or {}).get("installed") or "") if isinstance(found.get(suite), dict) else ""
+    return {"host": host, "run_id": run_id, "suite": suite, "started": meta.get("started") or "",
+            "version": version, "build_verdict": str(build.get("verdict") or ""),
+            "checklist_digest": str((meta.get("checklist") or {}).get("digest") or ""),
+            "has_bundle": bool(store.read_manifest(host, run_id))}
+
+
+def add_candidate(store: Store, campaign_ident: str, *, host: str, run_id: str) -> dict[str, Any]:
+    """A candidate run joins its campaign, and the newest one becomes the comparison.
+
+    This is acceptance criterion 10: a PR is updated, the commit hash in the package version changes, the branch does
+    not, and the new run lands in the **same** campaign.  The comparison moves to the newest candidate; the earlier
+    one stays in the record so the regression it found is still visible beside the fix.
+    """
+    record = store.campaign(campaign_ident)
+    brief = _run_brief(store, host, run_id)
+    if brief["suite"] != record.get("suite"):
+        return {"ok": False, "campaign": record,
+                "reason": f"that run tested {brief['suite'] or 'no suite'}, and this campaign is about "
+                          f"{record.get('suite')} - its checklist would not be the same contract"}
+    if not brief["has_bundle"]:
+        return {"ok": False, "campaign": record,
+                "reason": "that bundle has no manifest here, so it holds no verdicts to compare"}
+    if any(run["run_id"] == run_id and run["host"] == host for run in record["candidate_runs"]):
+        return {"ok": False, "campaign": record, "reason": "that run is already in this campaign"}
+    record["candidate_runs"].append(brief)
+    record["candidate_runs"].sort(key=lambda run: str(run.get("started") or ""))
+    #: A run that arrived ends the campaign's error state for that box: the retry worked, and holding the failure
+    #: open after it did would teach a reader to ignore the state.
+    if any(failure.get("host") == host for failure in record.get("failed_runs") or []):
+        record["failed_runs"] = [failure for failure in record["failed_runs"] if failure.get("host") != host]
+        record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                 "text": f"a run on {host} arrived, so its collection failure is superseded"})
+    record["started"] = record.get("started") or str(brief.get("started") or "") or \
+        time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                             "text": f"candidate run {run_id} joined ({brief['version'] or 'version not recorded'})"})
+    store.save_campaign(record)
+    return {"ok": True, "campaign": record, "run": brief,
+            "note": "the comparison is now against the newest candidate; earlier runs remain in the campaign's history"}
+
+
+def choose_baseline(store: Store, campaign_ident: str, *, host: str, run_id: str,
+                    current_digest: str = "") -> dict[str, Any]:
+    """Pick the run that A is, and refuse it if it was measured against an older checklist.
+
+    The spec's decision 11.3 is the reason this refuses rather than warns: the baseline is always the current release
+    version, and a run taken before the checklist changed is not a valid baseline, because the two sides would be
+    answering different questions.  `current_digest` is the hub's own checklist revision - the same digest a run
+    records - so the comparison is between two named revisions, not a guess about what each run meant.
+    """
+    record = store.campaign(campaign_ident)
+    brief = _run_brief(store, host, run_id)
+    if brief["suite"] != record.get("suite"):
+        return {"ok": False, "campaign": record,
+                "reason": f"that run tested {brief['suite'] or 'no suite'}, not {record.get('suite')}"}
+    if not brief["has_bundle"]:
+        return {"ok": False, "campaign": record, "reason": "that bundle has no manifest here, so it holds no verdicts"}
+    if brief["build_verdict"] and brief["build_verdict"] != "matched":
+        return {"ok": False, "campaign": record,
+                "reason": f"that run never proved which build it ran on ({brief['build_verdict']}), so its verdicts "
+                          "belong to no side of a comparison"}
+    if current_digest and brief["checklist_digest"] and brief["checklist_digest"] != current_digest:
+        return {"ok": False, "campaign": record,
+                "reason": f"that run was measured against checklist {brief['checklist_digest']} and this hub is on "
+                          f"{current_digest}: the checklist changed, so an updated baseline run is required"}
+    record["baseline"] = {**brief, "source": "picked"}
+    record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                             "text": f"baseline run {run_id} picked ({brief['version'] or 'version not recorded'})"})
+    store.save_campaign(record)
+    return {"ok": True, "campaign": record, "run": brief}
+
+
+def request_baseline(store: Store, campaign_ident: str) -> dict[str, Any]:
+    """Say "run me a fresh baseline" instead of picking one, and mean it: the campaign waits on that run."""
+    record = store.campaign(campaign_ident)
+    record["baseline"] = {"source": "requested"}
+    record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                             "text": "a fresh baseline run was requested for the current release version"})
+    store.save_campaign(record)
+    return record
+
+
+def record_failure(store: Store, campaign_ident: str, *, host: str, run_id: str = "",
+                   reason: str = "") -> dict[str, Any]:
+    """A run that failed to collect is a campaign event, with the reason and the box it happened on.
+
+    Section 5.3 asks for this specifically: a failed collection used to be a row in a job table the reviewer had to
+    go and triage somewhere else.  It belongs to the campaign that was waiting for it, and it holds the campaign in
+    `error` until a later run on that box supersedes it or a person clears it.
+    """
+    record = store.campaign(campaign_ident)
+    record.setdefault("failed_runs", []).append(
+        {"host": host, "run_id": run_id, "reason": reason or "the run did not produce a bundle",
+         "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+    record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                             "text": f"a run on {host} failed to collect: {reason or 'no bundle produced'}"})
+    store.save_campaign(record)
+    return record
+
+
+def clear_failure(store: Store, campaign_ident: str, *, host: str) -> dict[str, Any]:
+    """Drop a box's open collection failure, which is what "retried and it worked" means in the record."""
+    record = store.campaign(campaign_ident)
+    remaining = [failure for failure in record.get("failed_runs") or [] if failure.get("host") != host]
+    if len(remaining) != len(record.get("failed_runs") or []):
+        record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                 "text": f"the collection failure on {host} was superseded by a later run"})
+    record["failed_runs"] = remaining
+    store.save_campaign(record)
+    return record
+
+
+def sides(store: Store, campaign_ident: str) -> dict[str, Any]:
+    """The two runs a comparison is made of: the picked baseline, and the newest candidate.
+
+    `history` is every other candidate run, oldest first - the runs that found a regression and were superseded,
+    which stay reachable because acceptance criterion 10 asks that a fix be shown against the run that found it.
+    """
+    record = store.campaign(campaign_ident)
+    candidates = list(record.get("candidate_runs") or [])
+    return {"campaign": record, "baseline": record.get("baseline"),
+            "candidate": candidates[-1] if candidates else None, "history": candidates[:-1],
+            "failures": list(record.get("failed_runs") or [])}
+
+
+def compare_runs(store: Store, baseline: dict[str, Any], candidate: dict[str, Any],
+                 manifest: dict[str, Any]) -> dict[str, Any]:
+    """One comparison table for two named runs - the campaign's pair or any two runs out of history.
+
+    This is the seam acceptance criterion 5 needs: History lets a person pick any two runs of one checklist and gets
+    the same table a campaign page shows, because it is the same call.
+    """
+    from hub import comparison
+
+    if not baseline or not candidate or not baseline.get("has_bundle") or not candidate.get("has_bundle"):
+        return {"rows": [], "headline": None, "reason": "both sides need a bundle with a manifest to be compared"}
+    rows = comparison.table(manifest,
+                            store.run_verdicts(str(baseline["host"]), str(baseline["run_id"])),
+                            store.run_verdicts(str(candidate["host"]), str(candidate["run_id"])))
+    return {"rows": rows, "headline": comparison.headline(rows), "reason": ""}
+
+
+def campaign_comparison(store: Store, campaign_ident: str, manifest: dict[str, Any], *,
+                        running: bool = False) -> dict[str, Any]:
+    """A campaign's answer: the table, the headline, the state, and what is missing to make them meaningful."""
+    from hub import vocabulary as words
+
+    chosen = sides(store, campaign_ident)
+    result = compare_runs(store, chosen["baseline"], chosen["candidate"], manifest)
+    baseline_missing = not chosen["baseline"] or chosen["baseline"].get("source") == "requested"
+    side_missing = baseline_missing or not chosen["candidate"]
+    failures = chosen["failures"]
+    state = words.campaign_status(result["rows"], running=running, side_missing=side_missing,
+                                  collect_failed=bool(failures))
+    note = ""
+    if failures:
+        note = f"{len(failures)} run(s) failed to collect; the campaign is waiting on a retry or a decision"
+    elif side_missing:
+        note = "one side is not measured yet, so nothing on it is comparable"
+    elif not result["rows"]:
+        note = result["reason"]
+    return {**chosen, "rows": result["rows"], "headline": result["headline"], "reason": result["reason"],
+            "state": state, "baseline_missing": baseline_missing, "side_missing": side_missing,
+            "status_note": note}
