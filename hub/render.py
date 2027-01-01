@@ -440,21 +440,30 @@ def _comparison_table(store: Store, answer: dict[str, Any]) -> str:
                  empty="this checklist has no checkboxes, which is not the same as every checkbox being settled")
 
 
-def _side_facts(store: Store, side: dict[str, Any] | None, missing: bool) -> str:
+def _side_facts(store: Store, side: dict[str, Any] | None, missing: bool, *, which: str = "",
+                expectation: dict[str, Any] | None = None) -> str:
     """One side of a campaign, in the words a reviewer needs: which run, which build, which box, when.
 
     The model leads and the address follows it, because the machine is the thing whose behaviour is being compared;
     the address is provenance, not identity.  A version is shown with the commit tail that package carries, since on
     this OS the version string is what ties a verdict to a build.
+
+    An unmeasured side says what it is waiting for, when the campaign resolved a version for it: "no run yet" tells a
+    reader something is missing, the version tells them what would count.
     """
     from hub import builds
+    from hub import campaigns as campaign_records
     from hub.store import parse_version_commit
 
     if missing or not side:
         source = str((side or {}).get("source") or "")
+        asked = campaign_records.asked_to_install(expectation, which)
+        waiting = (f'<br><span class=note>a run from this campaign would be asked to install '
+                   f'<code>{esc(asked)}</code>, read from the archives</span>') if asked else ""
         if source == "requested":
-            return ('<span class=note>a fresh baseline run was requested and has not been measured yet</span>')
-        return '<span class=note>no run picked for this side yet</span>'
+            return ('<span class=note>a fresh baseline run was requested and has not been measured yet</span>'
+                    + waiting)
+        return '<span class=note>no run picked for this side yet</span>' + waiting
     host, run_id = str(side.get("host") or ""), str(side.get("run_id") or "")
     machine = store.machine(host) if host else {}
     model = str(machine.get("model") or "") or "model not reported"
@@ -480,6 +489,41 @@ def _side_facts(store: Store, side: dict[str, Any] | None, missing: bool) -> str
     provenance = f'<br><span class=note>{esc(host)} · checklist {esc(side.get("checklist_digest") or "not recorded")}' \
                  f'</span>'
     return facts_line + build + claim_line + provenance
+
+
+def _expectation_block(record: dict[str, Any]) -> str:
+    """The two versions this campaign was opened against, as the archives gave them (acceptance criterion 11).
+
+    Kept on the campaign because it is what the next run will be asked to install, and shown with the stamp of when it
+    was read: a staging branch is rebuilt when the branch moves, so an answer with no date on it is an answer a reader
+    cannot weigh.  A campaign opened without naming a box has no archive answer, and this block says so instead of
+    leaving the two side cells to imply one.
+    """
+    from hub import campaigns as campaign_records
+
+    expectation = record.get("expectation") or {}
+    if not expectation:
+        return ('<p class=note>No versions were read from the archives for this campaign: it was started without '
+                'naming a box, so there was no release to read package lists for.  A run started from here is '
+                'judged against the build this hub declares for that suite and side, and the run page says so.</p>')
+    lines = campaign_records.expectation_lines(expectation)
+    box = str(expectation.get("box") or "no box named")
+    stamp = _when(expectation.get("at"))
+    out = [f'<p class=note>Read from the archives on {stamp} for <code>{esc(box)}</code>.  These are the versions a '
+           'run from this campaign will be asked to install; a run still has to prove it ran them, and the campaign '
+           'shows which build each verdict was measured on.</p>']
+    out += [f'<ul class=note>{"".join(f"<li>{esc(line)}</li>" for line in lines)}</ul>']
+    if any((expectation.get(side) or {}).get("warning") for side in ("baseline", "candidate")):
+        out.append('<p class=note>A side marked above was not re-read: its previous answer is kept, because an archive '
+                   'that will not answer is a network fact and not permission to forget the build the last run was '
+                   'measured against.  A run queued from here is still judged against that kept answer.</p>')
+    out.append(f'<form method=post action="/campaigns/{esc(str(record.get("id") or ""))}/re-read" class=action>'
+               '<button type=submit>Read the two versions again</button></form>')
+    out.append('<p class=note>A staging branch is rebuilt whenever the branch moves, so these two answers have a shelf '
+               'life.  Asking reads both archives again and shows what moved: a run queued from now on is judged '
+               'against the new answer, and a run already measured keeps the build it was judged against.  A side the '
+               'archives cannot answer this time keeps its previous answer, with the failure written beside it.</p>')
+    return "".join(out)
 
 
 def campaign_page(store: Store, ident: str, *, checklists: Path | None = None, against: str = "",
@@ -540,8 +584,11 @@ def campaign_page(store: Store, ident: str, *, checklists: Path | None = None, a
                            "proven until that document is here - the hub cannot ask a question it does not have."))
 
     body.append("<h2>The two sides</h2>")
-    body.append(facts([("baseline (A)", _side_facts(store, answer.get("baseline"), answer.get("baseline_missing"))),
-                       ("candidate (B)", _side_facts(store, answer.get("candidate"), not answer.get("candidate")))]))
+    body.append(_expectation_block(record))
+    body.append(facts([("baseline (A)", _side_facts(store, answer.get("baseline"), answer.get("baseline_missing"),
+                                                 which="baseline", expectation=record.get("expectation"))),
+                       ("candidate (B)", _side_facts(store, answer.get("candidate"), not answer.get("candidate"),
+                                                     which="candidate", expectation=record.get("expectation")))]))
     own_runs = answer.get("history") or []
     if answer.get("suite"):
         # Choosing which run is the baseline is a human decision, so it is offered here, on the campaign.  It is
@@ -1111,12 +1158,25 @@ def campaign_new_form(store: Store, checklists: Path | None) -> str:
     are listed under their suite, and a mismatch is refused by `choose_baseline` rather than filtered out here - the
     record layer is the only place a baseline is decided, so the form's job is to show the choices and let the rule
     say no in words.
+
+    The release question is new, and it is the one acceptance criterion 11 asks: a version means nothing without the
+    release it is built for.  It is answered by **pointing at a box**, not by typing: the hub has asked its boxes what
+    they run, and the answer decides which package lists it reads.  No field on this form takes a version.
     """
     from hub import campaigns as campaign_records
 
     repos = campaign_records.known_repos(checklists)
     options = "".join(f'<option value="{esc(repo)}">{esc(repo)} ({esc(suite)})</option>'
                       for repo, suite in sorted(repos.items()))
+    box_options = ['<option value="">no box: start the campaign without reading a version</option>']
+    for box in store.boxes():
+        host = str(box.get("host") or "")
+        if not host:
+            continue
+        machine = store.machine(host)
+        model = str(machine.get("model") or "model not reported")
+        recorded = str(machine.get("os") or "this hub has never asked this box what release it runs")
+        box_options.append(f'<option value="{esc(host)}">{esc(host)} - {esc(model)} - {esc(recorded)}</option>')
     by_suite: dict[str, list[str]] = {}
     for run in store.runs():
         run_id = str(run.get("run_id") or "")
@@ -1138,10 +1198,66 @@ def campaign_new_form(store: Store, checklists: Path | None) -> str:
             f'<label>repository <select name=repo required>{options}</select></label>'
             '<label>branch <input name=branch required placeholder="the branch as it appears in the repository">'
             '</label>'
+            f'<label>which box\'s release <select name=release_box>{"".join(box_options)}</select></label>'
+            '<p class=note>The release decides which package lists the hub reads: the candidate\'s version comes from '
+            'the branch\'s build in the staging archive, the baseline\'s from the release archive for that same '
+            'release. You type no version anywhere on this form - the hub shows you what it read, and what it could '
+            'not read, before it stores anything.</p>'
             f'<label>which run is the baseline <select name=baseline_run>{"".join(baseline_options)}</select></label>'
             '<p class=note>A run from another suite, or one measured against a different revision of the checklist, '
             "is refused on the campaign page with the reason, rather than accepted and compared anyway.</p>"
-            '<button type=submit>Start the campaign</button></form></details>')
+            '<button type=submit>Read the two versions</button></form></details>')
+
+
+def campaign_confirm(store: Store, fields: dict[str, str], resolution: dict[str, Any], *,
+                     checklists: Path | None = None) -> str:
+    """The versions the hub just read, shown before anything is stored or run (acceptance criterion 11).
+
+    A confirmation step exists because a version is a decision: the campaign will ask a run to install exactly this
+    build, and reading the wrong list (the branch aged out, the box is on another release) is a mistake worth catching
+    before a box is dialled.  Nothing here has been stored yet, and the page says so.
+
+    A side the archives could not answer is printed with its sentence and the campaign can still be started with it -
+    creating a campaign runs nothing, and the run's own build check is what refuses a box that is not on the declared
+    build.  What the hub will not do is leave the gap unmarked.
+    """
+    from hub import campaigns as campaign_records
+
+    from hub import builds as build_rules
+
+    body = ['<p class=lede>Nothing has been stored and no box has been contacted.  These are the two versions the '
+            'archives give for this branch and this release; start the campaign when they are the ones you mean.</p>']
+    rows = []
+    for side in ("baseline", "candidate"):
+        answer = resolution.get(side) or {}
+        label = build_rules.SIDE_LABEL.get(side, side)
+        if answer.get("ok"):
+            version = f'<code>{esc(answer.get("version") or "")}</code>'
+            commit = f'<code>{esc(answer.get("commit") or "")}</code>' if answer.get("commit") else \
+                '<span class=note>no commit tail in this version</span>'
+            where = f'{answer.get("archive") or ""}/{answer.get("branch") or answer.get("codename") or ""}'
+            age = answer.get("age")
+            fresh = f'read {int(age)}s ago' if isinstance(age, (int, float)) else 'read just now'
+            warning = f'<br><span class=note>{esc(str(answer.get("warning")))} - the cached list was used because ' \
+                      f'the archive could not be re-read</span>' if answer.get("warning") else ""
+            rows.append([label, version, commit, esc(where), f'{fresh}{warning}'])
+        else:
+            rows.append([label, '<span class=note>not resolved</span>',
+                         f'<span class=note>{esc(str(answer.get("reason") or "the archive did not answer"))}</span>',
+                         esc(str(answer.get("url") or "")), "—"])
+    body.append(table(["side", "package version", "commit", "archive", "how fresh"], rows))
+    body.append('<p class=note>A resolved version is a proposal, not a fact about any box: the run still has to prove '
+                'it ran that build, and the campaign page says which build each verdict was measured on.</p>')
+    hidden = "".join(f'<input type=hidden name="{esc(name)}" value="{esc(value)}">'
+                     for name, value in fields.items() if name != "confirm")
+    body.append(f'<form method=post action="/campaigns/new" class=grid>{hidden}'
+                '<input type=hidden name=confirm value=1>'
+                '<button type=submit>Start the campaign with these versions</button></form>')
+    body.append('<p class=action><a class=button href="/campaigns#create-campaign">Go back and change the branch '
+                'or the box</a></p>')
+    return page("Confirm the two versions", "".join(body), current="/campaigns",
+                crumbs=(("/campaigns", "Campaigns"), (None, "confirm the versions")),
+                subtitle=f"{esc(fields.get('repo') or '')} · {esc(fields.get('branch') or '')}")
 
 
 def _hub_checklist_digest(checklists: Path | None) -> str:
@@ -1760,6 +1876,12 @@ def _build_block(store: Store, build: dict[str, Any], meta: dict[str, Any]) -> s
                 for name, state in sorted((build.get("labels") or {}).items())]
     out.append(table(["package", "declared version", "declared commit", "installed", "its commit"], rows,
                      compact=True, empty="neither a declaration nor a box answer to compare"))
+    # Where the expectation came from.  Since criterion 11 a run can be judged against a version read from the
+    # archives when its campaign was named, and a reader weighing `mismatched` needs to know which promise to go and
+    # fix: the branch's build, or the number on the Settings page.
+    source = builds.expected_source(build)
+    if source:
+        out.append(f'<p class=note>{esc(source)}.  The two declared columns above are that answer.</p>')
     out.append(_left_on_line(meta))
     out.append(_pair_gap_note(store, meta))
     return "".join(out)
@@ -3056,7 +3178,11 @@ def _box_add_form() -> str:
             '<button type=submit>Add the box</button></form>'
             '<p class=note>What happens next is recorded on the box\'s row: <code>provisioning</code> while the hub '
             'works, then <code>ready</code>, or the state that names what failed - unreachable, a refused login, a '
-            'step that stopped - with the setup log attached.</p></details>')
+            'step that stopped - with the setup log attached.</p>'
+            '<p class=note>Part of getting ready is asking the machine what it runs, and that answer is kept.  It is '
+            'what a campaign reads package lists for: the release a box reports decides which archive names its '
+            'baseline version, so a box the hub has never asked is a box no campaign can promise a version to.</p>'
+            '</details>')
 
 
 def boxes(store: Store, *, checklists: Path | None = None) -> str:
@@ -3170,6 +3296,14 @@ def _job_build_cell(job: dict[str, Any]) -> str:
     if side not in builds.SIDES:
         return '<span class=note>side not recorded</span>'
     out = [f'<span class="chip">{esc(builds.SIDE_LABEL[side])}</span>']
+    # What this job will be judged against, printed while it is still in the queue.  A campaign that resolved its
+    # versions carries them on the job, and a queued run that names no version is a run the reader has to guess about.
+    asked = job.get("expected") or {}
+    if asked.get("version") or asked.get("commit"):
+        tail = f' <code>{esc(str(asked.get("commit")))}</code>' if asked.get("commit") else \
+            '<span class=note> (no commit tail)</span>'
+        out.append(f'<br><span class=note>asked to run <code>{esc(str(asked.get("version") or "?"))}</code>{tail}, '
+                   'read from the archives when the campaign was named</span>')
     check = job.get("build_check")
     if isinstance(check, dict) and check.get("verdict"):
         out.append(f' {badge(check["verdict"])}')

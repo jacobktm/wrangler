@@ -81,8 +81,31 @@ def known_repos(checklists: Path | None) -> dict[str, str]:
     return out
 
 
+def precheck(*, repo: str, branch: str, checklists: Path | None) -> str:
+    """Why this repo/branch could not become a campaign, or "" when it could.
+
+    The same three tests `create_campaign` makes, factored out so the create form's confirm step can ask them before
+    spending an archive read on a name that would be refused anyway.  One rule, two callers: a confirm step with its
+    own copy of the rules is a confirm step that can disagree with the thing it confirms.
+    """
+    repo, branch = str(repo or "").strip(), str(branch or "").strip()
+    if not branch or not BRANCH_SHAPE.fullmatch(branch) or ".." in branch:
+        return "name the branch as it appears in the repository, for example " \
+               "`pr-2378` or `testing-cosmic-settings-pr2378`"
+    if not repo:
+        return "name the repository the change lives in, for example `pop-os/cosmic-settings`"
+    repos = known_repos(checklists)
+    if repo not in repos:
+        return ("this hub has no checklist for "
+                f"`{repo}`. It has one for: "
+                + (", ".join(f"`{name}`" for name in sorted(repos)) or "no repositories yet")
+                + " - the checklist comes from the package, so a campaign cannot be started for a package this hub "
+                  "has not been given a checklist for")
+    return ""
+
+
 def create_campaign(store: Store, *, repo: str, branch: str, checklists: Path | None,
-                    created: str = "") -> dict[str, Any]:
+                    created: str = "", expectation: dict[str, Any] | None = None) -> dict[str, Any]:
     """Name a pull request, and refuse the request when the hub cannot tell what package it changes.
 
     Three refusals, each naming the next action: a blank or impossible branch, a repo this hub has no checklist for
@@ -90,44 +113,181 @@ def create_campaign(store: Store, *, repo: str, branch: str, checklists: Path | 
     repo and branch - which is the ordinary case of someone returning to a PR, and the reason the campaign is keyed
     by the branch rather than by a build version.
     """
+    if reason := precheck(repo=repo, branch=branch, checklists=checklists):
+        return {"ok": False, "reason": reason}
     repo, branch = str(repo or "").strip(), str(branch or "").strip()
-    if not branch or not BRANCH_SHAPE.fullmatch(branch) or ".." in branch:
-        return {"ok": False, "reason": "name the branch as it appears in the repository, for example "
-                                       "`pr-2378` or `testing-cosmic-settings-pr2378`"}
-    if not repo:
-        return {"ok": False, "reason": "name the repository the change lives in, for example `pop-os/cosmic-settings`"}
     repos = known_repos(checklists)
-    if repo not in repos:
-        return {"ok": False, "reason": "this hub has no checklist for "
-                                       f"`{repo}`. It has one for: "
-                                       + (", ".join(f"`{name}`" for name in sorted(repos))
-                                          or "no repositories yet")
-                                       + " - the checklist comes from the package, so a campaign cannot be started "
-                                         "for a package this hub has not been given a checklist for"}
     ident = campaign_id(repo, branch)
     existing = store.campaign(ident)
     if existing.get("id"):
         return {"ok": False, "campaign": existing,
                 "reason": f"this campaign already exists, with {len(existing.get('candidate_runs') or [])} run(s) "
                           "in it - add the run to it rather than starting another one"}
-    record = new_campaign(store, repo=repo, branch=branch, suite=repos[repo], created=created)
+    record = new_campaign(store, repo=repo, branch=branch, suite=repos[repo], created=created,
+                          expectation=expectation)
     record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                             "text": f"campaign named; the checklist follows from {repo} "
-                                     f"({repos[repo]})"})
+                             "text": f"campaign named; the checklist follows from {repo} ({repos[repo]})"})
+    if expectation:
+        for line in expectation_lines(expectation):
+            record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "text": f"version read from the "
+                                                                                        f"archives: {line}"})
+    else:
+        record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                 "text": "no versions were read from the archives for this campaign: no box was named "
+                                         "to decide the release"})
     store.save_campaign(record)
     return {"ok": True, "id": ident, "campaign": record, "suite": repos[repo]}
 
 
-def new_campaign(store: Store, *, repo: str, branch: str, suite: str, created: str = "") -> dict[str, Any]:
+def resolve_sides(store: Store, *, box: str, suite: str, branch: str, getter: Any = None,
+                  force: bool = False, cache_dir: Path | None = None) -> dict[str, Any]:
+    """Both versions this campaign is about, read out of the archives before any box is dialled.
+
+    Issue #1 section 5.2.2/5.2.3 and acceptance criterion 11: the candidate's version comes from the branch's staging
+    build, the baseline's from the release archive for the release that **box** runs, and a person types neither.  The
+    two answers are returned together because they are one decision - a campaign is the pair - and a half-resolution
+    is shown as one half plus its failure sentence rather than being hidden.
+
+    `getter` is the seam (`hub.archives.Getter`), the sibling of `hub.worker.run_command`: pins answer with a fixture.
+    Left alone, the read goes through `hub.archives.GETTER` - which is the same seam, so a resolve reached from any path
+    honours whatever a pin pointed it at.  Nothing here says a box runs anything: a resolved version is what the hub
+    will *ask* a run to install, and the run's own build check is what decides whether it did.
+    """
+    from hub import archives
+
+    from hub import archives
+
+    # The fetched lists are kept under the hub's own store, which is what makes the freshness windows in
+    # `hub.archives` real: the release archive's package list is megabytes, and re-reading it for every campaign would
+    # buy nothing.  A cached answer is printed with its age, and an explicit re-read bypasses the cache.
+    where = Path(cache_dir) if cache_dir else Path(store.root) / archives.CACHE_DIRNAME
+    return {"box": box, "suite": suite, "branch": branch, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "baseline": archives.resolve(store, box=box, suite=suite, archive="release", getter=getter,
+                                         cache_dir=where, force=force),
+            "candidate": archives.resolve(store, box=box, suite=suite, archive="staging", branch=branch,
+                                          getter=getter, cache_dir=where, force=force)}
+
+
+def expectation_lines(expectation: dict[str, Any]) -> list[str]:
+    """What a stored resolution says, one line per side, in the words a page prints.
+
+    One wording for the page, the confirmation panel and the export, because a version a reviewer reads in two places
+    has to be the same sentence in both.
+    """
+    lines: list[str] = []
+    for side in build_rules.SIDES:
+        answer = (expectation or {}).get(side) or {}
+        label = build_rules.SIDE_LABEL.get(side, side)
+        if answer.get("ok"):
+            age = answer.get("age")
+            aged = f", read {int(age)}s ago" if isinstance(age, (int, float)) else ", freshly read"
+            warning = f" - {answer['warning']}" if answer.get("warning") else ""
+            commit = f" (commit {answer['commit']})" if answer.get("commit") else " (no commit tail in this version)"
+            lines.append(f"{label}: `{answer.get('version') or '?'}`{commit} from {answer.get('archive')}"
+                         f"/{answer.get('branch') or answer.get('codename')}{aged}{warning}")
+        else:
+            lines.append(f"{label}: not resolved - {answer.get('reason') or 'the archive did not answer'}")
+    if (expectation or {}).get("conflict"):
+        lines.append(f"the two witnesses disagree: {expectation['conflict']}")
+    return lines
+
+
+def asked_to_install(expectation: dict[str, Any] | None, which: str) -> str:
+    """The version a run of this side will be asked to install, or "" when the campaign has no such answer.
+
+    This closes the gap the export notes left open deliberately: an unmeasured side used to print only "not measured",
+    which left a reader unable to say what the missing run was supposed to be.  The campaign knows - it read the answer
+    out of the archives before it was stored - so the absence can name the build it is waiting for, and a person who
+    goes and runs that side can tell afterwards whether the hub will accept it.
+
+    No commit tail is said out loud rather than omitted, for the same reason the run table says it: a version without
+    one is a build identified less precisely than it looks.
+    """
+    answer = (expectation or {}).get(which) or {}
+    if not answer.get("ok"):
+        return ""
+    version = str(answer.get("version") or "")
+    if not version:
+        return ""
+    commit = str(answer.get("commit") or "")
+    return f"{version} (commit {commit})" if commit else f"{version} (no commit tail in this version)"
+
+
+def re_read(store: Store, campaign_ident: str, *, getter: Any = None) -> dict[str, Any]:
+    """Ask the archives again for a campaign that already has an answer, and keep what the archives did not answer.
+
+    A staging branch is rebuilt whenever the branch moves, so the two versions a campaign was opened with go stale
+    while the campaign is still the campaign for that branch.  This is the honest way to refresh them: a person asks,
+    the hub shows what moved, and a run queued from here on is judged against the new answer.  It is an action rather
+    than a page refresh on purpose - a view that fetched would make reading a campaign depend on the vendor's uptime,
+    and would silently change what a stored campaign means between two views of it.
+
+    A side the archives could not answer this time **keeps its previous answer**, carrying a warning that names the
+    failure.  "The vendor was unreachable" must not destroy a version that was read yesterday and is still the build
+    the last run was measured against.  Runs already collected are untouched either way: refreshing a campaign does not
+    rewrite what a past run was judged against.
+    """
+    record = store.campaign(campaign_ident)
+    previous = record.get("expectation") or {}
+    box = str(previous.get("box") or "")
+    if not box:
+        return {"ok": False, "campaign": record,
+                "reason": "this campaign was started without naming a box, so it has no release to read lists for "
+                          "and nothing to re-read"}
+    answer = resolve_sides(store, box=box, suite=str(record.get("suite") or ""),
+                           branch=str(record.get("branch") or ""), getter=getter, force=True)
+    changed: list[str] = []
+    failed: list[str] = []
+    for side in build_rules.SIDES:
+        fresh, before = answer.get(side) or {}, previous.get(side) or {}
+        if not fresh.get("ok"):
+            kept = dict(before)
+            if kept:
+                kept["warning"] = str(fresh.get("reason") or "the archive did not answer")
+                answer[side] = kept
+            failed.append(side)
+        elif before.get("ok") and str(before.get("version") or "") != str(fresh.get("version") or ""):
+            changed.append(side)
+    record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                             "text": "the two versions were read from the archives again"
+                                     + ("; " + " and ".join(build_rules.SIDE_LABEL[side] + " moved"
+                                                            for side in changed) if changed else "")
+                                     + ("; " + " and ".join(build_rules.SIDE_LABEL[side] + " could not be re-read"
+                                                            for side in failed) if failed else "")})
+    # One event per moved side, naming both versions.  "The candidate moved" without the two versions is the kind of
+    # event a reader cannot act on: the point of the record is to be able to say afterwards what the campaign was
+    # judging before, and what it is judging now.
+    for side in changed:
+        record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                 "text": f"{build_rules.SIDE_LABEL[side]} moved: {previous.get(side, {}).get('version')} "
+                                         f"became {answer.get(side, {}).get('version')}"})
+    for side in failed:
+        record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                 "text": f"{build_rules.SIDE_LABEL[side]} could not be re-read; its previous answer "
+                                         f"{answer.get(side, {}).get('version')} is kept, and a run queued now is "
+                                         "judged against that"})
+    record["expectation"] = answer
+    store.save_campaign(record)
+    return {"ok": not failed, "campaign": record, "changed": changed, "failed": failed,
+            "reason": "" if not failed else "the archives did not answer for every side; the previous answers are kept"}
+
+
+def new_campaign(store: Store, *, repo: str, branch: str, suite: str, created: str = "",
+                 expectation: dict[str, Any] | None = None) -> dict[str, Any]:
     """A campaign as it starts: a PR named, no sides chosen yet, nothing run.
 
     The checklist is **not** picked here - it follows from the package, which follows from the repo (the spec's
     section 11.8) - so `suite` is the only contract this takes, and a campaign whose suite has no manifest is a
     campaign the hub should refuse to start rather than one it invents a checklist for.
+
+    `expectation` is the resolution criterion 11 asks for: both versions, read from the archives before anything ran,
+    stored with the stamp of when they were read.  It is kept on the campaign because it is what the next run will be
+    asked to install, and a version nobody can date is a version nobody can trust after the branch moves.
     """
     record = {"id": campaign_id(repo, branch), "repo": repo, "branch": branch, "suite": suite,
               "created": created or time.strftime("%Y-%m-%dT%H:%M:%S%z"), "started": "",
-              "baseline": None, "candidate_runs": [], "failed_runs": [], "events": []}
+              "baseline": None, "candidate_runs": [], "failed_runs": [], "events": [],
+              "expectation": expectation or {}}
     store.save_campaign(record)
     return record
 

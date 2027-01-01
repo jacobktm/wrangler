@@ -532,29 +532,49 @@ def _checklist_record(repo: Path) -> dict[str, Any]:
 
 
 def build_check(store: Store, host: str, suite: str, side: str, *, user: str = "system76",
-                 env: dict[str, str] | None = None, options: list[str] | None = None) -> dict[str, Any]:
-    """What this box says it is running, against what this hub declared that side of the pair should be.
+                 env: dict[str, str] | None = None, options: list[str] | None = None,
+                 expected: dict[str, Any] | None = None,
+                 expected_from: str = "",
+                 evidence: tuple[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """What this box says it is running, against what this side was supposed to be.
 
     Asked before the box is armed, because a suite that ran on the wrong build is worse than a suite that did
     not run: its verdicts get filed under a checklist and read as claims about a build that was never touched.
     A box that will not answer is `unverifiable`, which is recorded and does not stop the job - refusing to run
     because ssh was moody would turn a hub problem into a missing result.
+
+    `expected` is what the **job** was told to run - a campaign's resolved version when it has one - and it wins over
+    the Settings declaration, because the campaign's answer is the one shown to a person before the run was started,
+    and it is the version the job's own id names.  `expected_from` records which of the two was used and travels into
+    the run's build block, so the page can say where the promise came from.  Left empty, this reads the declaration,
+    which is how every run before criterion 11 was judged - and still is for a campaign that named no box.
+
+    `evidence` is the box's answer, pre-supplied: the sibling of `Hub.run_command`.  This project does not run product
+    tests against a lab box from the hub's own workstation, and "the job's version is the one that was compared" is a
+    rule worth holding offline, so a pin can hand this function the answer a box would have given.
     """
     from hub import builds, config as hubconfig
 
-    document = store.load_config()
-    expected = builds.declared(hubconfig.effective(document, host), suite, side)
+    if expected and (expected.get("version") or expected.get("commit")):
+        expected = {key: str(value) for key, value in expected.items()
+                    if key in ("version", "commit", "branch", "deb") and value not in (None, "")}
+    else:
+        expected = builds.declared(hubconfig.effective(store.load_config(), host), suite, side)
+        expected_from = "settings"
     subject, context = builds.subject_for(suite), builds.context_for(suite)
     packages = builds.packages_for(suite)
     command = version_evidence_text(packages)
-    raw, parsed = version_evidence(host, user, packages=packages, options=options)
+    if evidence is None:
+        raw, parsed = version_evidence(host, user, packages=packages, options=options)
+    else:
+        raw, parsed = evidence
     if not parsed:
         return {"side": side, "verdict": "unverifiable", "expected": expected, "found": {},
-                "subject": subject, "command": command,
+                "expected_from": expected_from, "subject": subject, "command": command,
                 "detail": ["the box gave no apt-cache policy answer: the run records the build it was believed "
                            "to be on, and nothing verified it"]}
     result = builds.compare(expected, parsed, subject=subject, context=context)
-    result.update({"side": side, "command": command, "raw": raw[:4000],
+    result.update({"side": side, "command": command, "expected_from": expected_from, "raw": raw[:4000],
                    "labels": {name: parsed[name].get("installed") for name in parsed}})
     return result
 
@@ -864,8 +884,11 @@ def enable_branch(store: Store, job: dict[str, Any], *, host: str, user: str, su
         return {"ok": False, "rc": install["rc"], "steps": steps,
                 "note": reasons.get(install["rc"], f"the branch step exited {install['rc']}")}
 
-    # The proof is the box's policy answer, not apt's exit code.
-    preflight = build_check(store, host, suite, side, user=user, env=env, options=options)
+    # The proof is the box's policy answer, not apt's exit code.  Asked with the same expectation the run itself will
+    # be judged against, so the branch step and the run cannot disagree about what "the right build" means.
+    expected, expected_from = builds.expected_for(store.load_config(), job)
+    preflight = build_check(store, host, suite, side, user=user, env=env, options=options,
+                            expected=expected, expected_from=expected_from)
     store.update_job(job["id"], branch_steps=steps, branch_policy=preflight.get("raw", "")[:4000])
     return {"ok": True, "rc": 0, "steps": steps, "policy": preflight, "branch": branch,
             "note": f"branch {branch} added and read; the box's own version answer is what the build check reports"}
@@ -1233,7 +1256,12 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     from hub import builds
 
     side = builds.side_of(job)
-    preflight = build_check(store, host, suite, side, user=user, env=env, options=options)
+    # The expectation is resolved once, here, from the job: a campaign that resolved its versions judges this run
+    # against those, and every other run against the Settings declaration.  Resolved before the first check so the
+    # job's id, the preflight and a re-check after a box move all answer the same question.
+    expected, expected_from = builds.expected_for(store.load_config(), job)
+    preflight = build_check(store, host, suite, side, user=user, env=env, options=options,
+                            expected=expected, expected_from=expected_from)
 
     # A job that ticked the box-switch authorized the hub to move the box to the declared build.  The install
     # happens before anything is armed, and its own record - command, exit code, version answers, reboot, session

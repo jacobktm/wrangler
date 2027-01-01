@@ -92,6 +92,14 @@ CACHE_DIRNAME = "cache/archives"
 #: `hub.worker.run_command`: a status, the body, and an error string when there is one.
 Getter = Callable[[str], dict[str, Any]]
 
+#: The process-wide seam, the sibling of `hub.worker.run_command`: set this to a fixture and every read of the
+#: archives goes through it, whether or not the caller remembered to hand one over.
+#:
+#: It lives here, in the module that owns fetching, rather than on the hub's server, for a reason measured the hard
+#: way: a knob a caller has to remember to pass is a knob that silently falls back to the real network, and the first
+#: version of these pins did exactly that while claiming to be offline.
+GETTER: Getter | None = None
+
 
 def default_getter(url: str) -> dict[str, Any]:
     """GET a URL and return ``{"status", "body", "error"}`` without raising.
@@ -134,7 +142,7 @@ def branch_dists(branch: str, *, getter: Getter | None = None, archive: str = "s
     is a list, because a branch could in principle carry two, and an empty list with a status of 404 is the aged-out
     case the page has to name.
     """
-    get = getter or default_getter
+    get = getter or GETTER or default_getter
     url = f"{BASES[archive]}/{branch}/dists/" if archive == "staging" else f"{BASES['release']}/dists/"
     answer = get(url)
     status = int(answer.get("status") or 0)
@@ -224,19 +232,24 @@ def write_cached(cache_dir: Path, archive: str, branch: str, codename: str, url:
 
 
 def packages_text(archive: str, branch: str, codename: str, *, getter: Getter | None = None,
-                  cache_dir: Path | None = None, now: float | None = None) -> dict[str, Any]:
+                  cache_dir: Path | None = None, now: float | None = None,
+                  force: bool = False) -> dict[str, Any]:
     """The package list for one archive, one branch and one release, fresh if the archive will answer.
 
     Returns the text plus where it came from: ``from`` is `fetched`, `cached` or `failed`.  A failed fetch that has
     a cached copy returns the cached copy and says so - the hub is offline or the vendor is, and a reviewer still
     deserves the answer, with its age on it.
+
+    `force` skips the short-circuit to a still-fresh cached copy: a person who asked to read the versions again wants
+    what the archive publishes **now**, and a fresh-in-TTL copy would answer them with the answer they already have.
+    The failure fallback to the cache is kept, because "ask again" is not "throw away what we measured".
     """
     url = packages_url(archive, branch, codename)
-    if cache_dir:
+    if cache_dir and not force:
         held = read_cached(Path(cache_dir), archive, branch, codename, now=now)
         if held.get("fresh"):
             return {"text": held["text"], "from": "cached", "age": held["age"], "url": held["url"], "status": 200}
-    answer = (getter or default_getter)(url)
+    answer = (getter or GETTER or default_getter)(url)
     status = int(answer.get("status") or 0)
     if status == 200:
         raw = answer.get("body") or b""
@@ -257,13 +270,16 @@ def packages_text(archive: str, branch: str, codename: str, *, getter: Getter | 
 
 def resolve(store: Store, *, box: str, suite: str, archive: str, branch: str = "",
             getter: Getter | None = None, cache_dir: Path | None = None,
-            now: float | None = None) -> dict[str, Any]:
+            now: float | None = None, force: bool = False) -> dict[str, Any]:
     """What a side's version is, for this box's release - or the sentence for why it is not known.
 
     `archive` is `staging` (the candidate: a branch build) or `release` (the baseline: what the box's own release
     carries).  The box is not dialled: its recorded ``machine.os`` decides the release, and the branch's own
     ``dists/`` listing has to agree.  A resolved version is a proposal: the campaign offers it, a run still has to
     match it on the machine, and nothing here says the box is on it.
+
+    `force` asks the archive even when a cached list is still inside its freshness window - what an explicit "read the
+    versions again" means, as distinct from a resolution that happens as a side effect of something else.
     """
     package = builds.subject_for(suite)
     machine = store.machine(box) if hasattr(store, "machine") else {}
@@ -290,7 +306,7 @@ def resolve(store: Store, *, box: str, suite: str, archive: str, branch: str = "
                     "ours": codename, "theirs": ", ".join(dists["codenames"]),
                     "reason": FAILURES["release mismatch"].format(theirs=", ".join(dists["codenames"]),
                                                                   ours=codename)}
-    listed = packages_text(archive, branch, codename, getter=getter, cache_dir=cache_dir, now=now)
+    listed = packages_text(archive, branch, codename, getter=getter, cache_dir=cache_dir, now=now, force=force)
     if listed["from"] == "failed":
         return {"ok": False, "failure": "unreachable", "package": package, "branch": branch,
                 "what": listed.get("error") or listed["url"],

@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from hub import builds, checklist_doc, vocabulary as words
+from hub import campaigns
 from hub.qareport import ROOT, blob, commit_of, repository
 
 #: The mark each comparison class earns.  The **sentence** comes from the row's own reason, which
@@ -149,7 +150,8 @@ def links(row: dict[str, Any], answer: dict[str, Any], suite: str, *, base: str 
     return out
 
 
-def side_line(which: str, answer: dict[str, Any], machine: Any) -> str:
+def side_line(which: str, answer: dict[str, Any], machine: Any,
+              expectation: dict[str, Any] | None = None) -> str:
     """One side, in the words a reviewer needs: package version, commit tail, box model, run, and how it was chosen.
 
     The build claim is stated, not assumed.  A version string with a commit tail is only what the run *says* it
@@ -157,11 +159,18 @@ def side_line(which: str, answer: dict[str, Any], machine: Any) -> str:
     candidate that failed that check used to print its version and a commit and nothing else, so a reviewer reading
     only this document was told "B run `<id>`" and never learned the run did not prove it ran the PR's build - the one
     fact that decides whether any B verdict in the table is about this PR at all.
+
+    An unmeasured side names the build it is waiting for when the campaign resolved one.  "not measured" on its own
+    left a reader unable to say what the missing run was supposed to install, which is the question this document is
+    most often opened to answer.
     """
     side = answer.get(which) or {}
     label = "baseline (A)" if which == "baseline" else "candidate (B)"
     if not side.get("run_id"):
         extra = " (a fresh run was requested and has not been measured)" if side.get("source") == "requested" else ""
+        asked = campaigns.asked_to_install(expectation, which)
+        if asked:
+            extra += f" - a run from this campaign would be asked to install `{asked}`"
         return f"| {label} | not measured{extra} | — | — |"
     version = str(side.get("version") or "")
     commit = commit_of(version)
@@ -203,8 +212,8 @@ def header(answer: dict[str, Any], manifest: dict[str, Any], *, base: str = "",
             "",
             "| side | package it was measured on | box | run |",
             "| --- | --- | --- | --- |",
-            side_line("baseline", answer, machine),
-            side_line("candidate", answer, machine),
+            side_line("baseline", answer, machine, campaign.get("expectation")),
+            side_line("candidate", answer, machine, campaign.get("expectation")),
             "",
             f"Branch `{campaign.get('branch') or 'not stated'}`; opened "
             f"{campaign.get('created') or 'not stated'}.",

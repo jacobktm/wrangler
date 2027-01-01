@@ -30,6 +30,10 @@ from hub.theme import esc
 from hub.store import Store, host_allowed
 from hub.worker import process_job, push_dut_config, recover_run
 
+#: Where this hub's archive reads can be pointed at something other than the vendor: `hub.archives.GETTER`, which the
+#: offline pins replace.  It is not a knob here on purpose - the seam belongs to the module that owns fetching, so a
+#: resolve reached from any path honours it.
+
 
 class Hub:
     def __init__(self, repo: Path, store: Store):
@@ -276,6 +280,8 @@ class Handler(BaseHTTPRequestHandler):
             self._campaign_start(parts[1], fields)
         elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "baseline":
             self._campaign_baseline(parts[1], fields)
+        elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "re-read":
+            self._campaign_reread(parts[1])
         elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "manual":
             self._session_start(parts[1], fields)
         elif len(parts) == 3 and parts[0] == "sessions" and parts[2] == "record":
@@ -505,6 +511,15 @@ class Handler(BaseHTTPRequestHandler):
             # Which campaign asked for this run, recorded at submission: the campaign's page shows a queued or
             # running run as live state, and a run nobody claimed is visible on the campaigns home instead.
             job["campaign"] = campaign
+            # Acceptance criterion 11's second half: the versions that were read from the archives when this campaign
+            # was named are what this run will be judged against, so they travel on the job.  A campaign started
+            # without a box has no archive answer and gets nothing attached - the build check then falls back to the
+            # Settings declaration, and the run page says which of the two was used.
+            answer = ((self.hub.store.campaign(campaign).get("expectation") or {}).get(job["build"]) or {})
+            if answer.get("ok") and (answer.get("version") or answer.get("commit")):
+                job["expected"] = {"version": str(answer.get("version") or ""),
+                                   "commit": str(answer.get("commit") or "")}
+                job["expected_from"] = "archives"
         # Built before the id, because the id is derived from it: `job-20261229T175422Z` says only when, and a
         # queue of those is a list nobody can tell apart.  The timestamp stays first - it is what orders the
         # column and keeps ids unique - and the program, side and declared version follow:
@@ -528,10 +543,31 @@ class Handler(BaseHTTPRequestHandler):
         suite before it can compare anything.  The choice is handed to `choose_baseline` unchanged - if that refuses,
         the campaign is still created (the pull request is real, and refusing to name it would lose the campaign) and
         the page says in its own words that this campaign has no baseline and why the run offered could not be one.
+
+        A fourth answer is the one acceptance criterion 11 asks for: which box's release decides the archives.  When a
+        box is named, this handler stops at a confirmation page - both versions read out of the archives, with their
+        commit tails, their age and the sentence for anything that could not be read - and stores nothing until the
+        page is submitted again with `confirm`.  Nothing runs in either step; the point of stopping is that a wrong
+        branch name or a box on another release is cheaper to fix here than after a box has been dialled.
         """
-        outcome = campaigns.create_campaign(self.hub.store, repo=fields.get("repo") or "",
-                                            branch=fields.get("branch") or "",
-                                            checklists=self.hub.repo / "checklists")
+        checklists = self.hub.repo / "checklists"
+        repo, branch = str(fields.get("repo") or "").strip(), str(fields.get("branch") or "").strip()
+        box = str(fields.get("release_box") or "").strip()
+        if box and not str(fields.get("confirm") or "").strip() \
+                and not campaigns.precheck(repo=repo, branch=branch, checklists=checklists):
+            resolution = campaigns.resolve_sides(self.hub.store, box=box,
+                                                 suite=campaigns.known_repos(checklists).get(repo, ""),
+                                                 branch=branch)
+            self._send(200, render.campaign_confirm(self.hub.store, fields, resolution,
+                                                    checklists=checklists).encode())
+            return
+        expectation = {}
+        if box:
+            expectation = campaigns.resolve_sides(self.hub.store, box=box,
+                                                  suite=campaigns.known_repos(checklists).get(repo, ""),
+                                                  branch=branch)
+        outcome = campaigns.create_campaign(self.hub.store, repo=repo, branch=branch, checklists=checklists,
+                                            expectation=expectation)
         if not outcome.get("ok"):
             self._send(400, render.page(
                 "campaign not started",
@@ -598,6 +634,39 @@ class Handler(BaseHTTPRequestHandler):
             campaigns.started_run(self.hub.store, campaign_ident, job_id=str(job["id"]),
                                   side=side, host=str(job.get("host") or ""))
             self._redirect(f"/campaigns/{campaign_ident}")
+
+    def _campaign_reread(self, campaign_ident: str) -> None:
+        """Read both archives again for this campaign, and show what moved (acceptance criterion 11).
+
+        A staging branch is rebuilt when the branch moves, so a campaign can be perfectly named and still be holding two
+        versions the vendor no longer publishes.  The hub does not fix that by itself - a campaign page that re-resolved
+        on view would make reading a record depend on the vendor's uptime, and would quietly change what the record
+        meant - so the person asks, and the answer goes back on the page with the old and new versions beside it.
+
+        The answer is shown rather than redirected to, even when nothing changed: "the branch still publishes this
+        build" is a fact worth having on screen before a run is queued against it.
+        """
+        record = self.hub.store.campaign(campaign_ident)
+        if not record.get("id"):
+            self._send(404, render.page("campaign not found",
+                                        '<div class=banner>No campaign with that id. <a href="/campaigns">Campaigns</a> '
+                                        "lists what this hub holds.</div>").encode())
+            return
+        outcome = campaigns.re_read(self.hub.store, campaign_ident)
+        updated = outcome.get("campaign") or {}
+        lines = campaigns.expectation_lines(updated.get("expectation") or {})
+        if not outcome.get("ok") and not lines:
+            self._send(200, render.campaign_page(
+                self.hub.store, campaign_ident, checklists=self.hub.repo / "checklists",
+                notice=("The archives did not answer", str(outcome.get("reason") or ""))).encode())
+            return
+        title = ("The two versions were read again: "
+                 + ("nothing the archives publish has changed" if not outcome.get("changed")
+                    else " and ".join(campaigns.build_rules.SIDE_LABEL[side] for side in outcome["changed"])
+                         + " moved"))
+        self._send(200, render.campaign_page(
+            self.hub.store, campaign_ident, checklists=self.hub.repo / "checklists",
+            notice=(title, "; ".join(lines) or str(outcome.get("reason") or ""))).encode())
 
     def _campaign_baseline(self, campaign_ident: str, fields: dict[str, str]) -> None:
         """Pick which run a campaign is measured against, or say why that run cannot be the baseline.

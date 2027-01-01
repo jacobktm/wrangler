@@ -122,6 +122,20 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
     {"needle": "the hub never installs a number it made up", "routes": ("settings", "boxsettings"),
      "source": "hub/render.py",
      "note": "the sentence that closes the branch paragraph: a branch version is read from the box"},
+    # Acceptance criterion 11's promise, claimed because it is the whole point of the create form and the easiest part
+    # of it to lose: a person names a branch and points at a box, and no control on the form takes a version.  The
+    # sentence is on the campaign page too, because that page embeds the same form.
+    {"needle": "You type no version anywhere on this form", "routes": ("campaigns",),
+     "source": "hub/render.py"},
+    {"needle": "The release decides which package lists the hub reads", "routes": ("campaigns",),
+     "source": "hub/render.py",
+     "note": "why the form asks for a box rather than a release: the two archives are chosen by the release the box runs"},
+    # Criterion 11's far end: the add-a-box form promises what the campaign form then depends on.  Claimed on `/boxes`
+    # because the form is unconditional there, and because a box the hub never asked is the one state where the
+    # campaign form's release field cannot be answered.
+    {"needle": "not written to the store", "routes": ("boxes",), "source": "hub/render.py",
+     "note": "what happens to the password the form asks for - the answer has to be on the page that asks"},
+    {"needle": "no campaign can promise a version to", "routes": ("boxes",), "source": "hub/render.py"},
     # The manual half of a campaign page (acceptance criterion 4).  Claimed here because the section is the only place
     # a person learns which lines are theirs, what the hub watches while they check them, and why a side cannot hold a
     # session yet - and all three sentences are copy, so the offline render can check them.
@@ -230,6 +244,37 @@ OFFLINE_ONLY_CLAIMS: list[dict[str, Any]] = [
     # runs may all have both, and then the sentence is simply not on the page.
     {"needle": "no commit tail in this version", "routes": ("history",), "source": "hub/render.py",
      "note": "the commit was not checked, and the row says so rather than showing a shorter guess"},
+    # Criterion 11, stated as an absence: the fixture campaign was started without naming a box, so its page has to say
+    # there is no archive answer rather than leave the two side cells to imply one.  Offline only, because a live hub's
+    # campaigns may each name a box and then print the versions instead.
+    {"needle": "No versions were read from the archives for this campaign", "routes": ("campaign",),
+     "source": "hub/render.py",
+     "note": "the absence is on the page a run would be started from, next to the sentence saying what such a run is "
+             "judged against instead"},
+    {"needle": "judged against the build this hub declares for that suite and side", "routes": ("campaign",),
+     "source": "hub/render.py",
+     "note": "the second half of that absence: a campaign with no archive answer still judges its runs against "
+             "something, and the page names it"},
+    # Criterion 11 on the surfaces that print a stored resolution.  Offline only: which campaigns have an archive
+    # answer is store state, and every campaign the deployed hub holds today was opened before the rule existed.
+    {"needle": "run from this campaign will be asked to install", "routes": ("campaign-resolved",),
+     "source": "hub/render.py",
+     "note": "the resolution is labelled a proposal - a run still has to prove it ran the version the archives named"},
+    {"needle": "a run from this campaign would be asked to install", "routes": ("campaign-resolved",),
+     "source": "hub/render.py",
+     "note": "an unmeasured side names the build it is waiting for, from the same stored resolution"},
+    # A campaign's versions go stale while the campaign is still the campaign for that branch, so the page has to offer
+    # the refresh and say what a refresh does to the past.
+    {"needle": "Read the two versions again", "routes": ("campaign-resolved",), "source": "hub/render.py",
+     "note": "the control only exists on a campaign that has an archive answer, so it is state-dependent; a campaign "
+             "with no box is refused and offers nothing"},
+    {"needle": "its previous answer is kept", "routes": ("campaign-resolved",), "source": "hub/render.py",
+     "note": "the fixture's candidate carries a warning, which is what a failed re-read looks like: the old version "
+             "survives and the page says so"},
+    {"needle": "read from the archives when the campaign was named", "routes": ("run",),
+     "source": "hub/builds.py",
+     "note": "where a run's expectation came from: the sentence is `hub.builds.EXPECTED_FROM`'s, quoted by the run "
+             "page's build block, so a `mismatched` verdict says which promise was broken"},
     {"needle": "model not recorded", "routes": ("history",), "source": "hub/render.py",
      "note": "a box the hub has never asked shows its address and says the model is unknown; an address is never "
              "presented as a machine type"},
@@ -470,18 +515,6 @@ def offline_pages() -> dict[str, str]:
     store.save_run("10.17.91.235", "20261229T150657Z-9c0ffee",
                    {"host": "10.17.91.235", "run_id": "20261229T150657Z-9c0ffee", "suite": "system76-power",
                     "selection": '-k "power"', "started": "2026-12-29T15:06:57+0000", "run_status": "unknown"})
-    # A build block and a machine block on the first run, because the run table now leads with both and its two
-    # honest absences ("no commit tail in this version", "model not recorded") have to be checkable offline.  The
-    # version here deliberately carries no commit: seeding one would make the sentence about a missing commit
-    # untestable, and the second run deliberately has neither block, which is the state of every run collected
-    # before the hub started asking.
-    first = store.read_meta("10.17.90.120", "20261229T175933Z-5f1883")
-    first["build"] = {"side": "candidate", "verdict": "matched", "subject": "cosmic-settings",
-                      "expected": {"version": "1.12.0~1798469446~26.04"},
-                      "found": {"cosmic-settings": {"installed": "1.12.0~1798469446~26.04", "commit": ""}}}
-    first["machine"] = {"model": "bonw16", "product": "Bonobo WS", "vendor": "System76",
-                        "hostname": "pop-os", "os": "Pop!_OS 24.04 LTS noble"}
-    store.save_run("10.17.90.120", "20261229T175933Z-5f1883", first)
     checklists = ROOT / "checklists"
     # A campaign, because the campaigns pages are the hub's front door now and a claim about them has to be checked
     # against a campaign that exists.  Named by `hub.campaigns`, and the route above is built from the same id, so a
@@ -490,6 +523,37 @@ def offline_pages() -> dict[str, str]:
 
     fixture_campaign = campaign_records.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
                                                     suite="cosmic-settings", created="2026-12-29T17:40:00+0000")
+    # A second campaign, in the shape criterion 11 creates: both versions read out of the archives before anything was
+    # stored.  The answer is written here rather than fetched - this script never dials anyone, offline or live - and
+    # both halves of the rule are worth holding: a campaign with no archive answer says so (the campaign above), and
+    # one with an answer shows the versions with the stamp they were read at, and names the build its unmeasured side
+    # is waiting for.
+    resolved_campaign = campaign_records.new_campaign(
+        store, repo="pop-os/cosmic-settings", branch="pr-2401", suite="cosmic-settings",
+        created="2026-12-31T09:00:00+0000",
+        expectation={"box": "10.17.91.235", "suite": "cosmic-settings", "branch": "pr-2401",
+                     "at": "2026-12-31T09:00:00+0000",
+                     "baseline": {"ok": True, "archive": "release", "codename": "noble",
+                                  "package": "cosmic-settings", "version": "1.12.0~1798041764~26.04~93fdf5e",
+                                  "commit": "93fdf5e", "age": 120},
+                     "candidate": {"ok": True, "archive": "staging", "branch": "pr-2401", "codename": "noble",
+                                   "package": "cosmic-settings", "version": "1.12.0~1798469446~26.04~081599f",
+                                   "commit": "081599f", "age": 60,
+                                   "warning": "the archive did not answer when the versions were read again"}})
+    # A build block and a machine block on the first run, because the run table now leads with both and its two
+    # honest absences ("no commit tail in this version", "model not recorded") have to be checkable offline.  The
+    # version here deliberately carries no commit: seeding one would make the sentence about a missing commit
+    # untestable, and the second run deliberately has neither block, which is the state of every run collected
+    # before the hub started asking.  It belongs to the resolved campaign, because its build block says where its
+    # expectation came from and that answer only means something on a campaign that read the archives.
+    first = store.read_meta("10.17.90.120", "20261229T175933Z-5f1883")
+    first["campaign"] = resolved_campaign["id"]
+    first["build"] = {"side": "candidate", "verdict": "matched", "subject": "cosmic-settings",
+                      "expected": {"version": "1.12.0~1798469446~26.04"}, "expected_from": "archives",
+                      "found": {"cosmic-settings": {"installed": "1.12.0~1798469446~26.04", "commit": ""}}}
+    first["machine"] = {"model": "bonw16", "product": "Bonobo WS", "vendor": "System76",
+                        "hostname": "pop-os", "os": "Pop!_OS 24.04 LTS noble"}
+    store.save_run("10.17.90.120", "20261229T175933Z-5f1883", first)
     # A legacy manual entry and a finished job for the first box, because the history page's manual-entry section,
     # the entry page under it and the box page's request rows are all conditional on the store holding one.  A claim
     # about a section the offline fixture never fills would be checked against an absence.
@@ -511,6 +575,9 @@ def offline_pages() -> dict[str, str]:
     return {
         "campaigns": render.campaigns_home(store, checklists=checklists),
         "campaign": render.campaign_page(store, fixture_campaign["id"], checklists=checklists),
+        # The campaign criterion 11 creates, rendered offline only: it has no live URL this script may fetch, because
+        # the deployed store's campaigns are not this file's to assume.
+        "campaign-resolved": render.campaign_page(store, resolved_campaign["id"], checklists=checklists),
         "glossary": render.glossary_page(),
         "history": render.history(store),
         "settings": render.config_page(store, store.load_config()),

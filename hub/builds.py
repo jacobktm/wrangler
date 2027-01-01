@@ -69,6 +69,25 @@ BUILD_CLAIM_UNKNOWN = "the hub recorded a build answer this code does not recogn
                       "taken on is not established"
 
 
+#: Where a run's expected build came from, one sentence each.  There are two sources, and a reader weighing a
+#: `mismatched` verdict needs to know which promise was broken: the archive's (the branch built something else than
+#: the campaign was told) or the Settings page's (a number somebody typed is no longer current).  Like the five words
+#: above, this prints as a machine fact and never as a badge: it is a fact about the hub's own record.
+EXPECTED_FROM = {
+    "archives": "the build this run was asked to run was read from the archives when the campaign was named",
+    "settings": "the build this run was asked to run is what this hub declares for that suite and side",
+}
+
+
+def expected_source(build: dict[str, Any] | None) -> str:
+    """The sentence for where a collected run's expectation came from, or "" when the record does not say.
+
+    Records written before criterion 11 carry no source.  Answering `""` rather than guessing "settings" is the same
+    rule as the build claim: a hub that narrates its own records is worse than one that says it cannot read them.
+    """
+    return EXPECTED_FROM.get(str((build or {}).get("expected_from") or ""), "")
+
+
 def build_claim(verdict: Any) -> str:
     """One sentence: what this hub can say about the build a run was taken on.
 
@@ -204,12 +223,33 @@ def _ident(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9.+-]+", "-", str(text or "").strip()).strip("-")
 
 
+def expected_for(document: dict[str, Any] | None, job: dict[str, Any]) -> tuple[dict[str, str], str]:
+    """What this queued run will be judged against, and which of the two places that promise lives.
+
+    A campaign that resolved its versions carries them on the job, and **that** is what the run is judged against: the
+    candidate's build was read out of the branch's own package list when the campaign was named, which is closer to the
+    question "what did the PR produce" than a number someone typed on the Settings page.  A job with no such answer
+    falls back to the declaration, which is how every run before criterion 11 - and every run started for a campaign
+    that named no box - is still judged against something.
+
+    The second value is not decoration.  A `mismatched` verdict means a promise was broken, and which promise - the
+    archive's or the Settings page's - decides what the person fixes.
+    """
+    from_job = job.get("expected") or {}
+    if from_job.get("version") or from_job.get("commit"):
+        picked = {key: str(value) for key, value in from_job.items()
+                  if key in ("version", "commit", "branch", "deb") and value not in (None, "")}
+        return picked, "archives"
+    return (declared(document, str(job.get("suite") or ""), side_of({"build": job.get("build")}),
+                     host=job.get("host")), "settings")
+
+
 def job_slug(document: dict[str, Any] | None, job: dict[str, Any]) -> str:
     """What a job is a claim about, in the identifier itself: program, side, and the version declared for it.
 
     Asked after reading the queue: a job id of `job-20261229T175422Z` says when and nothing about what.  The
-    timestamp stays - it is what orders and disambiguates - and the program and version come after it, read from
-    this hub's own declaration for that box and side.
+    timestamp stays - it is what orders and disambiguates - and the program and version come after it, read from this
+    hub's own declaration for that box and side.
 
     What it does **not** do is name a version nobody declared.  A hub whose id says `cosmic-settings-1.12.0` when
     the Settings page holds no declaration is inventing a subject for the run; such a job's id says
@@ -219,7 +259,9 @@ def job_slug(document: dict[str, Any] | None, job: dict[str, Any]) -> str:
         return _ident(f"overlay-{job.get('overlay') or 'unnamed'}") or "overlay-unnamed"
     suite = str(job.get("suite") or "")
     side = side_of({"build": job.get("build")})
-    expected = declared(document, suite, side, host=job.get("host"))
+    # The job's own answer first: a campaign that resolved its versions will judge the run against those, and an id
+    # naming the Settings declaration would describe a judgement this job is not going to make.
+    expected, _source = expected_for(document, job)
     if not expected.get("version") and expected.get("branch"):
         # A branch is a declaration, not a version: it is rebuilt whenever the branch moves, and the version only
         # becomes knowable after the box's lists have been read.  Naming the branch in the id says what the job is a

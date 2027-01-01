@@ -292,7 +292,7 @@ Two consequences worth their pins:
   was never checked; a side declared and matched by version says the build was proved.  The old export text called both
   "the build is not proved", which argued with the verdict beside it.
 
-### Where a version comes from (criterion 11, module wired 2026-12-31)
+### Where a version comes from (criterion 11, wired 2026-12-31)
 
 `hub/archives.py` reads the two versions a campaign is about out of the vendor's own public indexes: the candidate's
 from `staging/<branch>/dists/<codename>/main/binary-amd64/Packages.gz`, the baseline's from the same path under
@@ -303,8 +303,35 @@ archive moves slowly: a day), and a failed refetch returns the cached answer **w
 as a fresh fact.  Failure is one of four sentences - no directory for the branch (staging branches age out; that is
 normal), published for another release, no stanza for the judged package, archive unreachable.
 
-A resolved version is a proposal: it is shown at creation and stored when a run is queued, and the run still has to
-*match* it on the machine.  Nothing in `archives.py` is a verdict, and it has no way to make one.
+The flow is one field and one extra step on the create form.  The field points at a **box** - never a release, never a
+version, because the release is something that hub already asked that machine; the step is a confirmation page showing
+both versions with their commit tails, how old the answer is, and the failure sentence for anything that could not be
+read, with the page stating that nothing has been stored and no box contacted.  Starting anyway is allowed - creating a
+campaign runs nothing, and a branch whose build has aged out is still that branch's campaign.  A campaign opened without
+a box has no archive answer, and its page says so beside the sentence naming what its runs will be judged against
+instead.  No campaign page fetches: resolution happens when the campaign is named, and a view prints what is stored.  A
+page that refreshed the archive would make a page load depend on the vendor's uptime and would quietly change what a
+stored campaign meant between two views of it.
+
+The version then travels.  It goes onto the job (`expected`, `expected_from`), into the job's own id, and into the build
+check, which prefers it over the Settings declaration - the campaign's answer is the one a person read before starting
+the run.  The run's build block records which of the two was used and the run page prints that sentence, because
+`matched` and `mismatched` are claims about a promise and the reader has to know whose promise broke: the branch
+published something else, or a number on the Settings page went stale.  The install ladder is deliberately outside this:
+it installs a declared `.deb` or a declared branch, and a version read out of an index is neither, so a resolved version
+is enforced as a check and never as an apt command - the hub does not invent a package to install.
+
+The fetch seam is `hub.archives.GETTER`, a module attribute in the module that owns fetching, not a knob on the server.
+That placement is measured rather than styled: while the seam was a server-level value that each caller had to remember
+to pass, a pin that called a resolve without it dialled the vendor while claiming to be offline.  A fallback that is
+correct-by-default is the only kind a test suite can rely on.  The fetched lists are kept under the store
+(`cache/archives`) and the freshness windows decide what is re-read, with one exception: an explicit re-read bypasses
+the cache, because answering someone with the answer they already have is not what they asked for.  `dists/` is still
+asked each time, since which releases a branch publishes is exactly the thing that changes.
+
+An unmeasured side names the build it is waiting for, on the page and in the export: "not measured" says something is
+missing, the version says what would count.  A side the archives could not answer promises nothing, and says which of
+the four failures left it that way.
 
 ### Closing a gap: the hub may move the box, when the submitter says so
 

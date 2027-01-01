@@ -378,3 +378,30 @@ class TestTheFormIsCheckedBeforeAnythingIsDialled:
         else:
             raise AssertionError("add_box dialled something the form would have refused")
         assert not box.calls and not store.all_boxes()
+
+    def test_the_form_says_what_happens_to_the_password_it_asks_for(self):
+        """A password field that does not say what it is for is how someone types one they meant for a login.
+
+        The sentence has to be on the page rather than only in `hub/boxes.py`: the person decides here, and the
+        decision is that the hub gets one session and then a key.
+        """
+        store, _key = fresh()
+        html = render.boxes(store, checklists=None)
+        assert "used once" in html, "the field itself is labelled with its lifetime"
+        assert "authorized_keys" in html, "where the one session ends up"
+        assert "not written to the store" in html and "not put in a command line" in html, \
+            "the two places a reader would worry about, answered before they have to ask"
+
+    def test_the_form_promises_the_release_question_a_campaign_needs(self):
+        """Criterion 11 reads package lists for the release a box reports, so adding a box has to collect that answer.
+
+        This is the far end of the chain: a campaign's baseline version is chosen by the box named on its create
+        form, and that field can only be answered for a box that has been asked.
+        """
+        store, _key = fresh()
+        html = render.boxes(store, checklists=None)
+        assert "asking the machine what it runs" in html
+        assert "no campaign can promise a version to" in html, \
+            "the consequence of a box that was never asked, said where a box is added"
+        for name in ("version", "release"):
+            assert f'name={name} ' not in html, f"{name}: the add form takes no version and no release to type"
