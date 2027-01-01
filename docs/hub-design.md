@@ -84,21 +84,41 @@ without touching it.  The hub CLI is `python3 -m hub.cli <command>`; `hub` is a 
 page that prints `python3 -m hub identify` is printing a command that fails, and
 `tests/test_printed_commands.py` runs every command the pages and this document print to make sure none of them do.
 
-**What is not true today: nothing deploys this code.** The live hub's app directory is a plain copy, not a git
-checkout, so the running pages cannot be tied to a commit, and updating them is a manual copy plus a restart that
-needs root.  That is issue #6, and it is the reason a fix can be merged and still not be what people see.  The
-steps, when a revision is deliberately put in place:
+**Nothing deployed this code, and now something does (issue #6, script wired 2027-01-01).** The live hub's app
+directory is a plain copy, not a git checkout: measured 2027-01-01, the service was serving files dated 2026-12-29 with
+no `hub/archives.py` in them, a week of merged work away from what people saw, and nothing about the running hub named a
+revision.  `scripts/deploy_hub.sh` is the path, and the four properties that make a deploy reviewable afterwards:
 
-1. Land the box-registry migration first (issue #5, section above): the redesign reads `store/registry/`, an older
-   store keeps its boxes in `config.json`'s `hosts` and `provisioning/`, and deploying without the migration means
-   a hub that comes up with no boxes it can name a version for.
-2. Back up the app directory, then copy the tracked files into it (`git ls-files | rsync -a --files-from=-`), so an
-   untracked file on the server is never mistaken for part of the app.
-3. Record the revision - `git rev-parse HEAD` into the app directory, and `systemd-run`-style metadata or a comment
-   in the unit - so "which build is this hub?" has an answer.
-4. Restart as root (`systemctl restart guitesting-hub`).  The hub user can write the app directory but cannot
-   restart the service, which is why step 3's record matters more than the copy: without it, nobody can tell
-   whether a restart picked up what was copied.
+* it deploys a **named revision** and writes it to `<app>/REVISION` - revision, describe, date, who ran it, the store it
+  was deployed beside, and whether the tree was clean - so "which build is this hub?" is a `cat` away;
+* it copies **tracked files only** (`git ls-files` into `rsync --files-from`), with `-c` checksum comparison for the
+  reason `scripts/deploy.sh` records, and it does **not** `--delete`: a file already on the server that this revision
+  does not own is reported, not removed;
+* it **backs the app directory up first**, to a name carrying the moment it was taken, so a bad deploy is one `tar -xzf`
+  to undo (milliseconds in the name, because two attempts in one second must not overwrite each other's rollback);
+* it **refuses the shapes where the receipt would be a lie**: a dirty checkout unless `--allow-dirty` labels the record
+  `committed=no`, an app directory inside the store (code and evidence live on different disks - see
+  `docs/hub-storage.md`), and a directory with no `hub/serve.py`.
+
+It never writes to the store.  The one store operation it will perform is the box-registry migration of issue #5, and
+only with `--migrate-store` said out loud - which is the order that matters, because the redesign reads
+`store/registry/` while an older store keeps its boxes in `config.json`'s `hosts` and `provisioning/`, so deploying the
+code without that leaves a hub that comes up with no boxes it can name a version for.
+
+The last step is still a person's, and the script says so rather than pretending otherwise:
+
+```
+systemctl restart guitesting-hub        # needs root; the hub user can write the app directory but cannot restart
+```
+
+`--restart` tries it and reports honestly when `sudo` needs interactive authentication.  After a restart, the pair that
+answers "did the restart pick up what was copied" is
+`systemctl show guitesting-hub -p ExecMainStartTimestamp` next to `cat /srv/hub-app/wrangler/REVISION` - which is why the
+record matters more than the copy.
+
+`tests/test_hub_deploy.py` runs the script against a temporary repository and a temporary app directory - no hub, no
+ssh, no store - and pins those properties, including that a dry run creates nothing and that a refusal leaves no receipt.
+
 
 ## What the hub stores
 
