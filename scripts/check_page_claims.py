@@ -161,6 +161,15 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
     # a test and no reading is neither a pass nor a failure.
     {"needle": "no verdict recorded", "routes": ("checklist-suite",), "source": "hub/render.py"},
     {"needle": "how it checks it", "routes": ("checklist-suite",), "source": "hub/render.py"},
+    # Issue #2 wired the A/B tallies onto this page, and criterion 9's rule applies to the sentence that came with
+    # them: a count printed on a page has to be a claim the page can back up, and this one can be confused with a
+    # campaign's count.  So the claim here is both halves - the count, and the sentence that says what it counts.
+    {"needle": "where this store has measured them", "routes": ("checklist-suite",), "source": "hub/render.py",
+     "note": "checkboxes measured on both builds / one side / neither, computed by `hub/checklist.counts` and printed "
+             "by `hub/render._sides_sentence`; `tests/test_hub_checklist.py` pins the arithmetic"},
+    {"needle": "not the claims of a campaign comparison", "routes": ("checklist-suite",), "source": "hub/render.py",
+     "note": "the unit of a checklist count is a checkbox line, not a campaign claim - criterion 6's distinction, "
+             "said on the page that could otherwise be misread"},
     {"needle": "One row per checklist", "routes": ("checklist",), "source": "hub/render.py"},
     # What a `/checklists/<suite>/<n>` page adds over the listing: the added test's own description, and the table of
     # verdicts recorded for the ids that checkbox is settled by.

@@ -218,8 +218,9 @@ def _apply_parents(rows: list[dict[str, Any]]) -> None:
 
     A parent is `proven` only when every child is proven; one regression anywhere in the children makes the parent a
     regression, because a heading that contains a broken claim is a broken claim.  The line then says how many of its
-    sub-items are proven, because upstream wrote two switchable-graphics headings as checkboxes and no test settles a
-    heading.
+    sub-items are **answered** and what classes they were, because upstream wrote two switchable-graphics headings as
+    checkboxes and no test settles a heading.  "Answered" is the word on purpose (issue #3): `fixed` is an answer, and a
+    sentence that counts only `proven` children reports an answer as a gap.
     """
     by_n = {int(row["n"]): row for row in rows}
     for parent_n, child_ns in children_of(rows).items():
@@ -233,9 +234,21 @@ def _apply_parents(rows: list[dict[str, Any]]) -> None:
                 break
         else:
             candidate_class = words.NO_VERDICT
+        answered = sum(1 for cls in classes if words.settled(cls))
         proven = sum(1 for cls in classes if cls == words.PROVEN)
         row["comparison"] = candidate_class
-        row["reason"] = f"{proven} of {len(children)} sub-items proven"
+        if proven == len(children):
+            row["reason"] = f"{proven} of {len(children)} sub-items proven"
+        else:
+            # Issue #3.  The old sentence counted only `proven` children, so a heading with one `fixed` child and one
+            # `proven` child - two answers, one of them "it used to fail and this build fixed it" - read "1 of 2
+            # sub-items proven", and the only thing a reader could infer about the other child was that it was
+            # unproven.  Counting **answers** is what the class list actually means, and naming the classes is what
+            # stops a count from hiding the difference between `fixed`, `no verdict` and `regression`.  The classes are
+            # listed in `COMPARISON_ORDER` - worst first - because that is the order every other table on this site
+            # ranks them in, so a reader who meets the list twice meets it the same way round.
+            kinds = ", ".join(f"{classes.count(cls)} {cls}" for cls in words.COMPARISON_ORDER if cls in classes)
+            row["reason"] = f"{answered} of {len(children)} sub-items answered ({kinds})"
         row["absence"] = "" if words.settled(candidate_class) else \
             "; ".join(sorted({str(child["absence"]) for child in children if child.get("absence")}))
         row["children"] = [child["n"] for child in children]

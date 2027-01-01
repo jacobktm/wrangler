@@ -1528,6 +1528,35 @@ def _checklist_summary(rows: list[dict[str, Any]]) -> str:
     return f'<p class=note>{esc(line)}</p>'
 
 
+def _sides_sentence(tally: dict[str, int]) -> str:
+    """Where this store has actually measured a checklist's checkboxes: both builds, one side, or neither.
+
+    Issue #2.  `hub.checklist.counts()` computed these three tallies on every listing and no page printed them, which
+    left a docstring promising a claim the product never made.  They are wired here rather than deleted because the
+    question is a real one - how much of this checklist has been looked at on both builds? - and the answer belongs on
+    the page that lists the checklist.
+
+    The sentence says what it counts, in these words and in the glossary's: a checklist page counts **checkboxes**,
+    while a campaign page counts **claims**, and a reader who mixes the two gets a number that means something else
+    (criterion 6).  So the sentence names its own unit and says plainly that it is not the campaign's count.
+    """
+    total = tally["checklist items"]
+    both = tally["paired on both builds"]
+    only_a, only_b = tally["baseline (A) only"], tally["candidate (B) only"]
+    neither = tally["measured on neither side"]
+    where = [f"{both} on both builds", f"{only_a} on the baseline (A) only", f"{only_b} on the candidate (B) only",
+             f"{neither} on neither side"]
+    sentence = (f"{total} checkbox line(s), and where this store has measured them: " + ", ".join(where) + ".")
+    unattachable = tally["not attributed to a build"]
+    if unattachable:
+        sentence += (f" Separately, {unattachable} of them carry a verdict this store cannot attach to a build at "
+                     "all - a run collected before the hub asked the box what it was running.")
+    unit = ("These count <b>checkbox lines in this checklist</b>, not the claims of a campaign comparison: "
+            "<a href=/glossary>a count counts claims, not fragments</a>, and a campaign counts its own claims on its "
+            "own page.")
+    return '<p class=note>' + esc(sentence) + ' ' + unit + '</p>'
+
+
 def _checklist_table(rows: list[dict[str, Any]], suite: str) -> str:
     """One suite's checklist as a person reads it: section, the item in one plain sentence, and its state.
 
@@ -1666,6 +1695,7 @@ def checklist_page(store: Store, *, checklists: Path | None = None, suite: str =
         body.append(_metric(not_pass, "of those, not a pass"))
         body.append(_metric(tally["not-automated"], "no test covers them yet"))
         body.append('</div>')
+        body.append(_sides_sentence(tally))
         faults = checklist.join_faults(manifest)
         if faults:
             body.append(banner("This suite's coverage join is not accountable",

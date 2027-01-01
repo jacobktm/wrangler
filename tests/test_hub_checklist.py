@@ -465,3 +465,59 @@ class TestAnItemPageKeepsItsVocabularyHonest:
         assert "no build attributed" not in page, \
             "the sentence the row printed for every verdict, proved or not: the item index has never carried a " \
             "`side` key, it carries `build` and `build_verdict`, and the cell was reading the wrong one"
+
+
+class TestWhichSideMeasuredEachCheckbox:
+    """Issue #2: `checklist.counts()` computed three A/B tallies that no page ever printed.
+
+    Resolved by wiring them, because "how much of this checklist has been measured on both builds?" is a question this
+    page should answer - and by saying out loud what the numbers count, since a checklist page counts **checkbox lines**
+    and a campaign page counts **claims**, and a reader who takes one for the other is reading a different number.
+    """
+
+    def _rows(self) -> list[dict]:
+        def item(**sides):
+            return {"mode": "automated", "verdict": "passed" if any(sides.values()) else None,
+                    "sides": {"baseline": None, "candidate": None, "unattributed": None, **sides}}
+
+        return [item(baseline={"v": 1}, candidate={"v": 1}),          # paired on both builds
+                item(baseline={"v": 1}),                              # baseline (A) only
+                item(candidate={"v": 1}),                             # candidate (B) only
+                item(unattributed={"v": 1}),                          # a verdict, no build named for it
+                item()]                                               # never measured anywhere
+
+    def test_the_four_side_categories_count_what_they_say(self):
+        from hub import checklist
+
+        tally = checklist.counts(self._rows())
+        assert tally["paired on both builds"] == 1, tally
+        assert tally["baseline (A) only"] == 1 and tally["candidate (B) only"] == 1, tally
+        assert tally["measured on neither side"] == 1, tally
+        assert tally["not attributed to a build"] == 1, tally
+
+    def test_the_sentence_prints_those_numbers_and_names_its_unit(self):
+        from hub import checklist
+
+        page = render._sides_sentence(checklist.counts(self._rows()))
+        for number, words in (("1 on both builds", "paired"), ("1 on the baseline (A) only", "A only"),
+                              ("1 on the candidate (B) only", "B only"), ("1 on neither side", "neither")):
+            assert number in page, f"{words}: {page}"
+        assert "5 checkbox line(s), and where this store has measured them" in page, page
+        assert "cannot attach to a build" in page, "an unattributed verdict is stated apart, not folded in"
+        assert "These count <b>checkbox lines in this checklist</b>, not the claims " in page, \
+            "the count that can be confused with a campaign's is the one that has to say what it counts"
+        assert "a count counts claims, not fragments" in page, "and it links to the glossary's own sentence"
+
+    def test_the_suite_page_prints_it_for_real(self, tmp_path):
+        """The point of the issue: the numbers reach a page, not only a dict."""
+        store = Store(tmp_path / "store")
+        record_bundle(store, "run-one", [{"id": "dark.panel", "status": "passed",
+                                          "evidence": [{"path": "items/a.png"}]}])
+        page = render.checklist_page(store, checklists=checklist_tree(tmp_path / "cl", build_manifest()),
+                                     suite="cosmic-settings")
+        assert "and where this store has measured them" in page, page[:2000]
+        assert "on neither side" in page and "on both builds" in page, page[:2000]
+        assert "cannot attach to a build at all" in page, \
+            "this fixture has a verdict from a run that named no build, and the page has to say so rather than " \
+            "leave the checkbox counted nowhere"
+        assert "not the claims of a campaign comparison" in page

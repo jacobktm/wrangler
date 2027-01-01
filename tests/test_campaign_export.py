@@ -302,4 +302,7 @@ def test_a_parent_line_is_still_decided_by_its_sub_items(tmp_path):
     assert parents, "this checklist has parent lines, or the rule has nothing to be true of"
     for row in parents:
         assert row["comparison"] == words.NO_VERDICT
-        assert re.fullmatch(r"0 of \d+ sub-items proven", str(row["reason"])), row["reason"]
+        # Issue #3 changed this sentence from "0 of N sub-items proven" to one that counts answers and names the
+        # classes, because the old wording made an answered child look unproven.  A parent whose every child is a
+        # `no verdict` is the case where the two wordings agree, so the shape is pinned rather than the old text.
+        assert re.fullmatch(r"0 of \d+ sub-items answered \(\d+ no verdict\)", str(row["reason"])), row["reason"]

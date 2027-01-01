@@ -286,6 +286,30 @@ def test_an_observed_only_id_never_settles_a_line():
     assert line["comparison"] == words.NO_VERDICT and line["evidence"]["observed_ids"] == ["added.slider_rows"]
 
 
+def test_a_fixed_sub_item_is_counted_as_an_answer_not_a_gap():
+    """Issue #3: "1 of 2 sub-items proven" reported a `fixed` child as though nothing was known about it.
+
+    One child that used to fail and now passes, one that has always passed: the heading's class is `fixed` - correct -
+    and its sentence has to say so, because the old count named only the proven child and left the reader to guess what
+    the other one was.
+    """
+    table = by_n(rows({"displays.plugin": "failed", "displays.unplug": "passed"},
+                      {"displays.plugin": "passed", "displays.unplug": "passed"}))
+    assert table[2]["comparison"] == words.FIXED, table[2]["comparison"]
+    assert table[2]["reason"] == "2 of 2 sub-items answered (1 fixed, 1 proven)", table[2]["reason"]
+
+
+def test_a_heading_that_mixes_answers_and_absences_names_both():
+    """A count that hides which children are missing is how "2 of 4" becomes an argument."""
+    table = by_n(rows({"displays.plugin": "failed", "displays.unplug": "passed"},
+                      {"displays.plugin": "passed"}))
+    # `plugin` is answered (fixed); `unplug` was seen only on the baseline, which is an absence, so the count of
+    # **answers** is 1 and the class list is what tells the reader the other child is not simply unknown.
+    assert table[2]["reason"] == "1 of 2 sub-items answered (1 baseline only, 1 fixed)", table[2]["reason"]
+    table = by_n(rows({}, {}))
+    assert table[2]["reason"] == "0 of 2 sub-items answered (2 no verdict)", table[2]["reason"]
+
+
 def test_a_parent_line_is_decided_by_its_children_and_says_how_many_are_proven():
     """Upstream wrote two headings as checkboxes; no test settles a heading, so its sub-items do."""
     table = by_n(rows({"displays.plugin": "passed", "displays.unplug": "passed"},

@@ -320,6 +320,11 @@ def counts(rows: list[dict[str, Any]]) -> dict[str, int]:
 
     Deliberately not one number: `automated items`, `items with a recorded verdict`, `manual items` and `items no
     test covers` are four different claims and a reader needs all four to know what a run did and did not settle.
+
+    The four `side` categories - `paired on both builds`, `baseline (A) only`, `candidate (B) only`, `measured on
+    neither side` - are a partition of the rows, and the suite page prints them (`hub.render._sides_sentence`).  They
+    used to be computed and rendered nowhere; issue #2 settled that by wiring them rather than deleting them, because
+    "how much of this checklist has actually been measured on both builds?" is a question this page should answer.
     """
     out = {mode: 0 for mode in MODES}
     for row in rows:
@@ -337,6 +342,11 @@ def counts(rows: list[dict[str, Any]]) -> dict[str, int]:
     out["paired on both builds"] = sum(1 for side in sides if side.get("baseline") and side.get("candidate"))
     out["baseline (A) only"] = sum(1 for side in sides if side.get("baseline") and not side.get("candidate"))
     out["candidate (B) only"] = sum(1 for side in sides if side.get("candidate") and not side.get("baseline"))
+    # The fourth side category, counted here rather than subtracted at render time (issue #2): these four do not
+    # overlap, so a page can print them as a partition of the checklist's checkboxes.  `not attributed to a build`,
+    # counted below, deliberately does overlap with them - a checkbox can have a side and an unattachable verdict too.
+    out["measured on neither side"] = sum(1 for side in sides
+                                         if not any(side.get(key) for key in ("baseline", "candidate", "unattributed")))
     # Verdicts this store holds but cannot attach to a build: recorded before the hub asked the box what it was
     # running, or on a side nobody declared, or on a box that would not answer.  They are real observations and they
     # are not sides of a comparison, so they are counted in their own column rather than left out.

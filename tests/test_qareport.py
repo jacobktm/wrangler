@@ -442,7 +442,11 @@ class TestUpstreamStructureSurvives:
                                     candidate=POWER_CANDIDATE)
         states = campaign_export.states(pair(store, ident, suite=POWER))
         assert states[parent_n][0] == " ", states[parent_n]
-        assert states[parent_n][1] == f"{len(children) - 1} of {len(children)} sub-items proven", states[parent_n]
+        # Issue #3: a heading whose children are all answered but one regressed used to read "13 of 14 sub-items
+        # proven", which left the regression out of the sentence entirely.  The count is of answers and the classes
+        # are named, so the document says what the heading's unchecked box means.
+        assert states[parent_n][1] == f"{len(children)} of {len(children)} sub-items answered " \
+                                      f"(1 regression, {len(children) - 1} proven)", states[parent_n]
         assert states[int(children[0]["n"])][0] == " ", states[int(children[0]["n"])]
 
     def test_two_upstream_lines_that_share_a_text_keep_two_answers(self, tmp_path):

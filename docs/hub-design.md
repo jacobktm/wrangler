@@ -118,6 +118,24 @@ them, and the hub had been reporting that checklist as 37 of everything.
 * **the glossary defines it**, because criterion 9 makes that page the only place a status word is explained, and
   "proven 1" is a claim about which rows were counted.
 
+Two follow-ups from that same audit, both settled 2027-01-01:
+
+* **a checklist page says what its own counts measure** (issue #2).  `checklist.counts()` had computed
+  `paired on both builds`, `baseline (A) only` and `candidate (B) only` on every listing and no page printed them - dead
+  code whose docstring promised a claim.  It is wired rather than deleted, with a fourth non-overlapping category
+  (`measured on neither side`), because "how much of this checklist has been measured on both builds?" belongs on the
+  page that lists the checklist.  `not attributed to a build` overlaps those four on purpose - a line can have a build
+  side *and* a verdict from a run that named no build - so the page states it in its own sentence rather than folding it
+  into the arithmetic.  And because a checklist count and a campaign count look alike, the sentence names its unit:
+  **checkbox lines**, not claims, with the glossary's "a count counts claims, not fragments" linked from it.
+* **a heading's sentence counts answers, not just proofs** (issue #3).  `_apply_parents` used to write
+  "1 of 2 sub-items proven" for a heading with one `fixed` child and one `proven` child, which made an answer look like a
+  gap - and for a heading with a regression among its children, "13 of 14 sub-items proven" left the regression out of
+  the sentence entirely while the box beside it was unchecked.  It now writes "n of m sub-items answered" and names the
+  classes in `COMPARISON_ORDER` (worst first): `2 of 2 sub-items answered (1 fixed, 1 proven)`,
+  `0 of 2 sub-items answered (2 no verdict)`.  The all-proven case keeps the old wording, and the markdown export reuses
+  the same reason string, which is what keeps criterion 7's "the document and the page agree" true.
+
 ## Submit
 
 Give the hub *user, password, host/IP, test selection* and it deploys (`scripts/deploy.sh`),
