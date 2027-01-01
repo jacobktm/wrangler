@@ -94,8 +94,10 @@ revision.  `scripts/deploy_hub.sh` is the path, and the four properties that mak
 * it copies **tracked files only** (`git ls-files` into `rsync --files-from`), with `-c` checksum comparison for the
   reason `scripts/deploy.sh` records, and it does **not** `--delete`: a file already on the server that this revision
   does not own is reported, not removed;
-* it **backs the app directory up first**, to a name carrying the moment it was taken, so a bad deploy is one `tar -xzf`
-  to undo (milliseconds in the name, because two attempts in one second must not overwrite each other's rollback);
+* it **backs the app directory up first**, to a name carrying the moment it was taken, and keeps that backup in the
+  store's `backups/` - the redundant, hourly-snapshotted pool - because a rollback stored on the single drive whose code
+  is being replaced is no rollback if that drive is the problem.  Milliseconds in the name, because two attempts in one
+  second must not overwrite each other's rollback (found by a pin, not in review);
 * it **refuses the shapes where the receipt would be a lie**: a dirty checkout unless `--allow-dirty` labels the record
   `committed=no`, an app directory inside the store (code and evidence live on different disks - see
   `docs/hub-storage.md`), and a directory with no `hub/serve.py`.

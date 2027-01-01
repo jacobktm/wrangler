@@ -25,7 +25,7 @@
 #     user cannot do it.  It prints the command instead of pretending.
 #
 # Usage:
-#   scripts/deploy_hub.sh [--dry-run] [--allow-dirty] [--app-dir=DIR] [--store=DIR]
+#   scripts/deploy_hub.sh [--dry-run] [--allow-dirty] [--app-dir=DIR] [--store=DIR] [--backup-dir=DIR]
 #                         [--migrate-store] [--restart]
 set -euo pipefail
 
@@ -47,7 +47,10 @@ for arg in "$@"; do
         --app-dir=*) APP_DIR="${arg#--app-dir=}" ;;
         --store) echo "$0: --store needs a directory" >&2; exit 2 ;;
         --store=*) STORE_DIR="${arg#--store=}" ;;
-        *) echo "usage: $0 [--dry-run] [--allow-dirty] [--app-dir=DIR] [--store=DIR] [--migrate-store] [--restart]" >&2
+        --backup-dir) echo "$0: --backup-dir needs a directory" >&2; exit 2 ;;
+        --backup-dir=*) BACKUP_DIR="${arg#--backup-dir=}" ;;
+        *) echo "usage: $0 [--dry-run] [--allow-dirty] [--app-dir=DIR] [--store=DIR] [--backup-dir=DIR]" >&2
+           echo "       [--migrate-store] [--restart]" >&2
            exit 2 ;;
     esac
 done
@@ -102,14 +105,16 @@ fi
 
 mkdir -p "$APP_DIR"
 
-# Backup named for what it protects and when it was taken.  Kept beside the app directory, on the same disk, because a
-# rollback of the code has to survive whatever is wrong with the store.
+# Backup named for what it protects and when it was taken.  It goes in the **store's** `backups/` on purpose: the app
+# directory is on the single application drive, and a rollback kept on the drive whose code is being replaced is no
+# rollback if that drive is the problem.  The store is the ZFS pool - redundant, and snapshotted hourly (see
+# docs/hub-storage.md) - so the code's rollback inherits both.  This writes a file the hub never reads.
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 # Milliseconds in the backup name, not just seconds: two deploys inside the same second (a rollback attempt, a pin
 # run, an operator trying twice) would otherwise write the same filename and the first backup - the state before the
 # first attempt - would be gone.
 NAMES="$(date -u +%Y%m%dT%H%M%S.%3N)"
-BACKUPS="$APP_DIR/../backups"
+BACKUPS="${BACKUP_DIR:-$STORE_DIR/backups}"
 mkdir -p "$BACKUPS"
 BACKUP="$BACKUPS/wrangler-before-$NAMES.tar.gz"
 tar -czf "$BACKUP" -C "$APP_DIR" .

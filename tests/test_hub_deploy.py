@@ -78,8 +78,22 @@ def test_a_second_deploy_of_the_same_revision_is_still_honest(tmp_path):
     second = run(repo, *args)
     assert first.returncode == 0 and second.returncode == 0, second.stderr
     assert (app / "REVISION").read_text(encoding="utf-8").count("revision=") == 1, "two receipts in one file"
-    backups = sorted((app.parent / "backups").glob("wrangler-before-*.tar.gz"))
+    backups = sorted((pathlib.Path(tmp_path) / "store" / "backups").glob("wrangler-before-*.tar.gz"))
     assert len(backups) == 2, "each deploy keeps the state it found, including the one it just made"
+
+
+def test_the_rollback_is_not_kept_on_the_drive_it_might_have_to_replace(tmp_path):
+    """A backup in the app directory dies with the app disk; the store is the redundant, snapshotted pool."""
+    repo = fake_repo(pathlib.Path(tmp_path))
+    app, store = pathlib.Path(tmp_path) / "app", pathlib.Path(tmp_path) / "store"
+    done = run(repo, f"--app-dir={app}", f"--store={store}")
+    assert done.returncode == 0, done.stderr
+    inside = [p for p in app.rglob("*.tar.gz")]
+    assert not inside, f"a rollback was written inside the app directory: {inside}"
+    backups = list((store / "backups").glob("wrangler-before-*.tar.gz"))
+    assert backups, done.stdout
+    assert not (app / "backups").exists(), "the store's backups directory is not next to the app"
+    assert "backup " in done.stdout and str(store / "backups") in done.stdout, done.stdout
 
 
 def test_untracked_files_on_the_server_are_left_alone_and_said_so(tmp_path):
