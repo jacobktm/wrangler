@@ -80,6 +80,22 @@ Static, hyperlinked, no build step: index of boxes, per-box runs, per-run report
 `test_report.txt` with each item's row linking into `items/<item_id>/` evidence frames and the
 bundle archive.  A reviewer follows verdict -> witness -> frame without logging into anything.
 
+The markdown exports are the same comparison table the campaign page shows, and three rules keep them
+from drifting from it (changed 2026-12-31, with pins):
+
+* **a mark is keyed by the line's position in the document, not by its text.**  Upstream's own checklists
+  repeat themselves - `system76-power` has two `Laptop with switchable graphics:` parents and thirteen
+  `Switching from …` lines - and keying the marks by the slugified text printed one row's state on every
+  line sharing it, so the document checked a box its own table had left unsettled.  The joins elsewhere
+  still hang from the slug, because position is not stable across an upstream edit; inside one document in
+  one export run it is the only key that cannot collide.
+* **the rule label may not say more than the row does.**  A fixed `*no verdict on either side*` beside a row
+  whose own reason was "baseline passed, candidate unknown" was the export arguing with the table it was
+  generated from, so the label for that class is gone; `hub.vocabulary.compare` writes one sentence per row.
+* **a per-bundle export links its evidence.**  One run, one build, a weaker mark - but the same links into
+  the bundle's item folders and the run behind them.  A run that never matched a declared build is labelled
+  "this run's" evidence rather than A or B: the label is a claim the run did not earn.
+
 ## Submit
 
 Give the hub *user, password, host/IP, test selection* and it deploys (`scripts/deploy.sh`),
@@ -254,6 +270,41 @@ A regression checklist is a comparison. "Passes" is meaningless until the same i
   two side cells read `no verified build` rather than `none`.  Defaulting an unknown run to the candidate side would
   turn one unverified observation into a claim about the build under test, which is the one thing this page must not
   do.
+
+### One sentence for what a run proved about its build (changed 2026-12-31)
+
+Those five words used to have three different wordings on three surfaces - the run page's banner, the campaign page's
+bare word, and the export's version cell - and the campaign page printed `matched` with no explanation.  They now have
+one wording, `hub.builds.BUILD_SENTENCE` behind `build_claim()`, quoted by the run page, the campaign page's side facts,
+the campaign export's side row and a bundle's own export header.  It prints as `<code>`, never in a badge: the glossary's
+words are verdicts, absences, comparisons, campaign states and sessions, and a claim about a package is none of those,
+so badging it would both add six words to criterion 9's vocabulary and let a reader weigh "this box ran a different
+build" like a test result.  The glossary defines the five in their own section, apart from the badge table, and says why.
+
+Two consequences worth their pins:
+
+* **a measured side that never established its build is stated, not hidden.**  A campaign whose candidate ran some other
+  build still prints that run's verdicts - they are real readings of a real box - but the campaign is `draft`, its note
+  names the run, and both the page and the export say the counts are not a release answer.  Choosing a baseline is a
+  person's decision, so `choose_baseline` refuses such a run; a candidate arrives on its own when a PR is updated, and
+  criterion 10 wants it in the same campaign, so the refusal there would lose evidence instead of a claim.
+* **the commit tail and the build check are different claims.**  A version string with no commit tail says the commit
+  was never checked; a side declared and matched by version says the build was proved.  The old export text called both
+  "the build is not proved", which argued with the verdict beside it.
+
+### Where a version comes from (criterion 11, module wired 2026-12-31)
+
+`hub/archives.py` reads the two versions a campaign is about out of the vendor's own public indexes: the candidate's
+from `staging/<branch>/dists/<codename>/main/binary-amd64/Packages.gz`, the baseline's from the same path under
+`release/`.  Nothing is typed, and no box is dialled to answer: the release comes from the box's own recorded
+`machine.os`, and the branch's `dists/` listing has to agree - a 26.04 build measured against a 24.04 baseline is not a
+comparison.  Freshness is declared per archive (a staging branch is rebuilt when the branch moves: an hour; the release
+archive moves slowly: a day), and a failed refetch returns the cached answer **with its age and a warning** rather than
+as a fresh fact.  Failure is one of four sentences - no directory for the branch (staging branches age out; that is
+normal), published for another release, no stanza for the judged package, archive unreachable.
+
+A resolved version is a proposal: it is shown at creation and stored when a run is queued, and the run still has to
+*match* it on the machine.  Nothing in `archives.py` is a verdict, and it has no way to make one.
 
 ### Closing a gap: the hub may move the box, when the submitter says so
 
