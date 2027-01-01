@@ -640,18 +640,35 @@ def wait_for_session(host: str, user: str, *, env: dict[str, str] | None = None,
 
 
 def install_build(store: Store, job: dict[str, Any], *, host: str, user: str, suite: str, to_side: str,
-                  env: dict[str, str] | None = None, options: list[str] | None = None) -> dict[str, Any]:
-    """Put the box on the build declared for `to_side`, and prove that it landed.
+                  env: dict[str, str] | None = None, options: list[str] | None = None,
+                  expected: dict[str, Any] | None = None, expected_from: str = "") -> dict[str, Any]:
+    """Put the box on the build this run is a claim about, and prove that it landed.
 
-    Reached only for a job whose submitter ticked the box-switch, and the version always comes from the
-    declaration on the Settings page - the hub does not invent a build to install.  Every rung is recorded: the
-    command, its exit code, the box's version answer before and after, the reboot and the session wait.  A version
-    the archive no longer carries is rc 12 and stops the job with that reason: an A side nobody can install is a
-    fact about the lab, and it is neither a product failure nor a reason to run on the wrong build.
+    Reached only for a job whose submitter ticked the box-switch, and the hub never invents a build to install: the
+    version is the same answer the run is **judged against** - a campaign's, read from the archives when the campaign
+    resolved one, otherwise the declaration on the Settings page.  Measured on the live hub, 2027-01-01, this function
+    used the Settings declaration unconditionally while its caller judged the run against the campaign's archive
+    answer, so a campaign job asked the box to install `1.12.0~1798041764~24.04~93fdf5e` and then reported the box -
+    correctly - as not running the candidate build `1.12.0~1798480931~24.04~1a796a7` it had been asked to compare.  An
+    archives-resolved campaign could therefore never satisfy its own box-switch.  One resolution, in `builds`
+    .expected_for, is what keeps the install and the judgment talking about the same build.
+
+    Every rung is recorded: the command, its exit code, the box's version answer before and after, the reboot and the
+    session wait.  A version the archive no longer carries is rc 12 and stops the job with that reason: an A side
+    nobody can install is a fact about the lab, and it is neither a product failure nor a reason to run on the wrong
+    build.
     """
     from hub import builds
 
-    expected = builds.declared(store.load_config(), suite, to_side, host=host)
+    if expected is None:
+        # Called without the caller's answer (a repair run, a pin): resolve it the same way, preferring whatever the
+        # job itself carries over the Settings page, so a second caller cannot quietly introduce a second rule.
+        carried = job.get("expected") or {}
+        if carried.get("version") or carried.get("commit"):
+            expected, expected_from = builds.expected_for(store.load_config(), job)
+        else:
+            expected, expected_from = builds.declared(store.load_config(), suite, to_side, host=host), "settings"
+    expected_from = expected_from or "archives"
     subject = builds.subject_for(suite)
     packages = builds.packages_for(suite)
 
@@ -725,6 +742,7 @@ def install_build(store: Store, job: dict[str, Any], *, host: str, user: str, su
     }
     record: dict[str, Any] = {"ok": done["rc"] == 0, "rc": done["rc"], "subject": subject, "to_side": to_side,
                               "command": command, "wanted": wanted, "tail": done["output"][-2500:],
+                              "expected_from": expected_from,
                               "note": reasons.get(done["rc"], f"the switch script exited {done['rc']}")}
     if held:
         record["held"] = held
@@ -894,6 +912,46 @@ def enable_branch(store: Store, job: dict[str, Any], *, host: str, user: str, su
             "note": f"branch {branch} added and read; the box's own version answer is what the build check reports"}
 
 
+def session_failure_note(sessions_output: str, user: str) -> str:
+    """What the box's own session list says about a session wait that failed.
+
+    `loginctl list-sessions --no-legend` prints `SESSION UID USER SEAT TTY CLASS …`.  The **seat** column is what
+    makes a session graphical, and this comes from measurement rather than from the manual: on the 24.04 lab box,
+    2027-01-01, after the install ladder rebooted it, the box answered
+
+        1  987 cosmic-greeter seat0 tty1 active no -
+        10 1000 system76       -     -   active no -
+
+    - the greeter holding the display, and the test user present only as an ssh login.  "The box gave no start time
+    for the running instance" is true of that state and useless in it; what a person needs is which of the two
+    situations they are in, because one needs a minute more and the other needs someone at the keyboard.
+    """
+    seated: list[tuple[str, str]] = []
+    named: list[str] = []
+    for line in (sessions_output or "").splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        owner, seat = parts[2], parts[3]
+        named.append(owner)
+        if seat and seat != "-":
+            seated.append((owner, seat))
+    holders = sorted({owner for owner, _ in seated})
+    if any(owner == user for owner, _ in seated):
+        seat = next(seat for owner, seat in seated if owner == user)
+        return (f"{user} has a session on {seat!r} and the hub still could not see the desktop start, "
+                "so the wait is too short or the desktop is still coming up - look at the box, do not re-run the "
+                "install")
+    if holders:
+        return (f"the display is held by {', '.join(holders)} and {user} has no session on any seat: the box came "
+                "back from the reboot at its greeter. Log in on that box, or give the test user autologin, before "
+                "an install that needs a desktop session can be witnessed")
+    if named:
+        return (f"no session on any seat, and {user} appears in the box's session list only without a seat "
+                f"(it is logged in over ssh): nobody is logged in graphically on this box")
+    return f"the box answered its own session list with nothing in it, so it is up and idle with no login at all"
+
+
 def restart_after_install(store: Store, job: dict[str, Any], *, host: str, user: str,
                           packages: tuple[str, ...], env: dict[str, str] | None = None,
                           options: list[str] | None = None, installed_epoch: int | None = None,
@@ -946,7 +1004,21 @@ def restart_after_install(store: Store, job: dict[str, Any], *, host: str, user:
         if not back["ok"]:
             record["note"] = f"the box was rebooted but ssh did not come back: {back['note']}"
             return record
-        record["steps"].append({"step": "session", **wait_for_session(host, user, env=env, options=options)})
+        session = {"step": "session", **wait_for_session(host, user, env=env, options=options)}
+        record["steps"].append(session)
+        if not session["ok"]:
+            # Asked, not assumed: the box's own session list is what separates "the desktop has not finished
+            # starting" from "nobody logged in", and the two need different fixes.  Measured on the 24.04 lab box
+            # after this ladder rebooted it, 2027-01-01: `loginctl list-sessions` showed
+            # `1 987 cosmic-greeter seat0 tty1 …` and `10 1000 system76 - - …` - the greeter holding the display
+            # and the test user present only over ssh.  Falling through to the witness in that state produced
+            # "this box gave no start time for the running instance", which is true and useless.
+            seen = remote_value("loginctl list-sessions --no-legend", f"{user}@{host}", env=env,
+                                options=options)
+            record["steps"].append({"step": "who is logged in", "rc": seen["rc"], "value": seen["value"],
+                                    "command": "loginctl list-sessions --no-legend"})
+            record["note"] = session_failure_note(seen["value"], user)
+            return record
 
     witness = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}",
                            "bash ~/gui-testing/scripts/restart_effect.sh witness " + " ".join(packages)
@@ -1267,10 +1339,16 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     # happens before anything is armed, and its own record - command, exit code, version answers, reboot, session
     # wait - is written to the job whether it worked or not.
     if preflight["verdict"] == "mismatched" and job.get("switch_build"):
-        move = install_build(store, job, host=host, user=user, suite=suite, to_side=side, env=env, options=options)
+        move = install_build(store, job, host=host, user=user, suite=suite, to_side=side, env=env, options=options,
+                             expected=expected, expected_from=expected_from)
         store.update_job(job["id"], build_switch=move)
         if move["ok"]:
-            preflight = build_check(store, host, suite, side, user=user, env=env, options=options)
+            # Re-checked against the **same** expectation.  Left to resolve it again from the Settings page, a box
+            # moved onto the campaign's archive build would be judged against someone's typed number and found
+            # mismatched - which is how a successful install turned into a refusal naming the build the box was
+            # not on, on a job that had just put it there.
+            preflight = build_check(store, host, suite, side, user=user, env=env, options=options,
+                                    expected=expected, expected_from=expected_from)
             preflight["after_switch"] = True
         else:
             store.update_job(job["id"], state="failed", build_check=preflight, build_switch=move,

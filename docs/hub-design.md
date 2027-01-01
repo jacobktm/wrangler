@@ -447,9 +447,27 @@ The version then travels.  It goes onto the job (`expected`, `expected_from`), i
 check, which prefers it over the Settings declaration - the campaign's answer is the one a person read before starting
 the run.  The run's build block records which of the two was used and the run page prints that sentence, because
 `matched` and `mismatched` are claims about a promise and the reader has to know whose promise broke: the branch
-published something else, or a number on the Settings page went stale.  The install ladder is deliberately outside this:
-it installs a declared `.deb` or a declared branch, and a version read out of an index is neither, so a resolved version
-is enforced as a check and never as an apt command - the hub does not invent a package to install.
+published something else, or a number on the Settings page went stale.
+
+That resolution is now the *only* one, and the install ladder is inside its scope rather than outside it.  Until
+2027-01-01 the ladder sat outside deliberately - it installed a declared `.deb` or a declared branch, and a version read
+out of an index was neither, so an archive answer was enforced as a check and never as an apt command.  Measured on the
+live hub, that split made an archives-resolved campaign unable to pass its own box-switch: the job asked the box to
+install `1.12.0~1798041764~24.04~93fdf5e` (the Settings page's number) while the same job was judged against
+`1.12.0~1798480931~24.04~1a796a7` (the campaign's archive answer), so the box came back - correctly - as not running the
+build it had been asked to compare, and the after-switch re-check used the Settings number again.  Now the same pair of
+values is handed to the install and to the re-check, and the switch record carries `expected_from` like the build check
+does.  This does not mean the hub invents a package to install: `scripts/switch_build.sh` reads the archives itself
+before touching apt and exits 12 when the version is not there, so an archive-read version is still verified by the
+machine that has to install it.
+
+One job that could not start must be recorded as a failure, not as a finish.  Measured in the same record: after the
+switch failed, the worker stored `state="failed"` with the two versions and the remedy, and the queue loop then wrote
+`state="done"` with the fragment "build switch failed" on top of it - so the queue showed a completed job, the job page
+quoted no reason, and the campaign page showed no attempt.  `hub.serve.record_job_outcome` is now the one place that
+decides that state: an error with no collected bundle is `failed` and keeps the detailed note, and a run that came back
+with a problem is `done` with the problem named in its sentence.  Pinned in `tests/test_job_outcome.py`, which also
+drives `worker_loop` itself so the rule cannot be inlined away.
 
 The fetch seam is `hub.archives.GETTER`, a module attribute in the module that owns fetching, not a knob on the server.
 That placement is measured rather than styled: while the seam was a server-level value that each caller had to remember
@@ -471,9 +489,9 @@ terminal and forgets to mention:
 
 * the submit form has a **box-switch** tick. Unticked (the default) nothing is installed and a mismatched job is
   refused; ticked, the hub runs `scripts/switch_build.sh` on the box - which checks the archives *first*,
-  installs with `apt-get install --allow-downgrades <pkg>=<declared version>`, and then re-reads the box's own
-  `apt-cache policy` answer as the proof - reboots through `scripts/reboot_box.sh`, and waits with
-  `scripts/wait_for_session.sh` before launching anything;
+  installs with `apt-get install --allow-downgrades <pkg>=<the version this run is a claim about>`, and then
+  re-reads the box's own `apt-cache policy` answer as the proof - reboots through `scripts/reboot_box.sh`, and waits
+  with `scripts/wait_for_session.sh` before launching anything;
 * every exit code means one thing (`12` the archive does not carry that version, `13` apt refused, `14` apt said
   success and the box still reports something else), and the job record keeps the command, the tail, the version
   answers and the reboot/session steps. A version that has left the archive stops the pair with that sentence: an
@@ -600,6 +618,13 @@ the tarball's timestamps.  The script's exit code and the hub's own reading of t
 if they do not, the job stops with both notes rather than picking the friendlier one.  A session class reboots the
 box in this lab, and the page says why: restarting a COSMIC session over ssh is not something this project has
 measured a safe way to do.
+
+That reboot has a consequence the lab has to meet halfway, measured 2027-01-01 on the 24.04 box: after the reboot the
+box's own `loginctl list-sessions` showed `cosmic-greeter` holding `seat0` and the test user present only as an ssh
+login, so there was no desktop session to witness and `wait_for_session.sh` timed out.  The hub now stops there,
+records the box's session list as its own step, and says which situation this is - greeter (log in, or give the test
+user autologin), desktop-not-yet-up (wait, do not re-install), or nobody logged in at all - instead of going on to a
+witness that can only report the same fact as a missing start time.
 
 Both new scripts are held to the parsers that read them by `scripts/check_probe_protocol.py` (in `hooks/pre-commit`),
 which also flags the shell quoting that `bash -n` cannot see - an escaped apostrophe inside single quotes, or a

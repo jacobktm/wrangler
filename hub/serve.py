@@ -884,16 +884,36 @@ class Handler(BaseHTTPRequestHandler):
 
         threading.Thread(target=work, daemon=True).start()
 
+def record_job_outcome(store: Store, job_id: str, meta: dict[str, Any]) -> None:
+    """Write what a finished job actually achieved, in the state the store will show.
+
+    Two rules, both earned by measurement:
+
+    * a job that produced no bundle and returned an error is **failed**, not done.  On 2027-01-01 this function's
+      predecessor wrote `state="done"` unconditionally, overwriting the `state="failed"` and the detailed reason
+      `process_job` had already stored for a box that could not be moved onto the build, so the queue showed a
+      finished job, the job page quoted the fragment "build switch failed" instead of the two versions and the
+      remedy, and the campaign page showed no attempt at all;
+    * a run that came back with a problem stays done - the evidence exists - but the problem is in the sentence
+      beside it, so "done" never reads as "clean".
+    """
+    error = str(meta.get("error") or "")
+    finished = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    if error and not meta.get("run_id"):
+        earlier = str((store.job(job_id) or {}).get("note") or "")
+        store.update_job(job_id, state="failed", error=error, note=earlier or error, finished=finished)
+        return
+    store.update_job(job_id, state="done", run_id=meta.get("run_id"), finished=finished,
+                     note=f"status {meta.get('run_status')}" + (f"; the run has a problem: {error}" if error else ""))
+
+
 def worker_loop(hub: Hub, stop: threading.Event) -> None:
     while not stop.is_set():
         job = hub.store.claim_next_job()
         if job:
             hub.working = True
             try:
-                meta = process_job(hub.store, hub.repo, job)
-                hub.store.update_job(job["id"], state="done", run_id=meta.get("run_id"),
-                                     finished=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                     note=meta.get("error") or f"status {meta.get('run_status')}")
+                record_job_outcome(hub.store, job["id"], process_job(hub.store, hub.repo, job))
             except Exception as error:  # a failed job says so; it never disappears into a thread
                 hub.store.update_job(job["id"], state="failed", error=f"{type(error).__name__}: {error}")
             finally:

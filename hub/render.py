@@ -3402,7 +3402,16 @@ def _job_rows(jobs: list[dict[str, Any]]) -> str:
         # Why this job is in the state it is.  `error` is where the store writes the reason - abandonment,
         # a refused pair, a failed collect - and the note column used to read only `note`, so every abandoned
         # job sat in the table with no reason beside it and a reader had to go find the code that said why.
-        reason = str(job.get("error") or "").strip() or str(job.get("note") or "").strip()
+        #
+        # One column, and the field that says more wins.  The store keeps two fields for one failure: `error`, a
+        # short internal key, and `note`, the sentence a person can act on.  A refused pair puts its reason in
+        # `error` and leaves `note` empty; a job whose box could not be moved puts the key in `error` and the full
+        # reason - both versions and what to do next - in `note`.  Choosing by field name gets one of those wrong
+        # either way, so the comparison is made on the content, and the reason a reader sees is the one with more
+        # in it.
+        error = str(job.get("error") or "").strip()
+        recorded = str(job.get("note") or "").strip()
+        reason = recorded if len(recorded) >= len(error) else error
         asked = (f'<b>reprovision {esc(str(job.get("plan") or ""))}</b><br><span class=note>overlay '
                  f'<code>{esc(job.get("overlay") or "(unnamed)")}</code>'
                  + (f' from <code>{esc(str(job["source"]))}</code>' if job.get("source") else "") + "</span>"
