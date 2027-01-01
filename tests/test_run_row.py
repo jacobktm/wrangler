@@ -14,6 +14,13 @@ reports `product_version=bonw16` and 10.17.91.235 reports `oryp14`, both world-r
 answer `hostname` with the same word `pop-os` - which is why the address has been the only label these pages had,
 and why it is a poor one.
 
+Section 8 retired the page these cells were pinned on: there is no dashboard to call any more.  The cells themselves
+survived as `hub.render._run_rows`, and exactly two pages render them - History, which is the store's whole run
+list, and a box page, which is the same rows for one machine.  So every pin below measures a row on `/history`, and
+the pin that used to compare the dashboard against the runs page now compares History against the box page, because
+the rule was never "this page happens to order them this way": it is that whatever page shows a run, it is the same
+row, with the same cells in the same order.
+
 These pins hold four things: the row is ordered build, machine, timestamp; the build label is the version the box
 reported and never the version the hub declared; the machine label is the model, and an address is never presented
 as a model; and every absence - no version, no commit tail, no model - is a sentence rather than a blank or a guess.
@@ -29,6 +36,7 @@ from hub.store import (MACHINE_FACTS_COMMAND, MACHINE_KEYS, Store, parse_machine
 BOX = "10.17.90.120"
 RUN = "20261229T175933Z-5f1883"
 VERSION = "1.12.0~1798469446~26.04~081599f"
+STARTED = "2026-12-29T17:54:33+0000"
 
 FACTS = {"model": "bonw16", "product": "Bonobo WS", "vendor": "System76", "hostname": "pop-os",
          "os": "Pop!_OS 24.04 LTS noble"}
@@ -48,7 +56,7 @@ def _store(tmp_path, *, build: dict | None = None, machine: dict | None = None,
     """
     store = Store(pathlib.Path(tmp_path) / "store")
     meta = {"host": BOX, "run_id": RUN, "suite": "cosmic-settings", "run_status": "passed",
-            "started": "2026-12-29T17:54:33+0000", "finished": "2026-12-29T18:05:43+0000",
+            "started": STARTED, "finished": "2026-12-29T18:05:43+0000",
             "summary": (manifest or {}).get("summary") or {}, "versions": versions or {}, "item_statuses": {}}
     if build is not None:
         meta["build"] = build
@@ -71,16 +79,47 @@ def _build(version: str = VERSION, commit: str = "081599f", verdict: str = "matc
             "found": {"cosmic-settings": {"installed": installed, "commit": commit if installed else ""}}}
 
 
+def _run_table(store: Store) -> str:
+    """The run table on `/history`, and nothing else from that page.
+
+    Scoping is not tidiness.  `hub/theme.py`'s stylesheet carries a comment that quotes
+    `cosmic-settings 1.12.0~1798469446~26.04~081599f` while explaining two column widths, so a whole-page search for
+    that version - or for a model name - finds the CSS long before it finds a row, and an ordering pin would pass
+    on the document's own comments.  Everything below compares positions inside the table that is the subject.
+    """
+    html = render.history(store)
+    start = html.index("<h2>Runs</h2>")
+    return html[start:html.index("</table>", start)]
+
+
 # ---------------------------------------------------------------- the order of a row
 
 def test_a_row_leads_with_the_build_then_the_machine_then_the_time(tmp_path):
     """Version first, machine second, timestamp third - the order a release call is read in."""
-    html = render.index(_store(tmp_path, build=_build(), machine=FACTS))
-    at = {label: html.index(label) for label in (VERSION, "<b>bonw16</b>", "2026-12-29T17:54:33+0000")}
-    assert at[VERSION] < at["<b>bonw16</b>"] < at["2026-12-29T17:54:33+0000"], \
+    table = _run_table(_store(tmp_path, build=_build(), machine=FACTS))
+    at = {label: table.index(label) for label in (VERSION, "<b>bonw16</b>", STARTED)}
+    assert at[VERSION] < at["<b>bonw16</b>"] < at[STARTED], \
         f"the row reads {sorted(at.items(), key=lambda pair: pair[1])}"
-    assert "bonw16" in html and "Bonobo WS" in html, "the model the box reported, its product name beside it"
-    assert "11 min" in html and "deploy → collect" in html, "the time keeps its label for which window it measures"
+    assert "bonw16" in table and "Bonobo WS" in table, "the model the box reported, its product name beside it"
+    assert "11 min" in table and "deploy → collect" in table, \
+        "the time keeps its label for which window it measures"
+    # That label is a column of its own now ("how long the hub's job window was"), where it used to sit under the
+    # started stamp.  It is pinned beside the minutes rather than against the header because the claim is the pair:
+    # a number of minutes without the window it brackets is a duration the hub never measured.
+
+
+def test_the_row_states_no_duration_it_cannot_read(tmp_path):
+    """A run whose record has no end stamp gets the sentence, not a number.
+
+    Measured against the deployed store: a bundle's `manifest.json` carries `created` and nothing else, so the only
+    window the hub can state is its own job window from `meta.json`, and when `finished` is missing the hub has no
+    duration at all.  Deriving one from the moment the bundle happened to be written would be a made-up measurement.
+    """
+    store = _store(tmp_path, build=_build(), machine=FACTS)
+    store.save_run(BOX, RUN, {**store.read_meta(BOX, RUN), "finished": ""})
+    table = _run_table(store)
+    assert "no end recorded, so no duration" in table
+    assert "deploy → collect" not in table, "the window label without a window is a label on nothing"
 
 
 def test_the_version_is_the_link_and_the_row_links_to_the_bundle_nowhere(tmp_path):
@@ -89,21 +128,31 @@ def test_the_version_is_the_link_and_the_row_links_to_the_bundle_nowhere(tmp_pat
     Asked: "summary bundle isn't necessary at all if the version is a hyperlink".  Two links to the same place in
     one row was the clutter, so the row links once; what must not regress is that the link points at the record.
     """
-    html = render.index(_store(tmp_path, build=_build(), machine=FACTS))
-    assert f'<a href="/run/{BOX}/{RUN}">cosmic-settings <code>{VERSION}</code></a>' in html
-    assert ">summary</a>" not in html and ">bundle</a>" not in html
-    assert f"/bundle/{BOX}/{RUN}/" not in html
-    assert RUN in html, "the bundle id stays on the row: it is the citation a person quotes"
+    table = _run_table(_store(tmp_path, build=_build(), machine=FACTS))
+    assert f'<a href="/run/{BOX}/{RUN}">cosmic-settings <code>{VERSION}</code></a>' in table
+    assert ">summary</a>" not in table and ">bundle</a>" not in table
+    assert f"/bundle/{BOX}/{RUN}/" not in table
+    assert RUN in table, "the bundle id stays on the row: it is the citation a person quotes"
 
 
-def test_the_runs_page_orders_the_same_way_and_keeps_its_extra_facts(tmp_path):
-    """/history shares the row's order, because two tables that disagree about what identifies a run is worse."""
+def test_the_box_page_shows_the_same_row_as_history(tmp_path):
+    """A run is identified the same way wherever it is listed, because two tables that disagree about what
+    identifies a run is worse than one table with more clicking.
+
+    This pin used to be the dashboard against `/history`.  Section 8 left `_run_rows` with two callers - History
+    and the box page - so the comparison moves, and its strength does not: the box page has the same column
+    headers, the same cells under them, and the version before the model.
+    """
     store = _store(tmp_path, build=_build(), machine=FACTS)
-    html = render.history(store)
+    html = render.box(store, BOX)
+    start = html.index("<h2>Runs</h2>")
+    table = html[start:html.index("</table>", start)]
     for header in ("build the box reported", "machine", "started", "what was run"):
-        assert header in html, f"/history lost its {header} column"
-    assert VERSION in html and "bonw16" in html
-    assert html.index(VERSION) < html.index("<b>bonw16</b>")
+        assert header in table, f"the box page lost its {header} column"
+    assert "deploy → collect" in table, "the same window label, on both pages"
+    assert VERSION in table and "bonw16" in table
+    assert table.index(VERSION) < table.index("<b>bonw16</b>")
+    assert _run_table(store).index(VERSION) < _run_table(store).index("<b>bonw16</b>")
 
 
 # ---------------------------------------------------------------- what the label is allowed to be
@@ -112,21 +161,26 @@ def test_the_label_is_the_version_the_box_reported_not_the_one_the_hub_declared(
     """A declared version is a plan.  Labelling a row with it is how a run starts to claim a build it never touched.
 
     The declaration says `081599f`; the box says `93fdf5e` and the verdict is `mismatched`.  Compared inside the
-    build cell, because the front page also carries a strip of what this hub has *declared* for the pair - that
-    strip is a plan, it is labelled as one, and it must not be confused with what a run's row reports.
+    build cell: what this hub has *declared* is a plan, it is labelled as one, and it must not be confused with
+    what a run's row reports.  The plan used to sit in a strip on the same page as the row; it now lives on
+    Settings, which is where declaring a build belongs, so the pin checks both pages - the row never shows the
+    plan, and the plan is still stated where it is kept.
     """
-    declared, measured = "1.12.0~1798469446~26.04~081599f", "1.12.0~1798041764~26.04~93fdf5e"
+    declared, measured = VERSION, "1.12.0~1798041764~26.04~93fdf5e"
     store = _store(tmp_path, build=_build(version=declared, found_version=measured, commit="93fdf5e",
-                                         verdict="mismatched"),
+                                          verdict="mismatched"),
                    machine=FACTS)
     store.save_config({"defaults": {"targets": {"cosmic-settings": {"candidate": {"package": "cosmic-settings",
                                                                                  "version": declared}}}}})
-    html = render.index(store)
-    start = html.index(f"<code>{measured}</code>")
-    cell = html[start:html.index("</td>", start)]
+    table = _run_table(store)
+    start = table.index(f"<code>{measured}</code>")
+    cell = table[start:table.index("</td>", start)]
     assert measured in cell and declared not in cell, f"the row shows {cell}"
     assert "commit <code>93fdf5e</code>" in cell, "the commit the box named, not the one someone hoped for"
-    assert "mismatched" in html, "and says the measurement disagrees with the declaration"
+    assert "mismatched" in table, "and says the measurement disagrees with the declaration"
+    settings = render.config_page(store, store.load_config())
+    declaration = f'name="targets.cosmic-settings.candidate.version" size=40 value="{declared}"'
+    assert declaration in settings, "the plan is still on the page that keeps it, in the input that declares it"
 
 
 def test_a_run_with_no_version_block_says_which_kind_of_absence_it_is(tmp_path):
@@ -137,16 +191,16 @@ def test_a_run_with_no_version_block_says_which_kind_of_absence_it_is(tmp_path):
     the others are pinned beside it because a single "unknown" would be one word for three facts.
     """
     store = _store(tmp_path)
-    html = render.index(store)
-    assert "this run recorded no version block at all" in html
-    assert RUN in html, "with no version to show, the bundle id carries the link"
+    table = _run_table(store)
+    assert "this run recorded no version block at all" in table
+    assert RUN in table, "with no version to show, the bundle id carries the link"
 
     two = _store(tmp_path, versions={"cosmic-settings": {"installed": "1.0~26.04~aaaaaaa"},
                                      "gnome-shell": {"installed": "47~26.04~bbbbbbb"}})
-    assert "names 2 packages and does not say which one" in render.index(two)
+    assert "names 2 packages and does not say which one" in _run_table(two)
 
     missing = _store(tmp_path, build=_build(found_version=""), versions={"cosmic-settings": {"installed": ""}})
-    assert "version block reports no installed cosmic-settings" in render.index(missing)
+    assert "version block reports no installed cosmic-settings" in _run_table(missing)
 
 
 def test_a_version_with_no_commit_tail_says_the_commit_was_never_checked(tmp_path):
@@ -156,16 +210,16 @@ def test_a_version_with_no_commit_tail_says_the_commit_was_never_checked(tmp_pat
     build identified more exactly than it is.
     """
     tailless = "1.12.0~1798469446~26.04"
-    html = render.index(_store(tmp_path, build=_build(version=tailless, commit=""), machine=FACTS))
-    assert tailless in html
-    assert "no commit tail in this version, so the commit was never checked" in html
-    assert "commit <code>" not in html, "the row invents no commit"
+    table = _run_table(_store(tmp_path, build=_build(version=tailless, commit=""), machine=FACTS))
+    assert tailless in table
+    assert "no commit tail in this version, so the commit was never checked" in table
+    assert "commit <code>" not in table, "the row invents no commit"
 
 
 def test_a_matched_build_still_names_its_commit(tmp_path):
     """The positive case, so the sentence above cannot quietly become the only one rendered."""
-    html = render.index(_store(tmp_path, build=_build(), machine=FACTS))
-    assert f"commit <code>081599f</code>" in html
+    table = _run_table(_store(tmp_path, build=_build(), machine=FACTS))
+    assert f"commit <code>081599f</code>" in table
 
 
 # ---------------------------------------------------------------- the machine cell
@@ -177,10 +231,10 @@ def test_the_machine_is_named_by_the_model_the_box_reported(tmp_path):
     that told them apart, and it names a cable rather than a machine.  Compared inside the cell: the address also
     appears in the build cell's URL, and a whole-page comparison would pass for a reason unrelated to the label.
     """
-    html = render.index(_store(tmp_path, build=_build(), machine=FACTS))
-    assert "<b>bonw16</b>" in html
-    start = html.index("<b>bonw16</b>")
-    cell = html[start:html.index("</td>", start)]
+    table = _run_table(_store(tmp_path, build=_build(), machine=FACTS))
+    assert "<b>bonw16</b>" in table
+    start = table.index("<b>bonw16</b>")
+    cell = table[start:table.index("</td>", start)]
     assert BOX in cell, "the address is still on the row, under the model that names the machine"
     assert "Bonobo WS" in cell
 
@@ -192,18 +246,22 @@ def test_a_box_the_hub_asked_later_shows_that_ask_and_says_it_was_not_this_run(t
     """
     store = _store(tmp_path)
     store.save_machine(BOX, {"host": BOX, **FACTS, "collected": "2026-12-30T09:00:00+0000"})
-    html = render.index(store)
-    assert "<b>bonw16</b>" in html
-    assert "not by this run" in html and "2026-12-30" in html
+    table = _run_table(store)
+    assert "<b>bonw16</b>" in table
+    assert "not by this run" in table and "2026-12-30" in table
+    # The same cell on the page about that machine, where the ask is more likely to have happened: the caveat
+    # travels with the cell, not with the page.
+    box_page = render.box(store, BOX)
+    assert "asked 2026-12-30T09:00:00+0000, not by this run" in box_page
 
 
 def test_a_box_that_was_never_asked_shows_its_address_and_says_so(tmp_path):
     """Never infer a model from an address: there is no table of addresses to machines, and no guess is offered."""
-    html = render.index(_store(tmp_path))
-    assert f"<code>{BOX}</code>" in html
-    assert "model not recorded for this box" in html
+    table = _run_table(_store(tmp_path))
+    assert f"<code>{BOX}</code>" in table
+    assert "model not recorded for this box" in table
     for model in ("bonw16", "oryp14"):
-        assert model not in html, f"{model} appeared on a row for a box that never reported it"
+        assert model not in table, f"{model} appeared on a row for a box that never reported it"
 
 
 def test_the_boxes_page_labels_machines_by_model_and_says_how_to_ask(tmp_path):
@@ -275,10 +333,10 @@ def test_a_run_shows_both_of_its_counts_in_one_cell_each_still_labelled(tmp_path
     They were two columns until 2026-12-30; the page read as ten numbers in a row.  Folding the columns is a
     layout change only if both labels survive - a single number would be a claim about a unit nobody chose.
     """
-    html = render.index(_store(tmp_path, build=_build(), machine=FACTS))
-    assert "checklist items recorded" in html, "the checklist's own count, labelled"
-    assert "harness counts:" in html, "the harness's count of its own tests, labelled"
-    assert "808 outside this selection" in html, "deselected is a fact about the selection, never a result"
+    table = _run_table(_store(tmp_path, build=_build(), machine=FACTS))
+    assert "checklist items recorded" in table, "the checklist's own count, labelled"
+    assert "harness counts:" in table, "the harness's count of its own tests, labelled"
+    assert "808 outside this selection" in table, "deselected is a fact about the selection, never a result"
 
 
 def test_an_item_that_never_got_a_verdict_is_stated_even_though_the_tests_all_passed(tmp_path):
@@ -290,10 +348,9 @@ def test_an_item_that_never_got_a_verdict_is_stated_even_though_the_tests_all_pa
     manifest = json.loads(json.dumps(MANIFEST))
     manifest["tests"][8]["status"] = "unknown"
     manifest["summary"]["passed"] = 8
-    store = _store(tmp_path, build=_build(), machine=FACTS, manifest=manifest)
-    html = render.index(store)
-    assert "9 checklist items in the manifest, 1 without a pass or a fail" in html, html[html.find("<b>9</b>"):]
-    assert "not recorded" in html
+    table = _run_table(_store(tmp_path, build=_build(), machine=FACTS, manifest=manifest))
+    assert "9 checklist items in the manifest, 1 without a pass or a fail" in table, table[table.find("<b>9</b>"):]
+    assert "not recorded" in table
 
 
 def test_the_two_counts_say_why_they_do_not_add_up(tmp_path):
@@ -305,14 +362,13 @@ def test_the_two_counts_say_why_they_do_not_add_up(tmp_path):
     manifest = json.loads(json.dumps(MANIFEST))
     manifest["tests"] = [{"id": f"sound.item{number}", "status": "passed", "summary": "measured from machine state",
                           "evidence": []} for number in range(38)]
-    store = _store(tmp_path, build=_build(), machine=FACTS, manifest=manifest)
-    html = render.index(store)
-    assert "38</b> checklist items recorded" in html
-    assert "a checklist item can be settled by more than one test" in html
+    table = _run_table(_store(tmp_path, build=_build(), machine=FACTS, manifest=manifest))
+    assert "38</b> checklist items recorded" in table
+    assert "a checklist item can be settled by more than one test" in table
 
 
 def test_a_run_whose_bundle_never_arrived_still_counts_nothing_and_says_so(tmp_path):
     """The rule the old two-column layout carried, kept after the merge: zeros would be a lie."""
-    html = render.index(_store(tmp_path, manifest=None))
-    assert "no bundle collected, so no item was counted" in html
-    assert "0</span> passed" not in html
+    table = _run_table(_store(tmp_path, manifest=None))
+    assert "no bundle collected, so no item was counted" in table
+    assert "0</span> passed" not in table

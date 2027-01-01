@@ -27,10 +27,10 @@ from hub.store import Store, parse_version_commit
 from hub.theme import (CSS, SCRIPT, badge, banner, dot, esc, facts, page, progress, search_box, strip, table)
 
 # Re-exported so callers (and the pins in tests/) keep the one name for "the hub's HTML".
-__all__ = ["CSS", "SCRIPT", "badge", "banner", "dot", "esc", "facts", "index", "history", "items", "item",
-           "page", "progress", "run", "box", "boxes", "jobs", "resources", "manual_list", "manual_entry",
-           "config_page", "directory_listing", "strip", "search_box", "table", "verdict_badge", "selected",
-           "campaigns_home", "campaign_page", "campaign_answers", "campaign_export_markdown", "glossary_page"]
+__all__ = ["CSS", "SCRIPT", "badge", "banner", "dot", "esc", "facts", "history", "page", "progress", "run",
+           "box", "boxes", "manual_entry", "config_page", "directory_listing", "strip", "search_box", "table",
+           "verdict_badge", "selected", "campaigns_home", "campaign_page", "campaign_answers",
+           "campaign_export_markdown", "glossary_page"]
 
 #: The reprovision plans the hub offers in a form.  The authority on what a plan means and whether it is allowed
 #: is `harness.provision.immutable.PLAN_KINDS` on the box, which builds the commands from that box's own CLI
@@ -41,15 +41,15 @@ PROVISION_PLAN_KINDS = ("fresh-overlay", "switch", "reset")
 #: A run's row is only as good as its newest fact; these are the states that mean "still moving".
 LIVE_JOB_STATES = ("queued", "running", "recovering", "deploying")
 
-#: What "not a pass" means, in one place.  The dashboard counts items by this and the items page filters by it, so
+#: What "not a pass" means, in one place.  The checklist pages count by this and the box page lists by it, so
 #: the number on the front page and the list it links to cannot drift apart.  `skipped` belongs here: it is the
 #: harness recording that it declined to measure something, which is neither a pass nor a failure, and a count
 #: that silently left it out would make "N items are not a pass" a smaller claim than it looks.
 NOT_A_PASS = ("failed", "unknown", "error", "skipped")
 
 #: The hub's ladder, in one place, because "organize this hierarchically" needs a stated ladder rather than nine
-#: pages that each feel like the front door.  Every page's breadcrumbs are built from these levels, and the
-#: dashboard prints this sentence so the shape is written down somewhere a person can read it.
+#: pages that each feel like the front door.  Every page's breadcrumbs are built from these levels, and the front
+#: door prints the sentence so the shape is written down somewhere a person can read it.
 #:
 #: One rule per level, and one kind of thing per page: a page is a list of runs, or a list of checkboxes, or a
 #: list of files - never two of those at once.  That is the fix for "no one wants to dig through so much
@@ -71,23 +71,25 @@ LADDER = (
 
 
 def _ladder_html() -> str:
-    """The ladder, written out, so a reader learns the shape once and can then navigate by expectation."""
-    steps = " › ".join(f'<a href="{esc(href)}"><b>{esc(href)}</b></a> {esc(clause)}' for href, clause in LADDER)
-    return (f'<p class="note ladder">How this hub is arranged, top to bottom: {steps}.  Each page lists one kind '
-            'of thing; the search box in the header reaches any level from anywhere.</p>')
+    """The ladder, written out, so a reader learns the shape once and can then navigate by expectation.
+
+    Printed once, on the front door, as a collapsed note: the nav bar gives the five levels a person uses daily, and
+    this is the sentence that says what each level is a list of - the reason a click does not have to be explored.
+    """
+    steps = " › ".join(
+        # A rung whose path still contains a placeholder is a shape, not a destination: `/campaigns/<id>` would be a
+        # link that leads to a campaign that cannot exist, which is the kind of click that teaches a reader not to
+        # trust the page.  Those rungs are printed as the path they describe.
+        (f'<a href="{esc(href)}"><b>{esc(href)}</b></a> {esc(clause)}' if "<" not in href
+         else f'<code>{esc(href)}</code> {esc(clause)}')
+        for href, clause in LADDER)
+    return ('<details class=admin><summary>How this hub is arranged</summary>'
+            f'<p class="note ladder">Top to bottom: {steps}.  Each page lists one kind of thing, and the search box '
+            'in the header reaches any level from anywhere.</p></details>')
 
 
 def _crumbs(*entries: tuple[str | None, str]) -> tuple[tuple[str | None, str], ...]:
     """Breadcrumbs for a page.  `None` as the href means "this is where you are" and renders as plain text."""
-    return tuple(entries)
-
-
-def _run_crumbs(host: str, run_id: str, *tail: str) -> tuple[tuple[str | None, str], ...]:
-    """Dashboard › Runs › box › run › whatever page of the run you are on."""
-    entries: list[tuple[str | None, str]] = [("/", "Dashboard"), ("/history", "Runs"),
-                                             (f"/box/{esc(host)}", host), (f"/run/{esc(host)}/{esc(run_id)}", run_id)]
-    if tail:
-        entries.append((None, " › ".join(tail)))
     return tuple(entries)
 
 
@@ -242,7 +244,7 @@ def campaigns_home(store: Store, *, checklists: Path | None = None) -> str:
     body: list[str] = ['<p class=lede>Each campaign is one pull request: a candidate build, the release build it is '
                        'compared against, and the checkboxes both sides were asked about.  A campaign keeps every run '
                        'made against its branch, and the comparison is always against the newest of them.</p>']
-    body.append(f'<p class=action><a class=button href="/campaigns/new">New campaign</a> '
+    body.append(f'<p class=action><a class=button href="/campaigns#create-campaign">New campaign</a> '
                 '<span class=note>name the repo and branch; the checklist and both build versions come from that, '
                 'not from anything you type</span></p>')
     #: Live state has to reach the front door even when there are no campaigns to hang it on: a run in flight that no
@@ -298,13 +300,9 @@ def campaigns_home(store: Store, *, checklists: Path | None = None) -> str:
                 'what each one means, is on the campaign page and in the '
                 '<a href="/glossary">glossary</a>.</p>')
     body.append(campaign_new_form(store, checklists))
+    body.append(_ladder_html())
     return page("Campaigns", "".join(body), current="/campaigns",
                 refresh=30 if unclaimed else None, crumbs=((None, "Campaigns"),))
-
-
-def campaigns_home_prefill(store: Store, checklists: Path | None) -> list[dict[str, Any]]:
-    """The answers this page is built from, as one call the pins can also make."""
-    return campaign_answers(store, checklists)
 
 
 def _campaign_label(campaign: dict[str, Any]) -> str:
@@ -570,7 +568,8 @@ def campaign_page(store: Store, ident: str, *, checklists: Path | None = None, a
         body.append(_watcher_block(store, jobs))
     else:
         body.append('<p class=note>No run has been started from this campaign, so there is nothing in flight.</p>')
-    body.append(_campaign_run_form(ident, answer))
+    body.append(_hand_started_note())
+    body.append(_campaign_run_form(ident, answer, store.boxes()))
     events = campaign.get("events") or []
     if events:
         body.append('<ul class=timeline>' + "".join(
@@ -654,12 +653,78 @@ def _baseline_choices(store: Store, ident: str, answer: dict[str, Any]) -> str:
     return "".join(columns)
 
 
-def _campaign_run_form(ident: str, answer: dict[str, Any]) -> str:
+def _restart_note(suite: str) -> str:
+    """What has to restart before an installed build is the thing this run would measure.
+
+    This prose lived on `/start` until section 8 folded asking for a run into the campaign, and it moved with the
+    form rather than being dropped: the person choosing a box and a side is the person who needs to know that
+    installing a package and measuring it are two events.  The class, the reason and the witness all come out of
+    `hub/restarts.py`, which was measured on the lab boxes; a package that file has not measured is treated as
+    needing a reboot, because the failure mode this exists to prevent is a run whose verdicts come from the old
+    binary while the record names the new one.
+    """
+    from hub import builds
+    from hub import restarts as restart_rules
+
+    subject = builds.SUITE_SUBJECT.get(suite) or ""
+    packages = [subject] if subject else []
+    packages += [name for name in builds.context_for(suite) if name not in packages]
+    if not packages:
+        return ('<h4>What has to restart</h4><p class=note>No judged package is recorded for this checklist, so '
+                'the hub has nothing measured to say about what has to restart before a run of it means anything.</p>')
+    plan = restart_rules.plan(packages)
+    # The class is printed as a machine fact, not as a badge: the pages' badges are a closed vocabulary the glossary
+    # defines (verdicts, absences, comparisons, campaign and session states), and `launch` or `reboot` is a property
+    # of a package, not a claim about how a run went.  Colouring it would imply good or bad where there is only more
+    # or less work.
+    rows = [[f'<code>{esc(entry["package"])}</code>', f'<code>{esc(entry["class"])}</code>', esc(entry["because"]),
+             esc(entry["witness"]), esc(entry["source"])] for entry in plan["packages"]]
+    return ('<h4>What has to restart</h4>'
+            '<p class=note>Installing a build and measuring it are two events.  For these packages the hub\'s plan '
+            f'is <b>{esc(plan["restart"])}</b>: {esc(plan["restart_because"])}.  The hub witnesses that rather than '
+            'assuming it - <code>scripts/restart_effect.sh</code> reads the unit\'s MainPID and start timestamp, the '
+            'running process and the box\'s installed version - and a file mtime is never taken as proof that new '
+            'code is running.  A package <code>hub/restarts.py</code> has not measured counts as needing a reboot.</p>'
+            + table(["package", "class", "why", "what proves it", "how this was decided"], rows, compact=True))
+
+
+def _box_field(rows: list[dict[str, Any]]) -> str:
+    """The box this run will be asked of, suggested from the boxes the hub knows instead of typed from memory.
+
+    Measured while retiring `/start`: the campaign's run form took a free-text address and offered no answer to
+    "which machines are there", so the one control that asks for a run made a reader open another page first - and a
+    mistyped address is a job the hub refuses before it dials.  One field, with the known boxes attached to it as
+    suggestions: an address the hub has never configured stays typeable, because a machine it has collected from may
+    not be added yet, and two inputs with the same name on one page is the shape that makes a blank submission
+    silently remove a setting.
+    """
+    known = [str(row.get("host") or "") for row in rows if row.get("host")]
+    options = "".join(
+        f'<option value="{esc(str(row["host"]))}">'
+        f'{esc(str(row.get("model") or "model not recorded"))} · {esc(str(row.get("state") or "not added"))}</option>'
+        for row in rows if row.get("host"))
+    note = ('<p class=note>The hub dials addresses in the lab range only.  A box already running a suite answers '
+            'busy and the job is filed as a failure, so a second suite wants a different box - each box&#39;s page '
+            'lists what is in flight on it.</p>')
+    if not known:
+        note = ('<p class=note>No box is added to this hub yet, so nothing can be suggested here: add one from '
+                '<a href=/boxes>Boxes</a> and it will appear in this field.  The hub dials lab addresses only.</p>')
+    return ('<label>box <input name=host required list=campaign-boxes '
+            'placeholder="address in the lab range"></label>'
+            f'<datalist id=campaign-boxes>{options}</datalist>' + note)
+
+
+def _campaign_run_form(ident: str, answer: dict[str, Any], boxes: list[dict[str, Any]]) -> str:
     """Ask this campaign for a run on one side, and nothing else.
 
     The suite and the side are the campaign's business, so they are not in the form: what a person chooses here is the
     box, the login, and how long the password lives.  The password is posted to the hub and never written to a page or
     a record that outlives the job.
+
+    The two ticks came here with the form when the switch page was retired, and they are the only two ways this hub
+    changes a machine: `switch_build` moves the box onto the build the campaign declares, and `pair` asks for the
+    other side as a second job on the same box - issue #1 §5.2.4 says both same-box and different-box are supported,
+    so the choice stays a person's and the hub only carries out what was ticked.
     """
     sides = {"baseline": answer.get("baseline"), "candidate": answer.get("candidate")}
     missing = [side for side in ("baseline", "candidate") if not (sides[side] or {}).get("run_id")]
@@ -673,12 +738,30 @@ def _campaign_run_form(ident: str, answer: dict[str, Any]) -> str:
         + "".join(f'<option value={side}{" selected" if side == recommended else ""}>{side}</option>'
                   for side in ("candidate", "baseline"))
         + '</select></label>'
-        '<label>box <input name=host required placeholder="address in the lab range"></label>'
+        + _box_field(boxes) +
         '<label>user <input name=user value=system76></label>'
         '<label>sudo password <input name=password type=password autocomplete=off '
         'placeholder="kept for this job only"></label>'
         '<label>which tests <input name=tests placeholder="empty runs the whole suite"></label>'
-        '<button type=submit>Start the run</button></form></details>')
+        '<p class=note>The selection is handed to the harness <b>as written</b>: the hub does not expand, reorder or '
+        'sanity-check it, so a typo asks for tests that do not exist and the run comes back with nothing to say.</p>'
+        '<label class=checkbox><input type=checkbox name=switch_build value=1> move this box onto the build this '
+        'campaign declares for the side I chose</label>'
+        '<p class=note>That tick is the only way the hub changes a box\'s software for a run, and it is the '
+        'sanctioned answer to a refused run: without it, a box that is not on the declared build is refused before '
+        'anything is armed, and the job says how to move the box by hand.  With it, the hub installs the declared '
+        'build, re-checks the box\'s own <code>apt-cache policy</code> answer, and records the whole thing - the '
+        'command, its exit code, the version answers before and after, and what had to restart - on the job.  A '
+        'side with no declared build is never moved: there is nothing to move it to.</p>'
+        '<label class=checkbox><input type=checkbox name=pair value=both> then the other side, on this same '
+        'box</label>'
+        '<p class=note>A campaign asks for one side at a time, and this tick asks for the second as its own job after '
+        'this one closes out.  The follow-up carries the same box and the same box-switch tick, because a box left on '
+        'one side&#39;s build is not on the other&#39;s - and the follow-up&#39;s row says which job it was started '
+        'by, so a run nobody asked for by name cannot appear without a witness.  Two sides on two boxes is the other '
+        'option: leave this unticked and ask for the other side on the machine you want.</p>'
+        '<button type=submit>Start the run</button></form>'
+        + _restart_note(str(answer.get("suite") or "")) + '</details>')
 
 
 def compare_page(store: Store, *, baseline: str = "", candidate: str = "",
@@ -1016,7 +1099,7 @@ def campaign_new_form(store: Store, checklists: Path | None) -> str:
     baseline_options = ['<option value="">request a fresh baseline run on the current release version</option>']
     for suite in sorted(by_suite):
         baseline_options.append(f'<optgroup label="{esc(suite)}">{"".join(by_suite[suite])}</optgroup>')
-    return ('<details class=admin><summary>Start a campaign for a pull request</summary>'
+    return ('<details id=create-campaign class=admin><summary>Start a campaign for a pull request</summary>'
             '<p class=note>A campaign is one pull request: the repository and its branch. The package, the suite and '
             'the checklist all follow from the repository, and a branch that already has a campaign is the same '
             'campaign, not a new one.</p>'
@@ -1072,190 +1155,6 @@ def glossary_page() -> str:
 # ---------------------------------------------------------------------------------
 # dashboard
 # ---------------------------------------------------------------------------------
-
-def index(store: Store, *, checklists: Path | None = None) -> str:
-    """The front door, and it opens on the store rather than on the submit form.
-
-    The hub's purpose is to be asked "what has this rig proved, and where is the proof", so the first screen is
-    the store's own state - newest runs, what is running now, what last failed, what is waiting on a person.
-    The switch lives on its own page (`/start`), linked from the nav on every page: asked on 2026-12-30 whether the
-    form should move above the run history or off the page, a switch at the top of the page a person opens to read
-    is the worse answer, and a form at the bottom of a page that grows is found only by scrolling.  Every block here
-    is capped and says what it left out, because this page has to keep working when the store holds 20 checklists
-    and 200 runs rather than 2 and 3.  (`/history` deliberately has no form either: it is the record.)
-    """
-    runs = store.runs()
-    boxes = store.boxes()
-    jobs = store.jobs()
-    live = [job for job in jobs if str(job.get("state")) in LIVE_JOB_STATES]
-    open_manual = [entry for entry in store.manuals() if str(entry.get("state")) != "closed"]
-    attention = _items_needing_attention(store)
-
-    body: list[str] = []
-
-    # ---- what the store holds, in one line, each number labelled with what it counted
-    passed_runs = sum(1 for meta in runs if _verdict_of(meta) == "passed")
-    failed_runs = sum(1 for meta in runs if _verdict_of(meta) == "failed")
-    directory = checklist_dir(store, checklists)
-    rows_by_suite = _coverage_rows(store, directory)
-    settled = sum(1 for _, _, rows in rows_by_suite for row in rows if row.get("verdict"))
-    not_pass = sum(1 for _, _, rows in rows_by_suite for row in rows if row.get("verdict") in NOT_A_PASS)
-    checkboxes = sum(len(rows) for _, _, rows in rows_by_suite)
-    body.append('<div class=cards>')
-    body.append(_metric(f'{settled}/{checkboxes}' if checkboxes else "none", "checklist items with a verdict"))
-    body.append(_metric(not_pass, "of those, not a pass"))
-    body.append(_metric(len(runs), "runs collected"))
-    body.append(_metric(f'{len(boxes)}', "boxes reporting"))
-    body.append('</div>')
-    if rows_by_suite:
-        body.append(
-            f'<p class=note>The checklist is the contract, so its numbers come first: {checkboxes} checkboxes across '
-            f'{len(rows_by_suite)} suite(s), {settled} of them with a verdict recorded, {not_pass} of those verdicts '
-            f'not a pass, and {checkboxes - settled} with none.  '
-            f'<b>A checkbox with no verdict is not a failed checkbox</b>: the kinds of absence are counted apart at '
-            f'<a href=/checklist>Checklists</a>, a nav-bar link on every page, and the A/B pairing is at '
-            f'<a href=/coverage>Coverage</a>.</p>')
-    body.append(
-        f'<p class=note>{len(runs)} collected run(s) below: {passed_runs} ended passed and {failed_runs} ended '
-        'failed; the rest are <span class=mono>unknown</span> because their bundle never arrived or never '
-        'finalised. A run that was never collected is not a run that passed.</p>')
-
-    # ---- in flight
-    if live:
-        body.append("<h2>In flight</h2>")
-        rows = [[badge(job.get("state")),
-                 f'<a href="/jobs">{esc(job.get("id"))}</a>',
-                 f'<code>{esc(job.get("host"))}</code>',
-                 esc(job.get("suite")),
-                 _when(job.get("started") or job.get("created")),
-                 f'<span class=note>{esc((job.get("note") or "")[:120])}</span>'] for job in live]
-        body.append(table(["state", "job", "box", "suite", "started", "latest step"], rows))
-        body.append('<p class=note>The Jobs page refreshes itself while a job is in flight; this one does not, so '
-                    'a job that started after this page was rendered is not shown as finished.</p>')
-
-    # ---- the checklist is not a block on this page.  Asked on 2026-12-30: "the checklist block just doesn't belong
-    # on the dashboard, we have a checklist link in the navigation menu at the top".  Two suites read fine and 20
-    # would not, and the nav bar reaches the real thing from every page without scrolling.  What stays is the
-    # contract's two numbers in the strip above - a count is not a block - and the link.
-    if not rows_by_suite:
-        body.append(banner("No checklist manifests in this hub's tree",
-                           "The hub reads checklists/&lt;suite&gt;.json from its own checkout. Without them nothing "
-                           "here is measured against a checklist - a fact about the hub's files, not about whether "
-                           "the project has a checklist."))
-
-    # ---- runs: what this dashboard is for.  A row is a brief summary - when it ran, how long the record says it
-    # took, what it counted - and the run page holds the detail.  The item-by-item view of the same store is
-    # `/items` and `/checklist/<suite>`.
-    body.append("<h2>Runs</h2>")
-    body.append(_dashboard_run_rows(runs[:DASHBOARD_RUNS], known_machines=store.all_machines()))
-    shown = min(DASHBOARD_RUNS, len(runs))
-    not_passed = [meta for meta in runs if _verdict_of(meta) != "passed"]
-    body.append(
-        f'<p class=note>Showing the newest {shown} of {len(runs)} collected runs.  {len(not_passed)} of all '
-        f'{len(runs)} runs are not a <span class=mono>passed</span> record - including the ones whose bundle '
-        f'never arrived - and are <a href="/history?verdict=unknown">filterable on the runs page</a>.  A run\'s '
-        'counts are only what its own selection could reach: a run that recorded 9 checklist items says nothing '
-        'about the rest of the checklist, and a run that was never collected has no counts to show.</p>')
-    if attention:
-        body.append(f'<p class=note>{len(attention)} test item(s) have a most recent verdict that is not a pass.  '
-                    'That list, with the files behind each verdict, is on '
-                    '<a href="/items?verdict=not-passed">the items page</a>; an item with no verdict at all is '
-                    'not in it, because no verdict is not a verdict of bad.</p>')
-    else:
-        body.append('<p class=note>No test item\'s most recent verdict is a failure - a statement about this '
-                    'store, which holds no failed verdict right now.  Item history is on <a href=/items>the items '
-                    'page</a>.</p>')
-    body.append('<p class=note>This page does not push: nothing here talks to a box, and the footer says when the '
-                'store was read. A page that quietly refreshed would make an old snapshot look like a current '
-                'one.</p>')
-
-    # ---- boxes
-    body.append("<h2>Boxes</h2>")
-    rows = []
-    for row in boxes:
-        rows.append([_box_label(row),
-                     f'<span class=n>{esc(row["runs"])}</span>',
-                     badge(row.get("last_status")),
-                     _when(row.get("last")),
-                     f'<span class=n>{esc(row.get("passed", 0))}</span>',
-                     f'<span class=n>{esc(row.get("failed", 0))}</span>',
-                     f'<span class=n>{esc(row.get("unknown", 0))}</span>'])
-    body.append(table(["box", "#runs", "last run", "last run started", "#passed", "#failed", "#not recorded"],
-                      rows, empty="no runs have been collected yet"))
-
-    # ---- waiting on a person
-    if open_manual:
-        body.append("<h2>Manual runs left open</h2>")
-        rows = [[f'<a href="/manual/{esc(entry.get("id"))}">{esc(entry.get("id"))}</a>',
-                 f'<code>{esc(entry.get("box"))}</code>', esc(entry.get("operator")),
-                 _when(entry.get("started")), f'{len(entry.get("items") or [])} items recorded',
-                 badge(entry.get("state"))] for entry in open_manual]
-        body.append(table(["entry", "box", "operator", "started", "items", "state"], rows))
-        body.append('<p class=note>A manual entry is a person\'s record of something the harness cannot observe '
-                    'by itself - a touchpad gesture, for example. It is never shown as a harness verdict.</p>')
-
-    # ---- the store's own condition
-    body.append("<h2>The hub's own state</h2>")
-    config = store.load_config()
-    body.append(facts([
-        ("settings", ("unreadable - the hub will not run a job until it can read them"
-                      if config.get("_unreadable") else
-                      ("saved" if config else "not configured: boxes keep their own config.json"))),
-        ("hosts with their own settings", esc(", ".join(_host_names(config)) or "none - universal defaults only")),
-        ("jobs", f'{len(jobs)} recorded, {len(live)} in flight'),
-        ("resources", f'{len(store.resources())} files served to boxes'),
-        ("open manual entries", esc(len(open_manual))),
-    ]))
-
-    # ---- where the switch lives now: a link, not the form.  Asked on 2026-12-30: "starting a run either deserves
-    # its own page with a link to it higher up so it doesn't need to be scrolled for, or the form needs to be above
-    # the run history".  Above the history is the option that makes the dashboard worse - a switch at the top of the
-    # page a person opens to read - so the form leaves this page entirely and the nav carries it.
-    body.append('<p class=action><a class=button href="/start">start a run</a> '
-                '<span class=note>the switch is its own page, one click from the nav bar on every page.  Nothing on '
-                'this page starts anything: the dashboard is for reading, and a page that is both a record and a '
-                'switch makes it easy to start a run while meaning to read one.</span></p>')
-    return page("Test results", "\n".join(body), current="/",
-                subtitle="Every verdict the harness has recorded from machine state, with the files behind it.")
-
-
-def start(store: Store) -> str:
-    """The switch: ask the hub for a run, on its own page, reachable from the nav without scrolling.
-
-    Moved off the dashboard on 2026-12-30 for the reason the request gave - a form at the bottom of a long page is
-    found by scrolling, and a form jammed above the run history turns the reading page into a control panel.  What
-    travels with it is the reference prose about what a job does to a box: rungs, restarts, overlays.  It is the
-    material for the decision the form asks for, and it had no business on a dashboard at all.
-
-    The page also says what is already in flight, because starting a second run on a box that is busy is the most
-    common way to waste ten minutes: `deploy.sh` refuses a busy box, and the hub files that refusal, so a person
-    who did not know the box was busy gets a failed job instead of a run.
-    """
-    jobs = store.jobs()
-    live = [job for job in jobs if str(job.get("state")) in LIVE_JOB_STATES]
-    body: list[str] = []
-    if live:
-        rows = [[badge(job.get("state")),
-                 f'<a href="/jobs">{esc(job.get("id"))}</a>',
-                 f'<code>{esc(job.get("host"))}</code>',
-                 esc(job.get("suite")),
-                 _elapsed_cell(job)] for job in live]
-        body.append(table(["state", "job", "box", "suite", "so far"], rows))
-        body.append('<p class=note>These are in flight now.  A box that is already running a suite refuses a new '
-                    'deploy - <code>deploy.sh</code> answers busy and the hub files that as a failed job, not as a '
-                    'run - so start a second suite on a <b>different box</b>, or wait.  Live progress is on '
-                    '<a href=/running>Running now</a>.</p>')
-    else:
-        body.append('<p class=note>Nothing is in flight, so no box is busy.  Live progress for whatever you start '
-                    'appears on <a href=/running>Running now</a>.</p>')
-    body.append(_submit_form(store, store.boxes()))
-    body.append('<p class=note>Started here, a job is queued and a worker takes it: the hub does not talk to a box '
-                'while you are filling this in.  What the job then does is recorded step by step on '
-                '<a href=/jobs>Jobs</a>, and every run it produces is on <a href=/history>Runs</a>.</p>')
-    return page("Start a run", "\n".join(body), current="/start",
-                crumbs=_crumbs(("/", "Dashboard"), (None, "Start a run")),
-                subtitle="One suite, one box, one side of the A/B pair - and the hub checks the build before it arms.")
-
 
 def checklist_dir(store: Store, override: Path | None = None) -> Path:
     """Where the manifests live: the hub's own checkout, because a checklist is code-adjacent - it changes in the
@@ -1530,7 +1429,8 @@ def checklist_page(store: Store, *, checklists: Path | None = None, suite: str =
                     'is written as a sentence and carries its state and a detail page.  <b>A checkbox with no '
                     'verdict is not a failed checkbox</b>, and the last two columns count two different kinds of '
                     'absence - nothing recorded yet, and a person\'s judgement by decision.  What each item is '
-                    'covered by, on which side of the A/B pair, is on <a href=/coverage>Coverage</a>.</p>')
+                    'covered by, and on which side of which pair it was measured, is on each campaign&#39;s '
+                    'comparison table: <a href=/campaigns>the campaigns</a>.</p>')
         broken = [(name, checklist.join_faults(manifest)) for name, manifest, _ in rows_by_suite]
         broken = [(name, faults) for name, faults in broken if faults]
         if broken:
@@ -1578,8 +1478,9 @@ def checklist_page(store: Store, *, checklists: Path | None = None, suite: str =
         body.append(_checklist_summary(rows))
         body.append(_checklist_table(rows, name))
         body.append(f'<p class=note>The mode of each item (automated, manual, needs a stand-in, not automated) '
-                    f'and the decision prose behind it are on '
-                    f'<a href="/coverage">the coverage page</a>, which also shows both sides of the A/B pair.</p>')
+                    f'and the decision prose behind it are on the item&#39;s own page; where the two sides of a '
+                    f'pair were measured, checkbox by checkbox, is on '
+                    f'<a href="/campaigns">a campaign&#39;s comparison</a>.</p>')
     if suite:
         body.append('<p class=note><a href=/checklist>every suite</a></p>')
     return page("Checklist", "\n".join(body), current="/checklist",
@@ -1599,182 +1500,6 @@ def _resource_base(store: Store) -> str:
     from hub import config as hubconfig
 
     return str(hubconfig.dig(store.load_config(), "resources.base_url") or "")
-
-
-def export_page(store: Store, suite: str, *, checklists: Path | None = None) -> str:
-    """The QA export, on screen: the upstream checklist with its marks, every line linked to its evidence.
-
-    This is the page a person opens when the question is "can this build go out?" - not a table of runs, not a
-    dashboard, but the contract itself, marked.  The order, headings and wording are upstream's, so a reviewer
-    recognises the checklist; what the hub adds is the box, the reason beside an empty one, and a link to the
-    evidence behind each line.
-
-    The two builds are named above the list as **versions with commit tails**, because a branch name is a label that
-    moves while a version names one set of bytes.  Nothing here is a verdict the store did not record: an empty box
-    always carries its reason, and the reasons keep apart "no test covers this", "no verdict recorded", "only one
-    build measured", "not comparable", and "this is a regression".
-
-    Lines this project added to the checklist appear last, in a group headed "Additions this project makes", with the
-    additions digest in the facts above them.  They are marked by exactly the same rules - they are not a softer
-    tier of claim - and they are kept out of upstream's sections so nobody reads one as the vendor's box.
-    """
-    from hub import builds, checklist, qareport
-
-    directory = checklist_dir(store, checklists)
-    manifest = checklist.load_manifest(directory, suite)
-    if manifest.get("_unreadable"):
-        return page("QA export", banner("This suite's manifest could not be read", str(manifest["_unreadable"])),
-                    current="/export")
-    report = qareport.summary(store, suite, manifest)
-    body = [f'<p class=lede>{report["proven"]} of {report["total"]} checkboxes are proven on this pair. '
-            'An empty box always says why.</p>']
-    facts = [f'<dt>{esc(builds.SIDE_LABEL[side])}</dt><dd>{esc(qareport.side_label(report["sides"][side], suite))}</dd>'
-             for side in builds.SIDES]
-    facts.append(f'<dt>checklist document</dt><dd><code>{esc(report["document_sha256"])}</code> — '
-                 f'<a href="{esc(report["blob"])}">{esc(report["blob"])}</a></dd>')
-    if report["additions_sha256"]:
-        facts.append(f'<dt>our additions</dt><dd>{report["ours"]} line(s), marked in their own section below — '
-                     f'<code>{esc(report["additions_sha256"])}</code></dd>')
-    body.append("<dl class=facts>" + "".join(facts) + "</dl>")
-    if report["regressions"]:
-        body.append(banner(f"{len(report['regressions'])} regression(s) on this pair",
-                           "Passed on the baseline, failed on the candidate: "
-                           + ", ".join(f'line {esc(str(row["n"]))} ({esc(row["checkbox"])})'
-                                       for row in report["regressions"])))
-    body.append(f'<p class=note>Plain text for a pull request: <a href="/export/{esc(suite)}.md">'
-                f'{esc(suite)}-checklist.md</a> — the same marks, reasons and links in markdown.</p>')
-    body.append(_export_list(suite, report, root=directory.parent, base=""))
-    body.append('<p class=note>Every mark comes from a recorded verdict joined to a build the box itself confirmed. '
-                'A line whose only evidence is a person&#39;s manual verdict is linked and left unchecked, because a '
-                'manual entry here carries no build attribution. A parent line is marked from its sub-items, and the '
-                'line says so.</p>')
-    body.append('<p class=note>The links above are relative, because you are already on this hub. The markdown file '
-                'uses absolute links, because a pull request is not.</p>')
-    return page(f"QA export · {suite}", "\n".join(body), current="/export",
-                crumbs=_crumbs(("/", "Dashboard"), ("/export", "QA exports"), (None, suite)),
-                subtitle="The upstream checklist, marked from this store's evidence, with a link behind each line.")
-
-
-def _export_list(suite: str, report: dict[str, Any], *, root: Path, base: str = "") -> str:
-    """The marked checklist itself, as an outline that keeps upstream's own nesting.
-
-    Each line is three rows of type, not one long sentence: the claim at reading size, then why it is or is not
-    proven, then the links.  Inline made a 36-line checklist read as one 760-word paragraph, and a reviewer
-    scanning for the unchecked ones could not find them.
-
-    The lines this project added (`docs/additions/<suite>.md`) are listed after upstream's, in a group labelled as
-    ours.  They are not spliced into upstream's sections: the page, like the markdown export, has to keep the
-    vendor's contract and our claims apart, or a reviewer reads one of ours as a box Pop!_OS wrote.
-    """
-    from hub import checklist_doc, qareport
-
-    _document, lines = checklist_doc.load(suite, root)
-    by_n = {int(row["n"]): row for row in report["rows"]}
-
-    def item(line, row_n: int) -> str:
-        mark, note, rule = report["states"].get(row_n, (" ", "", ""))
-        row = by_n.get(row_n)
-        links = qareport.evidence_links(row, suite, base=base) if row else []
-        parts = [f'<li class="qa{" qachecked" if mark == "x" else ""}" '
-                 f'style="margin-left:{line.depth * 20}px">',
-                 f'<span class=qamark>{"☑" if mark == "x" else "☐"}</span>'
-                 f'<span class=qatext>{esc(line.text)}</span>']
-        if note or rule not in ("pair rule", "no coverage"):
-            reason = esc(note) + (f' <i>· {esc(rule)}</i>' if rule not in ("pair rule", "no coverage") else "")
-            parts.append(f'<span class=qareason>{reason}</span>')
-        if links:
-            parts.append('<span class=qalinks>' + " · ".join(_as_anchor(link) for link in links) + "</span>")
-        parts.append("</li>")
-        return "".join(parts)
-
-    out: list[str] = []
-    heading_shown, open_group = "", False
-    for line in lines:
-        heading = f"{line.section} › {line.subsection}" if line.subsection else line.section
-        if line.depth == 0 and heading != heading_shown:
-            if open_group:
-                out.append("</ul></div>")
-            heading_shown, open_group = heading, True
-            out.append(f'<div class=qagroup><h3>{esc(heading)}</h3><ul class="qa-list">')
-        out.append(item(line, line.n))
-    _additions_document, addition_lines = checklist_doc.load_additions(suite, root)
-    if addition_lines:
-        if open_group:
-            out.append("</ul></div>")
-        out.append('<div class=qagroup><h3>Additions this project makes</h3>'
-                   '<p class=note>Not upstream&#39;s boxes: claims this project&#39;s tests settle that '
-                   f'<code>TESTING.md</code> never asks, from <code>docs/additions/{esc(suite)}.md</code>. '
-                   'Same marks, same join rule, and their own digest in the header above.</p><ul class=qa-list>')
-        offset = len(lines)  # the manifest numbers our lines after upstream's, in the same order
-        for line in addition_lines:
-            out.append(item(line, offset + line.n))
-        out.append("</ul></div>")
-    return "".join(out)
-
-
-def _as_anchor(link: str) -> str:
-    """One markdown link from the export, as a real anchor: the export and the page state the same facts."""
-    match = re.match(r"\[(.*)\]\((.*)\)", link)
-    if not match:
-        return f"<code>{esc(link)}</code>"
-    label, href = match.group(1), match.group(2)
-    return f'<a href="{esc(href)}">{esc(label.replace("`", ""))}</a>'
-
-
-def export_index(store: Store, *, checklists: Path | None = None) -> str:
-    """Every QA export this hub can produce, with what each one settles.
-
-    One row per suite, because a release decision is made per package.  The two build columns say whether the pair
-    behind a row has actually been measured: "not measured" means the hub declared that side and never ran a verified
-    run on it, which is not a bad result - it is the absence of one, and it is printed that way.
-    """
-    from hub import checklist, qareport
-
-    directory = checklist_dir(store, checklists)
-    rows = []
-    for suite in checklist_suites(directory):
-        manifest = checklist.load_manifest(directory, suite)
-        if manifest.get("_unreadable"):
-            rows.append([f"<code>{esc(suite)}</code>", "—", "—", manifest["_unreadable"], "—", "—"])
-            continue
-        report = qareport.summary(store, suite, manifest)
-        rows.append([f'<a href="/export/{esc(suite)}"><b>{esc(suite)}</b></a>',
-                     f'{report["proven"]} of {report["total"]}',
-                     f'<b class="{"bad" if report["regressions"] else "note"}">{len(report["regressions"])}</b>',
-                     esc(qareport.side_label(report["sides"]["baseline"], suite)),
-                     esc(qareport.side_label(report["sides"]["candidate"], suite)),
-                     f'<a href="/export/{esc(suite)}.md">markdown</a>'])
-    if not rows:
-        return page("QA exports", banner(
-            "No checklist manifests in this hub's tree",
-            "The hub reads <code>checklists/&lt;suite&gt;.json</code> from its own checkout, and an export is that "
-            "checklist marked with this store's verdicts. With no manifest there is nothing to mark - which is a "
-            "statement about the hub's files, not about whether the project has a checklist."), current="/export")
-    body = [table(["suite", "proven", "regressions", "baseline (A) build", "candidate (B) build", ""], rows,
-                  compact=True),
-            '<p class=note>Both build columns name the <b>version the box reported</b> and its commit tail, because a '
-            'branch name is a label that moves while a version names one set of bytes.  "proven" counts checkboxes '
-            'the pair rule settled - it is not a percentage of success, and an unchecked box is not necessarily a '
-            'failure.</p>']
-    return page("QA exports", "\n".join(body), current="/export",
-                crumbs=_crumbs(("/", "Dashboard"), (None, "QA exports")),
-                subtitle="One export per suite: the upstream checklist, marked from the hub's evidence.")
-
-
-def report_markdown(store: Store, suite: str, *, checklists: Path | None = None) -> str | None:
-    """The export as plain markdown: what gets pasted into a pull request description.
-
-    The same call that draws the page, so the file and the page cannot disagree about a mark or a link.  Returns
-    `None` when the suite has no readable manifest, and the route turns that into an on-screen reason rather than a
-    bare 404: "which file is missing, in which directory" is the useful thing to say.
-    """
-    from hub import checklist, qareport
-
-    directory = checklist_dir(store, checklists)
-    manifest = checklist.load_manifest(directory, suite)
-    if manifest.get("_unreadable"):
-        return None
-    return qareport.export(store, suite, manifest, base=_resource_base(store), root=directory.parent)
 
 
 def run_report_markdown(store: Store, host: str, run_id: str, *,
@@ -1864,8 +1589,7 @@ def checklist_item(store: Store, suite: str, number: str, *, checklists: Path | 
                 rows_out.append([f'<code>{esc(name)}</code>', badge(entry.get("verdict")),
                                  f'<a href="/run/{esc(host)}/{esc(run_id)}">{esc(run_id)}</a>',
                                  f'<code>{esc(host)}</code>', _when(entry.get("started")),
-                                 '<span class=note>' + esc("no build attributed") + '</span>'
-                                 if not entry.get("side") else f'<span class=mono>{esc(entry["side"])}</span>',
+                                 _build_claim(entry),
                                  " ".join(f'<a href="{_bundle_root(host, run_id)}/{esc(str(path))}">'
                                           f'{esc(str(path).rsplit("/", 1)[-1])}</a>'
                                           for path in (entry.get("paths") or [])[:6])
@@ -1887,129 +1611,10 @@ def checklist_item(store: Store, suite: str, number: str, *, checklists: Path | 
                            for record in hand]))
         body.append('<p class=note>A manual record is a person\'s account of something the harness cannot observe. '
                     'It never becomes a harness verdict.</p>')
-    body.append(f'<p class=note><a href=/checklist>the checklist</a> · <a href=/coverage>coverage and the A/B '
-                f'pair</a> · <a href=/history>every run</a></p>')
+    body.append(f'<p class=note><a href=/checklist>the checklist</a> · <a href=/campaigns>the campaigns that '
+                f'measure these boxes</a> · <a href=/history>every run</a></p>')
     return page(f"{suite} item {number}", "\n".join(body), current="/checklist",
                 subtitle=esc(row.get("friendly") or wanted.get("checkbox") or ""))
-
-
-def coverage(store: Store, *, checklists: Path | None = None) -> str:
-    """Every checklist item, its mode, the test that covers it, and the verdict the harness recorded.
-
-    This is the page that makes a run report mean something: it answers "what does the checklist still not
-    settle" rather than "how many items passed".  Three kinds of absence are kept apart because they are three
-    different facts - no test covers the item, a test exists but this store holds no verdict for it, and the item
-    is a person's check with a manual entry beside it.
-    """
-    from hub import checklist
-
-    body: list[str] = []
-    directory = checklist_dir(store, checklists)
-    rows_by_suite = _coverage_rows(store, directory)
-    if not rows_by_suite:
-        body.append(banner("No checklist manifests in this hub's tree",
-                           "The hub reads checklists/<suite>.json from its own checkout. Without them the "
-                           "coverage page has nothing to report - which is a statement about the hub's files, "
-                           "not about whether the project has a checklist."))
-        return page("Coverage", "\n".join(body), current="/coverage")
-
-    for suite, manifest, rows in rows_by_suite:
-        body.append(f"<h2>{esc(suite)}</h2>")
-        if manifest.get("_unreadable"):
-            body.append(banner("This suite's manifest could not be read", str(manifest["_unreadable"])))
-            continue
-        # Which checkbox is settled by which item id is declared by the test that covers it (`CHECKLIST` in the
-        # module, joined by `scripts/checklist_join.py`), and a join that has drifted makes the tallies below wrong
-        # in a direction the page cannot see: a wired checkbox counted as uncovered, or an id no test file contains
-        # counted as covered.  The generator refuses to write such a manifest, so anything reaching this page came
-        # from a hand edit or an older checkout - and the page says so rather than printing the number.
-        join_faults = checklist.join_faults(manifest)
-        if join_faults:
-            body.append(banner("This suite's coverage join is not accountable",
-                               "This manifest has gaps nobody can vouch for, so the counts on this page are not "
-                               "trustworthy: " + "<br>".join(esc(fault) for fault in join_faults)
-                               + ".  Regenerate with <code>python3 scripts/checklist_join.py</code> - it fails "
-                                 "rather than writing a manifest whose coverage it cannot account for."))
-        plans = (manifest.get("join_gaps") or {}).get("lines_without_coverage") or []
-        if plans:
-            body.append(banner("Not on the harness yet",
-                               f"{len(plans)} of this suite's checkboxes have no test that settles them. Each one "
-                               "says on its row why, and what would settle it; that is coverage to write, not a "
-                               "result about the software under test.", info=True))
-        tally = checklist.counts(rows)
-        body.append(strip({}, extra={
-            "checklist items": tally["checklist items"],
-            "automated": tally["automated"],
-            "manual by decision": tally["manual"],
-            "checked with a stand-in app": tally["user-stand-in"],
-            "not automated yet": tally["not-automated"],
-            "mode not stated": tally["unknown"],
-            "with a recorded verdict": tally["with a verdict"],
-            "latest verdict passed": tally["passed"],
-            "latest verdict failed": tally["failed"],
-            "paired on both builds": tally["paired on both builds"],
-            "one build only": tally["baseline (A) only"] + tally["candidate (B) only"],
-            "not attributed to a build": tally["not attributed to a build"],
-        }))
-        body.append(f'<p class=note>Source: <code>{esc(manifest.get("source"))}</code>, parsed from '
-                    f'<code>{esc(manifest.get("parsed_from"))}</code>. The item text is the document&#39;s own; '
-                    'the '
-                    'modes and the item-to-id mapping are reviewed decisions in <code>checklists/</code>.</p>')
-        body.append(search_box(placeholder="filter by item, mode or section"))
-        rows_html = []
-        for row in rows:
-            evidence = ""
-            if row.get("run_id"):
-                root = _bundle_root(str(row.get("host")), str(row.get("run_id")))
-                evidence = (f'<a href="/run/{esc(row["host"])}/{esc(row["run_id"])}">run</a>'
-                            + "".join(f'<a href="{root}/{esc(path)}">{esc(path.rsplit("/", 1)[-1])}</a>'
-                                      for path in (row.get("paths") or [])[:4]))
-            manual = "".join(f'<a href="/manual/{esc(record["entry"])}">{esc(record["verdict"] or "open")}</a>'
-                             for record in (row.get("manual") or [])[:3])
-            test = (f'<a href="/item?name={esc(row["item_ids"][0])}"><code>{esc(row["test"])}</code></a>'
-                    if row.get("test") and row.get("item_ids") else
-                    (f'<code>{esc(row["test"])}</code>' if row.get("test") else
-                     '<span class=note>no test covers this item</span>'))
-            rows_html.append([
-                f'<span class=mono>{esc(row.get("n"))}</span>',
-                badge(row.get("verdict")) if row.get("verdict") else
-                '<span class=note>no verdict recorded</span>',
-                _side_cell((row.get("sides") or {}).get("baseline"),
-                           unverified=bool((row.get("sides") or {}).get("unattributed"))),
-                _side_cell((row.get("sides") or {}).get("candidate"),
-                           unverified=bool((row.get("sides") or {}).get("unattributed"))),
-                f'<span class=chip>{esc(row["mode"])}</span>',
-                f'<b>{esc(row["checkbox"])}</b>'
-                + (f'<div class=note>{esc(row["section"])}</div>' if row.get("section") else "")
-                + (f'<div class=note>decision ({esc(row.get("decided"))}): {esc(row["decision"])}</div>'
-                   if row.get("decision") else "")
-                + (f'<div class=note>needs: {esc(row["needs"])}</div>' if row.get("needs") and
-                   row["mode"] != "automated" else ""),
-                test,
-                ((f'<span class=note>{esc(", ".join(row["item_ids"]))}</span>' if row.get("item_ids") else "")
-                 + (f'<span class=note>manual join key: {esc(", ".join(row["manual_ids"]))}</span>'
-                    if row.get("manual_ids") else "")),
-                f'<span class=evid>{evidence or '<span class=note>nothing collected</span>'}</span>',
-                manual])
-        body.append(table(["#", "latest verdict", "A · baseline", "B · candidate", "mode",
-                           "the checklist asks", "test", "bundle ids", "evidence", "manual entry"],
-                          rows_html, compact=True))
-        body.append(f'<p class=note>{tally["checklist items"]} items listed, which is the whole checklist for '
-                    f'this suite: no row is hidden and no row is invented. A "no verdict recorded" cell means this '
-                    'store holds no collected bundle that recorded that id - it does not mean the item passed or '
-                    'failed.  In the two build columns, "none" means no verdict here was verified against that '
-                    'declared build, and "no verified build" means a verdict exists but the run that made it never '
-                    'proved which build it was taken on.</p>')
-    return page("Coverage", "\n".join(body), current="/coverage",
-                subtitle="The upstream checklists, this project's coverage of each item, and the verdicts on record.")
-
-
-#: How many runs the front page lists before it says "and N more, on the page that lists them".  Asked on
-#: 2026-12-30: "it's fine at the start where we've so far only got 2 but what about when there are 20 or more?"  A
-#: dashboard that grows with the store stops being a dashboard, so the front page caps its list - and always states
-#: how many it left out, so a capped page never reads as the whole store.  The checklist block is gone rather than
-#: capped: the nav bar reaches it from every page, so a copy here would only grow.  See `index`.
-DASHBOARD_RUNS = 12
 
 
 def _build_chip(build: Any) -> str:
@@ -2244,7 +1849,8 @@ def _package_state(store: Store, host: str, meta: dict[str, Any]) -> str:
                            f'{len(other_versions)} other version{"s" if len(other_versions) != 1 else ""} of this '
                            'package.  Which one <code>apt</code> installs is decided by the priority '
                            'numbers above, not by which string is newest - and moving a box to one of them is '
-                           f'what the install steps on <a href=/start>Start a run</a> do, never this page.</p>')
+                           'what the install steps of a run started from a campaign do, never this page '
+                           '(<a href=/campaigns>the campaigns</a>).</p>')
             else:
                 out.append('<p class=note>Nothing else in the box&#39;s answer offers another version of this '
                            'package, so the box is on the only version its own lists know about.</p>')
@@ -2367,15 +1973,25 @@ def _pair_gap_note(store: Store, meta: dict[str, Any]) -> str:
         package = builds.subject_for(suite)
         held = str(expected.get("deb") or "")
         how = builds.install_hint(package, str(expected["version"]), held=held)
+        # Where to ask, said in the words the page a reader has to visit actually uses.  The old sentence pointed at
+        # "the submit form", and that page answers 410 now: a refusal that sends a person to a retired page is an
+        # instruction they cannot follow.  A run that belongs to no campaign has no campaign to ask, and that is worth
+        # saying, because a run nobody has tied to a campaign can never be one side of a comparison.
+        owner = str(meta.get("campaign") or "")
+        ask = ('Ask the campaign this run belongs to for a run on that side - its page says "Start a run from this '
+               'campaign" - and tick the box-switch') if owner else \
+              ('No campaign owns this run, so nothing can be asked of it here: a run becomes one side of a '
+               'comparison only by belonging to a campaign, and a campaign page is the only place a run is asked for')
         if held:
             sentences.append(f"To close a gap, this box has to be on {builds.SIDE_LABEL[other]} "
                              f"({expected['version']}), which the archives here do not carry: the hub publishes "
-                             f"{held} on its Resources page, copies it to the box and installs that file ({how}).  "
-                             "Tick the box-switch on the submit form and the hub does that, proving the version from "
-                             "the box's own answer; without the tick the command is yours to run.")
+                             f"{held} under \"Files the boxes fetch\" on its Settings page, copies it to the box and "
+                             f"installs that file ({how}).  {ask}, and the "
+                             "hub does that, proving the version from the box's own answer; without the tick the "
+                             "command is yours to run.")
         else:
             sentences.append(f"To close a gap, this box has to be on {builds.SIDE_LABEL[other]} "
-                             f"({expected['version']}).  Submit a run for that side and tick the box-switch, and the "
+                             f"({expected['version']}).  {ask}, and the "
                              f"hub installs it, proves the version from the box's own answer, reboots and waits - "
                              f"recording every step.  Without the tick the hub changes nothing on the machine and the "
                              f"command is yours to run: {how}.")
@@ -2406,20 +2022,6 @@ def _build_claim(entry: Any) -> str:
     if verdict == "matched":
         return f'<span class="chip">{esc(label)}</span>'
     return f'<span class="chip">{esc(label)}</span> <span class=note>{esc(verdict or "unverified")}</span>'
-
-
-def _side_cell(entry: Any, *, unverified: bool = False) -> str:
-    """An item's newest verdict on one side of the pair, or the words saying there is none.
-
-    Two different "none", because they are two different facts and the page is read by someone deciding what to run
-    next: `none` means no verdict here was verified against that declared build, while `no verified build` means a
-    verdict **does** exist and its run never proved which build it was taken on.  Collapsing the second into the
-    first would hide the runs whose build claim the hub could not check.
-    """
-    if not entry:
-        return '<span class=note>no verified build</span>' if unverified else '<span class=note>none</span>'
-    return (badge(entry.get("verdict")) + f' <span class=note>{esc(entry.get("host"))} '
-            f'{esc(_when(entry.get("started")))}</span>')
 
 
 def _targets_form(document: dict[str, Any], *, host: str = "") -> str:
@@ -2550,11 +2152,6 @@ def _checklist_cell(record: Any) -> str:
 
 def _metric(value: Any, label: str) -> str:
     return f'<div class=card><div class=metric>{esc(value)}<small>{esc(label)}</small></div></div>'
-
-
-def _host_names(document: dict[str, Any]) -> list[str]:
-    from hub import config as hubconfig
-    return hubconfig.host_names(document)
 
 
 def _box_label(row: dict[str, Any]) -> str:
@@ -2734,19 +2331,12 @@ def _selection_cell(meta: dict[str, Any]) -> str:
 
 
 def _started_cell(meta: dict[str, Any]) -> str:
-    """When it started, and how long the record says it ran."""
-    started, finished = str(meta.get("started") or ""), str(meta.get("finished") or "")
-    text = _when(started)
-    from datetime import datetime
+    """When the run started, in the record's own stamp.
 
-    try:
-        elapsed = (datetime.strptime(finished, "%Y-%m-%dT%H:%M:%S%z")
-                   - datetime.strptime(started, "%Y-%m-%dT%H:%M:%S%z"))
-    except ValueError:
-        return text + ('<br><span class=note>no end recorded</span>' if not finished else "")
-    minutes = elapsed.total_seconds() / 60
-    return text + f'<br><span class=note>{minutes:.0f} min</span>' if minutes >= 1 else \
-        text + f'<br><span class=note>{elapsed.total_seconds():.0f} s</span>'
+    The window it took is its own column (`_duration_cell`), because the two questions are asked separately and the
+    second one needs a label saying which window the number measures.
+    """
+    return _when(str(meta.get("started") or ""))
 
 
 def _duration_cell(meta: dict[str, Any]) -> str:
@@ -2779,40 +2369,13 @@ def _duration_cell(meta: dict[str, Any]) -> str:
     return f'{esc(length)}<br><span class=note>deploy → collect</span>'
 
 
-def _dashboard_run_rows(runs: list[dict[str, Any]], *, known_machines: dict[str, Any] | None = None) -> str:
-    """The dashboard's run table, in the order a release call is actually made.
-
-    Asked on 2026-12-29 what this row is for: "start time, duration, and what the run counted".  Asked on
-    2026-12-30 what order it should be in, and the answer was the release-call order:
-
-        the most important thing is the version including the commit hash, that should be first, and then summary
-        bundle isn't necessary at all if the version is a hyperlink, the timestamp is only necessary at all to
-        distinguish runs on the same machine of the same exact version, so should be package version machine then
-        timestamp
-
-    so: the build the box reported (its own version string and commit tail, linking to the run page that holds the
-    summary and the bundle), which machine, when, what it counted, and the run's verdict.  Deliberately narrower
-    than `_run_rows` on `/history`, which keeps the selection expression and the hub's own link - facts a reviewer
-    of one run needs and a reader scanning twelve runs does not.
-    """
-    rows = []
-    for meta in runs:
-        host, run_id = str(meta.get("host")), str(meta.get("run_id"))
-        started = (f'<a href="/run/{esc(host)}/{esc(run_id)}">{_when(meta.get("started"))}</a><br>'
-                   f'<span class=note>{esc(str(meta.get("suite") or "suite not recorded"))}</span> '
-                   f'{_duration_cell(meta)}')
-        rows.append([_build_label_cell(meta, host, run_id), _machine_cell(meta, known=known_machines),
-                     started, _counts_cell(meta), badge(_verdict_of(meta))])
-    return table(["build the box reported", "machine", "started (job window)", "what it counted", "run verdict"],
-                 rows, empty="no runs collected yet", compact=True)
-
-
 def _run_rows(runs: list[dict[str, Any]], *, known_machines: dict[str, Any] | None = None) -> str:
     """One row per run: which build it is a claim about, which box, what was asked, what it counted.
 
-    This is the level the hub is read at, and it leads with the build for the same reason the dashboard does: the
-    version and its commit tail are what a verdict describes.  The item-by-item view of the same store is `/items`
-    and the run page; listing every test of every run here buries the question a runs page gets asked.
+    This is the level the hub is read at, and it leads with the build for the same reason a campaign page does: the
+    version and its commit tail are what a verdict describes.  The item-by-item view of the same store is the
+    checklist's item pages and a run's own page; listing every test of every run here buries the question a runs page
+    gets asked.
     """
     rows = []
     for meta in runs:
@@ -2820,50 +2383,14 @@ def _run_rows(runs: list[dict[str, Any]], *, known_machines: dict[str, Any] | No
         rows.append([_build_label_cell(meta, host, run_id),
                      _machine_cell(meta, known=known_machines),
                      _started_cell(meta),
+                     _duration_cell(meta),
                      _selection_cell(meta),
                      _counts_cell(meta),
                      badge(_verdict_of(meta)),
                      _link_cell(meta.get("link"))])
-    return table(["build the box reported", "machine", "started", "what was run", "verdicts counted by the harness",
+    return table(["build the box reported", "machine", "started", "how long the hub's job window was",
+                  "what was run", "verdicts counted by the harness",
                   "run verdict", "hub link used"], rows, empty="no runs collected yet")
-
-
-def _items_needing_attention(store: Store) -> list[tuple[str, dict[str, Any], str]]:
-    """Items whose newest recorded verdict is not a pass, by :data:`NOT_A_PASS`.
-
-    Deliberately not "items that are broken": the list is generated from the newest verdict in the store and
-    nothing else, and the wording on the page says the same.  An item with no verdict at all is not here, because
-    "no verdict" is not a verdict of "bad".  A `skipped` one is, because a declined measurement is a fact about
-    the run that a reader deciding what to look at needs.
-
-    Not capped: the dashboard quotes `len()` of this list as a count, and a capped list would make that number a
-    statement about a page length rather than about the store.  Callers that show rows slice what they show.
-    """
-    out: list[tuple[str, dict[str, Any], str]] = []
-    for name, entries in store.item_index().items():
-        if not entries:
-            continue
-        latest = entries[0]
-        verdict = str(latest.get("verdict") or "unknown")
-        if verdict in NOT_A_PASS:
-            out.append((name, latest, verdict))
-    out.sort(key=lambda item: str(item[1].get("started") or ""), reverse=True)
-    return out
-
-
-def _evidence_links(entry: dict[str, Any]) -> str:
-    """Direct links to the files behind one verdict, when the store's index knows them.
-
-    Falls back to the item's evidence folder inside the bundle, and then to the run page.  All three say what
-    they are linking to, because "files" without a count is a claim a reader cannot check.
-    """
-    root = _bundle_root(str(entry.get("host")), str(entry.get("run_id")))
-    paths = entry.get("paths") or []
-    if paths:
-        return '<span class=evid>' + "".join(
-            f'<a href="{root}/{esc(str(path))}">{esc(str(path).rsplit("/", 1)[-1])}</a>' for path in paths[:6]) + \
-            (f'<span class=note>+{len(paths) - 6} more</span>' if len(paths) > 6 else "") + '</span>'
-    return f'<a href="{root}/{esc(entry.get("folder") or "")}/">evidence folder</a>'
 
 
 def _link_cell(link: Any) -> str:
@@ -2883,113 +2410,22 @@ def _link_cell(link: Any) -> str:
     return text
 
 
-def _submit_form(store: Store, boxes: list[dict[str, Any]]) -> str:
-    """Ask for a run.  A box the hub has never seen is still allowed, because a new box has no runs yet - the
-    note says what the hub will do with an unknown address rather than hiding the option."""
-    hosts = "".join(f'<option value="{esc(row["host"])}">{esc(row["host"])}</option>' for row in boxes)
-    return f"""<form class=inline method=post action=/submit>
-<div><label for=host>box</label><input list=known-hosts id=host name=host required
-  placeholder="10.17.90.120"><datalist id=known-hosts>{hosts}</datalist></div>
-<div><label for=suite>suite</label><select id=suite name=suite>
-  <option value=cosmic-settings>cosmic-settings</option>
-  <option value=system76-power>system76-power</option></select></div>
-<div><label for=tests>selection, passed verbatim to <span class=mono>pytest.sh</span></label><input id=tests name=tests size=28
-  placeholder='-k "audio or sound"'>
-  <span class=note>a <span class=mono>-k</span> expression must carry its own <span class=mono>-k</span> - a
-  bare phrase reaches pytest as a path and matches nothing; the driver then says so
-  (<span class=mono>NO TESTS COLLECTED</span>) and the hub files the run as unknown rather than collecting
-  a stale bundle</span></div>
-<div><label for=build>build this run is a claim about</label><select id=build name=build>
-  <option value=candidate>B · candidate (the build under test)</option>
-  <option value=baseline>A · baseline (the comparison it is measured against)</option></select></div>
-<div><label for=pair>sides to run</label><select id=pair name=pair>
-  <option value=one>this side only</option>
-  <option value=both>both sides - this one, then the other as a second job</option></select></div>
-<div><label class=note><input type=checkbox name=switch_build value=1> let the hub install the other build on
-  this box (apt install, then a reboot)</label></div>
-<div><label for=password>sudo password for that box</label><input id=password name=password type=password
-  size=12 autocomplete=off placeholder="only for an install or reboot"></div>
-<input type=submit value="Start run"></form>
-<p class=note>A regression result is a pair.  The hub asks the box its own <code>apt-cache policy</code> answer and
-compares it with the build declared for that side on the Settings page; when they disagree it refuses before the
-box is armed, and names both versions.  Declare both sides, run the suite once on each, and an item with a verdict
-on one side only shows up as what it is: one observation, not a comparison.</p>
-<details><summary>what the hub will do to this box - the rungs, the restarts, and the ground rules</summary>
-<p class=note>Ticking the box-switch authorises one specific thing: the hub moves that box onto the build this hub
-declared for the side, proves the move from the box&#39;s own answer, and records every step&#39;s exit code in the
-job.  For a side declared by <b>version</b> that is one command,
-<code>apt-get install --allow-downgrades &lt;package&gt;=&lt;declared version&gt;</code>, plus whatever restart the
-package needs.  For a side declared by <b>branch</b> it is five rungs, in this order:
-<code>apt-get update &amp;&amp; apt-get full-upgrade -y</code>, reboot and wait for the session,
-<code>apt-manage add -y popdev:&lt;branch&gt;</code>, <code>apt-get update</code> - without which the branch has no
-versions to show - then install the version this box&#39;s own <code>apt-cache policy</code> answer says that branch
-offers.  The upgrade comes first because a branch archive is pinned <i>above</i> the release archive: upgrading
-afterwards would take branch builds of everything on the machine rather than of the package under test.  If the
-archive does not carry that version, or the branch is not published for this release, the job stops and says so - a
-side that cannot be installed is a fact about the lab, not a result.  Nothing is installed, upgraded, or added to a
-box&#39;s package sources without that tick.</p>
-<p class=note><b>What has to restart.</b> Installing a package and measuring it are two events, and how far apart
-they are depends on the package.  Measured on the lab boxes: <code>cosmic-settings</code> ships no systemd unit and
-the harness opens its own window, so the next launch is the new binary and nothing has to restart;
-<code>system76-power</code> ships <code>com.system76.PowerDaemon.service</code> and its own postinst restarts it, so
-the unit must come back before the daemon&#39;s answer means anything; <code>cosmic-settings-daemon</code> ships no
-unit and is started by the session, so only a session restart replaces it; a kernel or nvidia driver package is
-loaded at boot and nothing short of a reboot reaches it.  The hub plans the least restart that class asks for, and
-then asks the box to <b>prove</b> the new build is the running one - <code>systemctl show</code> for a unit,
-<code>stat -c %Y /proc/&lt;pid&gt;</code> for a process, compared with the moment the install finished.  A file&#39;s
-mtime is never the proof: measured on 26.04, <code>/usr/bin/cosmic-settings</code> carries a December 23 mtime for a
-package built later, because dpkg keeps the tarball&#39;s timestamps.  A package this project has not measured is
-treated as needing a <b>reboot</b>, and the job record says it was an assumption - guessing &quot;no restart
-needed&quot; is the mistake that measures the old binary and files the verdicts under the new one.</p>
-<p class=note>A box that runs the immutable overlay scheme can be freshened by the hub, <b>if it says so</b>: the
-hub asks the box (its mount, its kernel command line, its own <code>immutable</code> CLI), and only when that
-answer offers the action does the box page put a reprovision form there.  The plan is built from the verbs that
-box reports - not from a man page, since the installed CLI and the documented one spell them differently - and a
-plan the box refuses (freshening the overlay it is standing in, or an unnamed source, which this CLI takes from
-the running overlay) stops the job before it touches anything.  The job then runs each verb, reboots, waits for
-the session, and <b>asks the box again</b>: what the job reports is the overlay and root subvolume the box
-answered afterwards, not an exit code.  A run is still submitted separately, after that job lands; the run record
-names the overlay its bundle came from.</p>
-<p class=note><b>Nothing here assumes a lab image.</b> Today only the boxes set up that way run the scheme; a plain
-install answers `plain` and gets no overlay control at all, and a box the hub has never asked is offered nothing.
-When another machine adopts the scheme, the next question the hub asks it returns an overlay root and its verbs, and
-the control appears on that box's page by itself - no code change, and no second private lab.</p>
-</details>"""
-
-
 # ---------------------------------------------------------------------------------
 # running now: the list of suites in flight, and what the watcher last said
 # ---------------------------------------------------------------------------------
 
 #: Job states that mean "a box is doing something right now, or the hub is trying to make one".
-def _elapsed_cell(job: dict[str, Any], *, now: float | None = None) -> str:
-    """How long this job has been going, measured from the stamp the store actually holds.
+def _hand_started_note() -> str:
+    """The limit of what "in flight" can mean on this hub, said where a reader might assume otherwise.
 
-    The store writes `claimed` when a worker takes a job and never writes `started`, so measuring from `started`
-    would silently mean "from when it was queued" for a job that waited behind another one.  A queued job is
-    measured from `created` and labelled as queued, because "waiting 9 minutes" and "running 9 minutes" are
-    different facts.
+    The hub learns about work only by asking for it: a job row exists because someone used a form on this site, and the
+    live tail comes from the watcher this hub started.  A suite somebody launches on the box itself is not in that
+    list, so an empty list has to be read as "the hub asked for nothing", not as "nothing is running".  That sentence
+    survived the retirement of the live page because the assumption it corrects did not.
     """
-    import time as _time
-
-    stamp, from_word = job.get("claimed"), "since a worker took it"
-    if not stamp:
-        stamp, from_word = job.get("created"), "since it was queued"
-    text = str(stamp or "")
-    if not text:
-        return '<span class=note>no timestamp, so no elapsed time</span>'
-    try:
-        from datetime import datetime
-
-        began = datetime.strptime(text, "%Y-%m-%dT%H:%M:%S%z").timestamp()
-    except ValueError:
-        return f'<span class=note>unreadable stamp: {esc(text)}</span>'
-    seconds = (_time.time() if now is None else now) - began
-    if seconds < 0:
-        return '<span class=note>the record\'s timestamp is in the future</span>'
-    minutes = seconds / 60
-    length = f'{minutes:.0f} min' if minutes >= 1 else f'{seconds:.0f} s'
-    return f'{esc(length)}<br><span class=note>{esc(from_word)}</span>'
+    return ('<p class=note>Only work this hub was asked for appears here.  A suite somebody launches on the box '
+            'itself is invisible until its bundle is collected into the store, so an empty list above means the hub '
+            'asked for nothing - not that nothing is running.</p>')
 
 
 def _watcher_block(store: Store, jobs: list[dict[str, Any]]) -> str:
@@ -3024,88 +2460,6 @@ def _watcher_block(store: Store, jobs: list[dict[str, Any]]) -> str:
     return "".join(parts)
 
 
-def running(store: Store) -> str:
-    """The suites running on machines right now, with the watcher's own lines beside each.
-
-    Asked on 2026-12-29 what a QA engineer actually wants: *"setting up a specific test on a specific machine and
-    easily being able to pick out the test they want from the list of running tests to monitor"*.  This is that
-    list.  The unit is a **suite on a machine** - not a verdict, not a checklist line - and the row answers the
-    two questions that matter while a run is going: is it still alive, and what is it doing.
-
-    What the page can honestly say comes from `scripts/watch_run.sh`, which polls the box about every 30 seconds
-    (a pytest process count, the resume unit's state, whether the run's pointer has moved, whether the report
-    exists).  Those lines are copied, not interpreted: a suite whose last line is old is a suite whose watcher has
-    not spoken recently, **not** a suite that failed, and the row says which of those it is.
-
-    The page refreshes itself only while something is in flight, and the note says so - a self-refreshing page
-    can otherwise make a stale snapshot look like a live feed, which is the one thing a page about liveness must
-    not do.
-    """
-    jobs = [job for job in store.jobs() if str(job.get("state") or "") in LIVE_JOB_STATES]
-    busy = sorted({str(job.get("host") or "") for job in jobs if job.get("host")})
-    body: list[str] = [strip({}, extra={
-        "in flight": len(jobs),
-        "boxes busy": len(busy),
-        "suites finished in this store": len(store.runs()),
-    })]
-    if not jobs:
-        body.append(banner("Nothing is in flight",
-                           "No job here is queued, deploying, running or recovering. That is a fact about this "
-                           "hub's queue, not about the boxes: a suite someone started by hand on a box is "
-                           "invisible here until the hub is asked to watch it "
-                           "(<code>bash scripts/lab-run.sh &lt;box&gt; &lt;log-name&gt;</code> joins a run "
-                           "already running). Everything the hub has finished is on "
-                           "<a href=/history>Runs</a>, and what it was asked to do is on <a href=/jobs>Jobs</a>.",
-                           info=True))
-        return page("Running now", "\n".join(body), current="/running",
-                    crumbs=_crumbs(("/", "Dashboard"), (None, "Running now")),
-                    subtitle="Suites the hub has in flight on a box, and what its watcher last saw.")
-
-    rows = []
-    for job in jobs:
-        live = store.read_live(str(job.get("id") or ""), tail=1)
-        last = (live["lines"] or [""])[0]
-        rows.append([badge(job.get("state")),
-                     f'<code>{esc(job.get("host"))}</code>',
-                     f'<b>{esc(job.get("suite"))}</b><br><span class=note>selection '
-                     f'<code>{esc(job.get("tests") or "(whole suite)")}</code></span>',
-                     _job_build_cell(job),
-                     _when(job.get("claimed") or job.get("created")),
-                     _elapsed_cell(job),
-                     (f'<span class=note>last watcher line {esc(live["updated"])}</span>'
-                      if live["updated"] else f'<span class=note>{esc(live["note"])}</span>'),
-                     f'<span class=note>{esc(last[:160]) or "no watcher line yet"}</span>',
-                     f'<a href="#{esc(str(job.get("id")))}">watcher output</a>'])
-    body.append("<h2>In flight</h2>")
-    body.append(table(["state", "box", "suite and what it was asked to run", "which build", "claimed",
-                       "in flight for", "watcher last spoke", "its last line", ""], rows, compact=True))
-
-    for job in jobs:
-        job_id = str(job.get("id") or "")
-        live = store.read_live(job_id)
-        parts = [f'<details id="{esc(job_id)}" open><summary>watcher output · {esc(job.get("host") or "?")} · '
-                 f'{esc(job.get("suite") or "?")} · {live["count"]} line(s)</summary>']
-        if live["note"]:
-            parts.append(f'<p class=note>{esc(live["note"])} The hub had already deployed to this box and was '
-                         'pushing its settings when this page was built; the watcher starts when the suite is '
-                         'launched, so a job early in its life legitimately has no lines yet.</p>')
-        else:
-            parts.append(f'<p class=note>Latest line read from the box at <b>{esc(live["updated"])}</b>. These '
-                         'are <code>watch_run.sh</code>&#39;s own words, copied: the hub adds no interpretation '
-                         'to them and never turns one into a verdict. A gap in this output means the watcher was '
-                         'between polls or lost the box, which is not a result about the software under test.</p>')
-        parts.append(f'<pre>{esc(chr(10).join(live["lines"]))}</pre></details>')
-        body.append("".join(parts))
-
-    body.append('<p class=note>This page refreshes every 30 seconds while something is in flight, because that is '
-                'what a reader is here for. It is still a snapshot: the newest line was read from the box at the '
-                'time stated above, not at the moment you read this. Nothing on this page talks to a box - the '
-                'hub&#39;s worker does, and this page only reads what it wrote.</p>')
-    return page("Running now", "\n".join(body), current="/running", refresh=30,
-                crumbs=_crumbs(("/", "Dashboard"), (None, "Running now")),
-                subtitle="Suites the hub has in flight on a box, and what its watcher last saw.")
-
-
 # ---------------------------------------------------------------------------------
 # history: every run, filterable
 # ---------------------------------------------------------------------------------
@@ -3114,8 +2468,10 @@ def history(store: Store, *, query: str = "", host: str = "", verdict: str = "",
     """The runs, one row each, with the filters kept in the URL.
 
     Asked on 2026-12-29 to make this page mean its name: it used to carry the run table **and** an items block
-    **and** the whole jobs table, which is three kinds of row on a page whose one job is "what ran".  Items have
-    `/items`, jobs have `/jobs`; here there is one table and a link to each of those.
+    **and** the whole jobs table, which is three kinds of row on a page whose one job is "what ran".  Since section 8
+    the other two kinds have homes of their own - an item's verdicts are on the run page that recorded them and on the
+    checklist's item pages, a job is on its campaign's Activity block and on its box's request list - so this page is
+    one table, and the filters are URL-borne because a history has to be quotable.
 
     Filtering is both a form and a URL, because a data store's history has to be shareable: the host and status
     links are real addresses a person can paste into a bug report.  Pagination is deliberately absent: the store
@@ -3203,9 +2559,8 @@ def history(store: Store, *, query: str = "", host: str = "", verdict: str = "",
     else:
         body.append('<p class=note>No manual entry was ever recorded outside a campaign.</p>')
     body.append('<p class=note>Other questions have their own page, rather than more tables here: '
-                '<a href=/items>items the store holds verdicts for</a> · '
-                f'<a href=/jobs>the {len(store.jobs())} jobs the hub was asked to run</a> · '
-                '<a href=/boxes>boxes</a>.</p>')
+                '<a href=/boxes>boxes</a> - what each one is, what is in flight on it, and the items it last '
+                'failed - and the campaign pages, which hold the comparisons these runs feed.</p>')
     return page("Runs", "\n".join(body), current="/history",
                 crumbs=_crumbs(("/", "Dashboard"), ("/history", "Runs")),
                 subtitle="One row per collected run. Filters are in the URL, so a filtered view is shareable.")
@@ -3214,189 +2569,6 @@ def history(store: Store, *, query: str = "", host: str = "", verdict: str = "",
 # ---------------------------------------------------------------------------------
 # items: the store's other axis - a verdict per item per run
 # ---------------------------------------------------------------------------------
-
-def items(store: Store, *, query: str = "", host: str = "", verdict: str = "") -> str:
-    """Every item the store has a verdict for, newest verdict first.
-
-    This is the page that makes the store answer "has this ever failed", and it is where the item-level view of
-    the store lives: the dashboard shows runs, and this page shows what each item's newest verdict was.  It reads
-    the item index rather than the bundles, so it stays usable as the store grows; the index is rebuilt whenever a
-    bundle on disk post-dates it, so a run that exists is never missing from this list.
-
-    `verdict` filters on the item's <b>newest</b> verdict, and `not-passed` is a real option because that is the
-    question the dashboard's count asks - an item that passed once and failed last is on that list.
-    """
-    index = store.item_index()
-    needle = (query or "").strip().lower()
-    rows = []
-    for name in sorted(index):
-        if needle and needle not in name.lower():
-            continue
-        entries = store.item_history(name, host=host or None)
-        if host and not entries:
-            continue
-        latest = entries[0] if entries else {}
-        latest_verdict = str(latest.get("verdict") or "unknown")
-        if verdict == "not-passed" and latest_verdict not in NOT_A_PASS:
-            continue
-        if verdict and verdict != "not-passed" and latest_verdict != verdict:
-            continue
-        failures = sum(1 for entry in entries if str(entry.get("verdict")) == "failed")
-        rows.append([dot(latest.get("verdict")),
-                     f'<a href="/item?name={esc(name)}"><code>{esc(name)}</code></a>',
-                     f'<span class=n>{esc(len(entries))} verdicts</span>',
-                     badge(latest.get("verdict")),
-                     f'<code>{esc(latest.get("host"))}</code>',
-                     _when(latest.get("started")),
-                     _build_claim(latest),
-                     f'<span class=n>{esc(failures)} failed</span>',
-                     _evidence_links(latest) if latest.get("has_evidence") or latest.get("paths")
-                     else '<span class=note>no evidence files recorded</span>'])
-    options = ("", "passed", "failed", "unknown", "not-passed")
-    body: list[str] = [
-        strip({}, extra={
-            "items with a verdict": store.item_totals()["items"],
-            "verdicts recorded": store.item_totals()["verdicts"],
-            "item names shown": len(rows),
-        }),
-        f"""<form class=inline method=get action=/items>
-<div><label for=q>item contains</label><input id=q name=q value="{esc(query)}" size=34></div>
-<div><label for=host>box</label><input id=host name=host value="{esc(host)}" size=14></div>
-<div><label for=verdict>latest verdict</label><select id=verdict name=verdict>
-{''.join(f'<option value="{esc(value)}"{" selected" if verdict == value else ""}>'
-         f'{esc(value or "any")}</option>' for value in options)}</select></div>
-<input type=submit value=Filter><a class=quiet href=/items>clear</a></form>""",
-        search_box(placeholder="narrow these rows as you type"),
-        table(["", "item", "#verdicts", "latest verdict", "latest box", "latest run", "which build",
-               "#failed", "evidence files"], rows, empty="no item name matches", compact=True),
-        f'<p class=note>{len(rows)} of {len(index)} item names shown. A verdict count is the number of '
-        'collected runs that recorded this item; a run that was never collected contributes nothing, and that is '
-        'the run\'s record, not the item\'s.  Every evidence link here is a file inside the bundle that recorded '
-        'the <b>latest</b> verdict, not the older ones.</p>']
-    return page("Items", "\n".join(body), current="/items",
-                subtitle="One row per item the harness has ever recorded a verdict for.")
-
-
-def _claims_of_item(store: Store, name: str, checklists: Path | None = None) -> str:
-    """Which checklist lines this item's verdicts are evidence for, in this hub's tree *as it is now*.
-
-    Brought in by the touchpad decision of 2026-12-30.  Removing a test does not remove the verdicts it recorded:
-    `/item?name=touchpad.settings_tap_to_click` still shows green rows from runs against an older tree, and a green
-    row for an id no checkbox claims any more reads exactly like a live claim.  So the item page says what claims
-    it - or says nothing does - and where the answer came from.
-
-    The answer is read from the generated manifests, which are built from what the test tree declares today; the
-    verdicts below stay what they were, collected against a tree that has since changed, and the page keeps both
-    statements rather than merging them.
-    """
-    from hub import checklist
-
-    directory = checklist_dir(store, checklists)
-    suites = checklist_suites(directory)
-    if not suites:
-        return ('<p class=note>No checklist manifests in this hub&#39;s tree, so nothing here can be called '
-                'evidence for a checkbox line. That is a fact about the hub&#39;s files, not about the verdicts '
-                'below.</p>')
-    rows: list[list[str]] = []
-    for suite in suites:
-        manifest = checklist.load_manifest(directory, suite)
-        for entry in manifest.get("items") or []:
-            number = entry.get("n")
-            text = str(entry.get("checkbox") or "")
-            link = f'<a href="/checklist/{esc(suite)}/{esc(number)}">{esc(text)}</a>'
-            if name in [str(value) for value in entry.get("items") or []]:
-                how = (f'automated: <code>{esc(entry.get("test") or "test not recorded")}</code>'
-                       if entry.get("test") else "automated, test file not recorded")
-                rows.append([link, how, badge(entry.get("mode"))])
-            elif name in [str(value) for value in entry.get("manual_ids") or []]:
-                rows.append([link, f'a check a person makes by hand; the join key is <code>{esc(name)}</code>, '
-                                   'what the manual form is filled in with', badge(entry.get("mode"))])
-    if not rows:
-        return (f'<p class=note><b>No checklist line claims this id</b> in this hub&#39;s tree '
-                f'({len(suites)} suite(s) read).  The verdicts below are what runs recorded, and they settle no '
-                'checkbox: an id whose join has been removed stays in the store as history, not as coverage.</p>')
-    return table(["this id is evidence for", "how that line is checked", "mode"], rows, compact=True)
-
-
-def item(store: Store, name: str, *, host: str = "", checklists: Path | None = None) -> str:
-    """One item, every verdict it has, each linked to the files that were its proof.
-
-    The point of the hub is here: an item's history is the sequence of states a machine was in, and each entry
-    links to the frames and witness text from that state.  Where a run recorded no evidence files for an item,
-    that is written rather than left blank, because "no evidence recorded" and "no such file" are different
-    statements and neither is a verdict.
-
-    The page opens with what the id is evidence *for* - the checklist lines that claim it in this tree - because
-    verdicts outlive the joins made for them, and a green row for an id nobody claims is read as coverage unless
-    the page says otherwise.
-    """
-    entries = store.item_history(name, host=host or None)
-    body: list[str] = []
-    if not entries:
-        anywhere = store.item_history(name)
-        if anywhere:
-            body.append(banner("Nothing recorded for this item on that box",
-                               f"The store holds {len(anywhere)} verdict(s) for it from other boxes, and none "
-                               f"from {host or '(no box selected)'}. That is a fact about which runs were "
-                               "collected here, not about the item."))
-        else:
-            body.append(banner("No verdict recorded for this item",
-                               "No collected bundle in this store has recorded this item id. That is not the "
-                               "same as the item not existing, or not passing: the runs that ran it may never "
-                               "have been collected, or the id may be spelled differently here."))
-        body.append(f'<p class=note><a href=/items>every item</a> · <a href=/history>every run</a></p>')
-        body.append("<h2>What this id is evidence for</h2>")
-        body.append(_claims_of_item(store, name, checklists))
-        return page(name, "\n".join(body), current="/items")
-
-    body.append(strip({}, extra={
-        "verdicts for this item": len(entries),
-        "of them passed": sum(1 for e in entries if str(e.get("verdict")) == "passed"),
-        "of them failed": sum(1 for e in entries if str(e.get("verdict")) == "failed"),
-        "boxes reported it": len({e.get("host") for e in entries}),
-    }))
-    body.append("<h2>What this id is evidence for</h2>")
-    body.append(_claims_of_item(store, name, checklists))
-    if host:
-        body.append(f'<p class=note>Filtered to <code>{esc(host)}</code>. '
-                    f'<a href="/item?name={esc(name)}">all boxes</a></p>')
-
-    body.append("<h2>Verdicts, newest first</h2>")
-    rows = []
-    for entry in entries:
-        host_name, run_id = str(entry.get("host")), str(entry.get("run_id"))
-        root = _bundle_root(host_name, run_id)
-        # The index files an entry's files under "paths" - the manifest's `evidence` dicts are flattened when the
-        # index is built.  Reading a key that does not exist here produced "no evidence files in this bundle" on
-        # every item page, which is a claim about our index rather than about the run.
-        evidence = entry.get("paths") or [str(item.get("path")) for item in (entry.get("evidence") or [])
-                                          if isinstance(item, dict) and item.get("path")]
-        rows.append([dot(entry.get("verdict")),
-                     f'<a href="/run/{esc(host_name)}/{esc(run_id)}">{esc(run_id)}</a>',
-                     f'<code>{esc(host_name)}</code>',
-                     _when(entry.get("started")),
-                     _build_claim(entry),
-                     f'<span class=evid>' + ("".join(
-                         f'<a href="{root}/{esc(str(path))}">{esc(str(path).rsplit("/", 1)[-1])}</a>'
-                         for path in evidence[:8]) if evidence else
-                         '<span class=note>no evidence files in this bundle</span>') + '</span>'])
-    body.append(table(["", "run", "box", "started", "which build", "evidence recorded"], rows, compact=True))
-
-    body.append("<h2>Same item, other boxes</h2>")
-    per_host: dict[str, list[dict[str, Any]]] = {}
-    for entry in entries:
-        per_host.setdefault(str(entry.get("host")), []).append(entry)
-    rows = [[f'<code>{esc(host_name)}</code>', f'<span class=n>{esc(len(the))}</span>',
-             badge(the[0].get("verdict")), _when(the[0].get("started")),
-             f'<a href="/item?name={esc(name)}&amp;host={esc(host_name)}">this box only</a>']
-            for host_name, the in sorted(per_host.items())]
-    body.append(table(["box", "#verdicts", "latest", "latest run", "filter"], rows, compact=True))
-    body.append('<p class=note>Two boxes disagreeing about the same item is the most useful thing in this store: '
-                'it usually means the boxes are not in the same state, and the evidence links above are how that '
-                'gets checked.</p>')
-    return page(name, "\n".join(body), current="/items",
-                subtitle="Every verdict this store holds for one item.")
-
 
 # ---------------------------------------------------------------------------------
 # one run: the record, and the files behind every verdict in it
@@ -3449,7 +2621,8 @@ def run(store: Store, host: str, run_id: str) -> str:
                  "test."]
         if job:
             parts.append(f'To try the pull again while the box still has the bundle, use the hub\'s recover '
-                         f'action on <a href="/jobs/{esc(job)}"><code>{esc(job)}</code></a>.')
+                         f'action on the row for <code>{esc(job)}</code> on '
+                         f'<a href="/box/{esc(host)}">this box&#39;s page</a>.')
         body.append(banner("This bundle is incomplete in this store", " ".join(parts)))
 
     # ---- what was asked, and under what conditions
@@ -3742,7 +2915,8 @@ def box(store: Store, host: str) -> str:
     else:
         body.append('<p class=note>The hub has never been asked to do anything on this box - no suite, no '
                     'machine change.</p>')
-    body.append("<h2>Items with a non-pass here</h2>")
+    body.append(_hand_started_note())
+    body.append('<h2 id=box-items>Items with a non-pass here</h2>')
     attention = []
     for name in store.item_names():
         entries = store.item_history(name, host=host)
@@ -3873,7 +3047,8 @@ def _box_actions(row: dict[str, Any]) -> str:
     gets no retry, because the hub does not know a user to dial.
     """
     host = str(row["host"])
-    links = [f'<a href="/box/{esc(host)}">this box</a>', f'<a href="/items?host={esc(host)}">items recorded here</a>']
+    links = [f'<a href="/box/{esc(host)}">this box</a>',
+             f'<a href="/box/{esc(host)}#box-items">items recorded here</a>']
     if not row.get("configured"):
         return " · ".join(links) + '<br><span class=note>never added, so no state to retry - add it with the form ' \
                                    'above to give the hub a way in</span>'
@@ -3977,83 +3152,9 @@ def _job_rows(jobs: list[dict[str, Any]]) -> str:
                  compact=True, empty="the hub has not been asked to run anything yet")
 
 
-def jobs(store: Store) -> str:
-    """The queue and its history.  Self-refreshing while something is genuinely in flight, with the stamp in the
-    footer saying when each read happened - the page is a snapshot that reloads, not a claim to be live."""
-    everything = store.jobs()
-    live = [job for job in everything if str(job.get("state")) in LIVE_JOB_STATES]
-    body: list[str] = [strip({}, extra={
-        "jobs in the store": len(everything),
-        "finished and collected": sum(1 for job in everything if str(job.get("state")) == "done"),
-        "need the hub's attention": sum(1 for job in everything
-                                        if str(job.get("state")) in ("failed", "abandoned", "recovering",
-                                                                     "recover failed")),
-    })]
-    if live:
-        body.append(banner(f"{len(live)} job(s) in flight",
-                           "This page reloads while a job is running. A quiet stretch is not a dead run: a probe "
-                           "stream plays for three minutes without writing anything.", info=True))
-    body.append("<h2>In flight</h2>")
-    body.append(_job_rows(live))
-    body.append("<h2>Every job</h2>")
-    body.append(search_box(placeholder="filter by job, box or selection"))
-    body.append(_job_rows(everything))
-    body.append('<p class=note>A job is a request the hub was sent; a run is the evidence that came back. A job '
-                'with no run linked produced no bundle, and the reason column carries what the store wrote about '
-                'why - an abandonment, a refused pair, a collect that failed. "abandoned" means the hub lost '
-                'track of it, usually because the hub was restarted mid-job, and the button on such a row asks '
-                'the box what that job launched rather than guessing at a verdict.</p>')
-    body.append('<p class=note>A job id is read in three parts: <code>job-&lt;when&gt;-&lt;program&gt;-&lt;side&gt;-'
-                '&lt;version&gt;</code>, as in <code>job-20261229T175422Z-cosmic-settings-candidate-1.12.0-93fdf5e</code>. '
-                'The timestamp stays first because it is what orders the column and keeps two requests apart; the '
-                'rest is the claim the job makes - which package, which side of the A/B pair, and the version this '
-                'hub declared for that box. A job whose side has no declaration says <code>no-version-declared</code> '
-                'in that slot: the hub does not name a build the Settings page never promised, and the job is '
-                'refused at the install step for the same reason. Jobs submitted before this format keep their old '
-                'ids - an identifier is a citation, and rewriting one would break the pages and notes that '
-                'already quote it.</p>')
-    return page("Jobs", "\n".join(body), current="/jobs", refresh=15 if live else None,
-                subtitle="Deploy, launch, wait, collect - each step recorded with its exit code.")
-
-
-def resources(store: Store) -> str:
-    files = store.resources()
-    rows = [[f'<a href="/resources/{esc(row["name"])}"><code>{esc(row["name"])}</code></a>',
-             f'<span class=n>{esc(row.get("size"))}</span>', esc(row.get("sha256", "")[:16]),
-             _when(row.get("modified"))] for row in files]
-    from hub import config as hubconfig
-    base = hubconfig.dig(store.load_config(), "resources.base_url")
-    body = [strip({}, extra={"files published": len(files)}),
-            facts([("served from", f'<code>{esc(store.resource_dir())}</code>'),
-                   ("base URL boxes are told to use",
-                    f'<code>{esc(base)}</code>' if base else
-                    '<span class=note>not set on the Settings page: boxes fall back to their own copy</span>')]),
-            table(["file", "bytes", "sha256 (first 16)", "on disk"], rows,
-                  empty="no resource files are published yet"),
-            '<p class=note>These are inputs the harness fetches on a box - probe audio, fixture images. Both '
-            'boxes pulled the same bytes by sha256, which is the claim that matters: an input that differs '
-            'between boxes makes a differing verdict meaningless.</p>']
-    return page("Resources", "\n".join(body), current="/resources",
-                subtitle="The inputs a box fetches, so a verdict does not depend on what happened to be on that box.")
-
-
 # ---------------------------------------------------------------------------------
 # manual entries: what a person observed
 # ---------------------------------------------------------------------------------
-
-def _verdict_strip(verdicts: list[str]) -> str:
-    """A person's verdicts in a table cell, labelled as verdicts.
-
-    Deliberately not the pytest-shaped `strip()`: that helper's labels are pytest's ("items passed"), and a
-    manual entry is not a pytest run.  The colours match, because the claim about the machine is the same kind of
-    claim; the words say who made it.
-    """
-    return strip({}, extra={
-        "passed by the observer": verdicts.count("passed"),
-        "failed for the observer": verdicts.count("failed"),
-        "not run": verdicts.count("not_run"),
-    })
-
 
 def verdict_badge(verdict: Any) -> str:
     """A person's verdict, coloured with the same vocabulary as a harness verdict but labelled as theirs.
@@ -4063,37 +3164,6 @@ def verdict_badge(verdict: Any) -> str:
     because conflating the two would let a hand check be counted as an automated one.
     """
     return badge(verdict)
-
-
-def manual_list(store: Store) -> str:
-    entries = store.manuals()
-    rows = []
-    for entry in entries:
-        items = entry_items(entry)
-        verdicts = [str(item.get("verdict")) for item in items if item.get("verdict")]
-        rows.append([f'<a href="/manual/{esc(entry.get("id"))}"><code>{esc(entry.get("id"))}</code></a>',
-                     f'<code>{esc(entry.get("box"))}</code>', esc(entry.get("operator")),
-                     _when(entry.get("started")), f'<span class=n>{esc(len(items))}</span>',
-                     _verdict_strip(verdicts),
-                     badge(entry.get("state"))])
-    body = [strip({}, extra={
-        "manual entries": len(entries),
-        "left open": sum(1 for entry in entries if str(entry.get("state")) != "closed"),
-    }),
-            table(["entry", "box", "operator", "started", "#items", "verdicts recorded", "state"], rows,
-                  empty="no manual observations recorded"),
-            '<p class=note>A manual entry is for what the harness cannot settle from machine state - a touchpad '
-            'gesture feeling right, a sound being audible. It is stored beside the automated verdicts and never '
-            'merged into their counts.</p>',
-            "<h2>Open an entry</h2>",
-            f"""<form class=inline method=post action=/manual/register>
-<div><label for=box>box</label><input id=box name=box required placeholder=10.17.90.120></div>
-<div><label for=operator>who is observing</label><input id=operator name=operator required></div>
-<div><label for=items>items</label><input id=items name=items size=40
-  placeholder="touchpad.two_finger_scroll, touchpad.clickpad"></div>
-<input type=submit value="Open entry"></form>"""]
-    return page("Manual observations", "\n".join(body), current="/manual",
-                subtitle="What a person checked, on which box, with what they saw.")
 
 
 def entry_items(entry: dict[str, Any]) -> list[dict[str, Any]]:
@@ -4126,11 +3196,20 @@ def entry_items(entry: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def manual_entry(store: Store, entry_id: str, *, notice: str = "", read_only: bool = False) -> str:
+def manual_entry(store: Store, entry_id: str) -> str:
+    """A legacy manual entry, as history: what a person saw, and plainly what the record cannot prove.
+
+    Section 8 keeps these entries readable and retires them as an input surface.  Recording an observation now
+    happens in a <b>manual session</b> attached to a campaign side (`hub.manual`), so the observation inherits that
+    side's box, package version and checklist revision.  A free-standing entry carries none of those, so this page
+    shows everything it holds and says that it can never count toward proven - it offers no form, because a "Save
+    verdicts" button here would invite new unattributed observations into a store that must not treat them as
+    verdicts about a build.
+    """
     entry = store.manual(entry_id)
     if entry.get("_unreadable"):
         return page("entry not readable", banner("This manual entry could not be read",
-                                                 str(entry.get("_unreadable"))), current="/manual")
+                                                 str(entry.get("_unreadable"))), current="/history")
     items = entry_items(entry)
     rows = []
     for item in items:
@@ -4142,8 +3221,7 @@ def manual_entry(store: Store, entry_id: str, *, notice: str = "", read_only: bo
         "items in this entry": len(items),
         "verdicts recorded": sum(1 for item in items if item.get("verdict")),
         "observed by": entry.get("operator"),
-    }),
-            banner("Recorded", notice) if notice else "",
+            }),
             facts([("box", f'<code>{esc(entry.get("box"))}</code>'),
                    ("started", _when(entry.get("started"))), ("state", badge(entry.get("state"))),
                    ("evidence root", f'<code>{esc(entry.get("evidence_root"))}</code>'
@@ -4176,40 +3254,13 @@ def manual_entry(store: Store, entry_id: str, *, notice: str = "", read_only: bo
     body.append("<h2>Items</h2>")
     body.append(table(["item", "verdict", "recorded", "what was seen", "evidence"], rows, compact=True,
                       empty="nothing recorded for this entry yet"))
-    if read_only:
-        # Section 8: legacy manual entries are history, not an input surface.  Recording what a person saw now
-        # happens in a session attached to a campaign side, so the observation inherits the box, the package
-        # version and the checklist revision that side was measured on.  These entries have none of that, so
-        # the page keeps them readable and says plainly that they can never count toward proven; a "Save
-        # verdicts" button here would invite new unattributed observations into a store that must not treat them
-        # as verdicts.
-        body.append('<p class=note>This entry describes <b>no specific build</b>: it was recorded outside a '
-                    'campaign, before sessions carried a side\'s box, version and checklist revision. It is kept '
-                    'here so the observation is not lost, and it never counts toward proven on any comparison. '
-                    'To record what you see, open a <b>manual session</b> from the campaign page, on the side '
-                    'you are standing at.</p>')
-        body.append('<p class=note><a href=/history>every run and entry</a></p>')
-    elif str(entry.get("state")) != "closed":
-        rows_html = "".join(
-            f"""<tr><td><code>{esc(item.get("item"))}</code></td>
-<td><select name="verdict:{esc(item.get("item"))}">{''.join(
-    f'<option value="{esc(value)}"{" selected" if str(item.get("verdict")) == value else ""}>{esc(value)}</option>'
-    for value in ("passed", "failed", "not_run"))}</select></td>
-<td><input name="note:{esc(item.get("item"))}" size=42 value="{esc(item.get("note") or "")}"
-     placeholder="what happened"></td>
-<td><input name="evidence:{esc(item.get("item"))}" size=28 value="{esc(item.get("evidence") or "")}"
-     placeholder="file on the box"></td></tr>""" for item in items)
-        body.append(f"""<h2>Record what you saw</h2>
-<form method=post action="/manual/{esc(entry_id)}/record"><table class=compact>
-<thead><tr><th>item</th><th>verdict</th><th>what was seen</th><th>evidence file</th></tr></thead>
-<tbody>{rows_html}</tbody></table>
-<input type=submit value="Save verdicts"></form>
-<form class=inline method=post action="/manual/{esc(entry_id)}/close">
-<input type=hidden name=operator value="{esc(entry.get("operator"))}">
-<input type=submit class=quiet value="Close this entry"></form>
-<p class=note>A verdict here is what a person concluded, and the note column is where the difference between
-"as expected" and "not as expected" is written down. The harness never fills this in.</p>""")
-    return page(f"manual · {entry_id}", "\n".join(body), current="/manual")
+    body.append('<p class=note>This entry describes <b>no specific build</b>: it was recorded outside a '
+                'campaign, before sessions carried a side\'s box, version and checklist revision. It is kept '
+                'here so the observation is not lost, and it never counts toward proven on any comparison. '
+                'To record what you see, open a <b>manual session</b> from the campaign page, on the side '
+                'you are standing at.</p>')
+    body.append('<p class=note><a href=/history>every run and entry</a></p>')
+    return page(f"manual · {entry_id}", "\n".join(body), current="/history")
 
 
 def directory_listing(title: str, base_url: str, names: list[str]) -> str:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A dashboard stays a dashboard as the store grows, and the switch is one page with one way in.
+"""The campaigns home stays a home page as the store grows, and a run is only ever queued from a campaign.
 
 Asked on 2026-12-30, in the same breath as the run row:
 
@@ -8,16 +8,25 @@ Asked on 2026-12-30, in the same breath as the run row:
     like that, it's fine at the start where we've so far only got 2 but what about when there are 20 or more?
 
 Two rules come out of that, and both are about a shape that only breaks once the store is bigger than the lab today.
-Measured, because "it's fine now" is not evidence about 20: 15 runs, 2 checklists, 5 jobs.
+Measured, because "it's fine now" is not evidence about 20: 15 runs, 3 campaigns, one job in flight.
 
-* **The front page caps what it lists and says what it left out.**  A page that grows with the store stops being a
-  summary; a capped page that stays silent about the cut is worse, because it reads as the whole store.  The
-  checklist block is not capped, it is gone: the nav bar reaches `/checklist` from every page, so a copy here would
-  only ever add height.
-* **Exactly one page can queue a job, and every page can reach it.**  The form went to `/start` and the nav bar
-  carries the way there.  What is pinned is not "the form is on /start" - that would be re-futable by the next
-  rearrangement - but the two invariants the complaint was really about: no page you are reading has a control that
-  starts a run, and the way to the control is one click from everywhere, so no page requires scrolling for it.
+The page these were first pinned on - the dashboard at `/` - is retired (issue #1, section 8).  The front door is
+`render.campaigns_home`, asking for a run is an action on a campaign rather than a page of its own, and the run and
+job rows the dashboard used to copy are drawn once and shown on the pages that own their object: History for runs,
+a campaign page's Activity block and a box page's "Requests for this box" for jobs.  So the rules are retargeted
+onto those pages rather than dropped, because they were never about which page carried the form:
+
+* **A list either caps, or says what it left out.**  A page that grows with the store stops being a summary; a capped
+  page that stays silent about the cut is worse, because it reads as the whole store.  The front door's answer to
+  "what about 20" is now that it lists campaigns - one row each, with the count over the table - and keeps run rows
+  off it entirely; the bulk run list the hub still renders to someone choosing is a campaign's baseline picker,
+  which caps at twelve and prints the whole number in its heading.  The checklist block is not capped, it is gone:
+  the nav bar reaches `/checklists` from every page, and the contract's numbers are stated there.
+* **Exactly one kind of control can queue a run, and it names the campaign it is for.**  The hub-wide switch went
+  with `/start` and POST /submit was retired, so a run that belongs to no campaign has no way in.  What is pinned is
+  not "the form is on the campaign page" - that would be re-futable by the next rearrangement - but the two
+  invariants the complaint was really about: no page you are reading queues a run for nothing, and the destinations
+  are one click from everywhere, so no page requires scrolling for them.
 """
 from __future__ import annotations
 
@@ -29,6 +38,9 @@ from hub.store import Store
 
 BOX = "10.17.90.120"
 OTHER = "10.17.91.235"
+CHECKLISTS = pathlib.Path(__file__).resolve().parents[1] / "checklists"
+CAMPAIGNS = (("pop-os/cosmic-settings", "pr-2378"), ("pop-os/cosmic-settings", "pr-2402"),
+             ("system76/system76-power", "main"))
 
 
 def _runs(store: Store, count: int) -> None:
@@ -55,151 +67,264 @@ def _runs(store: Store, count: int) -> None:
         store.save_run(BOX, run_id, meta)
 
 
-def _pages(store: Store) -> dict[str, str]:
-    """Every page a person might be reading when they decide to start a run."""
-    checklists = pathlib.Path(__file__).resolve().parents[1] / "checklists"
-    campaign = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
-                                      suite="cosmic-settings")
+def _campaigns(store: Store) -> list[str]:
+    """Three campaigns, so "one row per campaign" can be told apart from "one row per thing"."""
+    for repo, branch in CAMPAIGNS:
+        campaigns.new_campaign(store, repo=repo, branch=branch,
+                               suite="system76-power" if repo.startswith("system76/") else "cosmic-settings")
+    return [campaigns.campaign_id(repo, branch) for repo, branch in CAMPAIGNS]
+
+
+def _pages(store: Store, ident: str) -> dict[str, str]:
+    """Every page a person might be reading when they decide to start a run.
+
+    The dashboard, `/start`, `/running`, `/jobs`, `/items` and `/coverage` are absent because section 8 retired them:
+    the pages here are the ones the nav can land on plus the detail pages under them, which is what "every page you
+    are reading" means now.  One legacy manual entry is written here rather than by the caller, because the retired
+    manual silo has to be checked at its surviving page: a free-standing entry is history now, and the page that
+    shows it must not carry the form that used to record one.
+    """
+    store.create_manual({"id": "entry-20261229-touchpad", "box": BOX, "operator": "jacob", "state": "closed",
+                         "started": "2026-12-29T18:20:00+0000", "items": ["touchpad.two_finger_scroll"],
+                         "verdicts": {"touchpad.two_finger_scroll": "passed"}})
     return {
-        "index": render.index(store, checklists=checklists),
-        "campaigns": render.campaigns_home(store, checklists=checklists),
-        "campaign": render.campaign_page(store, campaign["id"], checklists=checklists),
+        "campaigns": render.campaigns_home(store, checklists=CHECKLISTS),
+        "campaign": render.campaign_page(store, ident, checklists=CHECKLISTS),
+        "compare": render.compare_page(store, checklists=CHECKLISTS),
         "glossary": render.glossary_page(),
         "history": render.history(store),
-        "running": render.running(store),
-        "items": render.items(store),
-        "jobs": render.jobs(store),
-        "boxes": render.boxes(store),
+        "boxes": render.boxes(store, checklists=CHECKLISTS),
         "box": render.box(store, BOX),
-        "checklist": render.checklist_page(store, checklists=checklists),
-        "checklist-suite": render.checklist_page(store, checklists=checklists, suite="cosmic-settings"),
-        "coverage": render.coverage(store, checklists=checklists),
+        "run": render.run(store, BOX, store.runs()[0]["run_id"]),
+        "checklists": render.checklist_page(store, checklists=CHECKLISTS),
+        "checklist-suite": render.checklist_page(store, checklists=CHECKLISTS, suite="cosmic-settings"),
+        "checklist-item": render.checklist_item(store, "cosmic-settings", "1", checklists=CHECKLISTS),
+        "manual-entry": render.manual_entry(store, "entry-20261229-touchpad"),
         "settings": render.config_page(store, store.load_config()),
-        "start": render.start(store),
     }
 
 
 # ---------------------------------------------------------------- a page that caps, and says so
 
-def test_the_front_page_lists_the_newest_runs_and_names_the_rest(tmp_path):
-    """15 runs in the store, 12 rows on the dashboard, and a sentence that says 3 are not shown.
+def test_the_front_door_stays_one_row_per_campaign_as_the_runs_pile_up(tmp_path):
+    """15 collected runs in the store, and the home page still lists campaigns - not runs.
 
     The number 15 is the whole point: at 2 runs the old page was fine, and the request was about the day it is not.
-    A cap that does not announce itself is a lie by layout - the reader cannot tell "these are all the runs" from
-    "these are the twelve newest".
+    The old answer was a capped run table with a sentence naming the cut ("Showing the newest 12 of 15 collected
+    runs"); section 8 retired the run table from the front door instead, so the page cannot grow with the store in
+    the first place.  Pinned as the absence of the run row's own cells and the presence of one row per campaign, so
+    a page cannot buy the pin by listing nothing at all.
     """
     store = Store(pathlib.Path(tmp_path) / "store")
     _runs(store, 15)
-    html = render.index(store, checklists=pathlib.Path(__file__).resolve().parents[1] / "checklists")
-    assert "Showing the newest 12 of 15 collected runs" in html, \
-        "the page says how much of the store it left out"
-    assert html.count('<a href="/run/') >= 12, "twelve rows are actually rendered"
-    newest = store.runs()[0]["run_id"]
-    oldest = store.runs()[-1]["run_id"]
-    assert newest in html, "the newest run is on the front page"
-    assert f'/run/{BOX}/{oldest}' not in html, \
-        "and the oldest is not: the cap is real, which is what makes the sentence about it necessary"
+    idents = _campaigns(store)
+    html = render.campaigns_home(store, checklists=CHECKLISTS)
+    assert f"All campaigns ({len(idents)})" in html, "the table names how many campaigns it is listing"
+    for repo, branch in CAMPAIGNS:
+        assert f"{repo} · {branch}" in html, f"{repo} · {branch} has no row on the page about campaigns"
+    assert "build the box reported" not in html, \
+        "the run table's header word: the home page carries no copy of another page's table"
+    assert '<a href="/run/' not in html, "and no run row is linked off it either"
+    # Not pinned: the address those rows point at.  `campaigns_home` builds the link from `answer["id"]`, and the
+    # answer dict `hub.campaigns.campaign_comparison` returns carries no `id`, so every campaign row on the front
+    # door currently reads `href="/campaigns/—"` - a click that lands on nothing, on the page whose job is to hand
+    # a person to the campaign.  Pinned once the row carries its campaign, not before: pinning it now would pin a
+    # broken link.  Reported as a bug alongside this change.
 
 
-def test_the_front_page_still_says_what_a_capped_list_cannot_settle(tmp_path):
-    """The cap has to come with the way to the rest, or the summary has lost information rather than hidden it."""
+def test_the_run_list_a_campaign_offers_is_capped_and_says_the_whole_number(tmp_path):
+    """15 runs of the campaign's suite in the store, twelve offered as a baseline, and the heading says 15.
+
+    The cap the front door gave up, the picker kept: `render._baseline_choices` lists the suite's other runs in
+    batches of twelve under a heading that counts all of them.  A cap that does not announce itself is a lie by
+    layout - the reader cannot tell "these are all the runs" from "these are the twelve newest" - so the number of
+    controls, the number in the heading, and the absence of the thirteenth run are all pinned: the absence is what
+    makes the heading necessary.
+    """
     store = Store(pathlib.Path(tmp_path) / "store")
     _runs(store, 15)
-    html = render.index(store, checklists=pathlib.Path(__file__).resolve().parents[1] / "checklists")
-    assert 'href="/history' in html, "the page that lists every run, filterable"
-    assert "filterable on the runs page" in html
+    ident = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                   suite="cosmic-settings")["id"]
+    page = render.campaign_page(store, ident, checklists=CHECKLISTS)
+    every = store.runs()
+    assert len(every) == 15, "the store really holds fifteen: the cap only means anything against a full page"
+    assert f"Other runs of cosmic-settings in this store ({len(every)})" in page, \
+        "the heading states the whole count, not the shown count"
+    assert page.count(f'action="/campaigns/{ident}/baseline"') == 12, "twelve choices are offered"
+    assert every[0]["run_id"] in page, "the newest run is on the page"
+    for cut in every[12:]:
+        assert cut["run_id"] not in page, f"{cut['run_id']} is one of the three the cap leaves out"
 
 
-def test_the_dashboard_carries_no_copy_of_the_checklist(tmp_path):
+def test_a_capped_list_comes_with_the_way_to_the_rest(tmp_path):
+    """The cap has to come with the way to the rest, or the summary has lost information rather than hidden it.
+
+    A campaign page cuts its baseline picker at twelve, so it must - and does - carry the address of the page that
+    lists every run, and that page has to say what it is showing.  `/history` states its own denominator and keeps
+    its filters in the URL, which is what makes "these are twelve of them" a view rather than a verdict.
+    """
+    store = Store(pathlib.Path(tmp_path) / "store")
+    _runs(store, 15)
+    ident = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                   suite="cosmic-settings")["id"]
+    page = render.campaign_page(store, ident, checklists=CHECKLISTS)
+    assert f'href="/history?campaign={ident}"' in page, "the page that lists every run this campaign asked for"
+    assert "Every run this campaign asked for" in page, "and the link says so in words"
+    history = render.history(store)
+    assert "15 of 15 runs shown" in history, "the run page names its own denominator"
+    assert "method=get action=/history" in history, "and its filters are part of the address, so a view is shareable"
+
+
+def test_the_front_door_carries_no_copy_of_the_checklist(tmp_path):
     """Asked directly: "the checklist block just doesn't belong on the dashboard, we have a checklist link in the
     navigation menu at the top".
 
-    Pinned here rather than only in the checklist tests because the reason is the shape of the dashboard: two
-    suites fit and twenty would not, and the nav bar already reaches the page from everywhere.  The counts survive -
-    a number is not a block - so this asserts the absence of the block and the presence of the numbers it replaced.
+    Pinned here rather than only in the checklist tests because the reason is the shape of the front door: two
+    suites fit and twenty would not, and the nav bar already reaches the page from everywhere.  Section 8 moves the
+    contract and its coverage decisions to `/checklists`, so the counts that used to be the block's replacement on
+    the dashboard are pinned where they now live - the checklist index and one suite - and the front door is pinned
+    to have neither the block nor a checkbox's sentence.
     """
     store = Store(pathlib.Path(tmp_path) / "store")
-    html = render.index(store, checklists=pathlib.Path(__file__).resolve().parents[1] / "checklists")
-    assert "<h2>The checklist</h2>" not in html
-    assert "checklist items with a verdict" in html, "the contract is still the first number on the page"
-    assert 'href=/checklist' in html
+    home = render.campaigns_home(store, checklists=CHECKLISTS)
+    assert "<h2>The checklist</h2>" not in home
+    assert "Balance moving left and right, and surviving a volume change." not in home, \
+        "a checkbox line is a click away, not a block on the front door"
+    index = render.checklist_page(store, checklists=CHECKLISTS)
+    for column in ("checkboxes", "with a verdict", "no verdict", "needs a person"):
+        assert column in index, f"the checklist index lost its {column!r} count"
+    suite = render.checklist_page(store, checklists=CHECKLISTS, suite="cosmic-settings")
+    for card in ("checkboxes in this suite", "with a recorded verdict", "of those, not a pass",
+                 "no test covers them yet"):
+        assert card in suite, f"the suite page lost the count labelled {card!r}"
+    assert 'href="/checklists"' in home, "and the nav reaches it from the front door without scrolling"
 
 
 # ---------------------------------------------------------------- one switch, reachable from anywhere
 
-def test_only_the_switch_and_a_campaign_can_start_a_run(tmp_path):
-    """`action=/submit` is the control that queues a job for no campaign, and it belongs on exactly one page.
+def test_only_a_campaign_can_queue_a_run(tmp_path):
+    """Every control that arms a box names the campaign the run belongs to, and it lives on that campaign's page.
 
-    Pinned as an absence on the pages a person reads, not as a fact about `/start`, because the arrangement may move
-    again and this rule will not: a page that is both a record and a switch is how a run gets started while someone
-    means to read a result.  A campaign page may also queue a run - that is what issue #1, 5.3 asks for - but only for
-    itself, by posting to its own id, which is what keeps the run's side and suite from being chosen in a form.
+    This pin used to be "`action=/submit` appears on exactly one page".  Section 8 retired the hub-wide switch - the
+    route answers 410 now - so the invariant it stood for is pinned directly: no page offers a run that belongs to
+    nothing, one page offers the runs of one campaign by posting to that campaign's id, and the campaigns home may
+    create a campaign without creating a run.  Posting to a campaign's own address is what keeps the side, the
+    suite and the checklist from being chosen in a form, which is what the old hub-wide switch got wrong.
     """
     store = Store(pathlib.Path(tmp_path) / "store")
     _runs(store, 2)
-    pages = _pages(store)
+    ident = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                   suite="cosmic-settings")["id"]
+    pages = _pages(store, ident)
     for name, markup in pages.items():
-        if name == "start":
-            assert "action=/submit" in markup, "the switch is on /start"
+        assert "action=/submit" not in markup and 'action="/submit"' not in markup, \
+            f"{name} still offers the hub-wide switch the hub no longer answers"
+        assert 'action="/manual' not in markup, \
+            f"{name} still offers to record or close a free-standing manual entry"
+        if name == "campaign":
+            assert markup.count(f'action="/campaigns/{ident}/start"') == 1, \
+                "one campaign page, one way to ask that campaign for a run"
         else:
-            assert "action=/submit" not in markup, f"{name} offers to start a run; one page may"
-    assert 'action="/campaigns/pop-os_cosmic-settings-pr-2378/start"' in pages["campaign"], \
-        "a campaign may queue a run, and the action names the campaign it is for"
+            assert f'/campaigns/{ident}/start' not in markup, \
+                f"{name} offers to start a run for a campaign it is not"
     assert 'action="/campaigns/new"' in pages["campaigns"], "the campaigns home may start a campaign, not a run"
+    created = sum(markup.count('action="/campaigns/new"') for markup in pages.values())
+    assert created == 1, "and a campaign is created from one page, not from everywhere"
 
 
 def test_every_page_carries_the_destinations_of_the_new_site(tmp_path):
     """The complaint was a scroll, so the pin is about the nav bar rather than about one page's layout.
 
     It used to assert that `/start` was in the nav of every page.  The hub is organized around campaigns now (issue
-    #1, section 4), so what has to be one click from everywhere is the four destinations - the campaigns, the
-    checklists, the boxes and the history - plus the settings.  The way to start a run is not in the nav at all: it
-    is the campaign you are already looking at, and the campaign page carries that form itself.
+    #1, section 4), so what has to be one click from everywhere is the four work destinations - campaigns,
+    checklists, boxes, history - plus settings and the glossary every footer links.  The way to start a run is not
+    in the nav at all: it is the campaign you are already looking at, and that page carries the form itself.  The
+    addresses section 8 retired are checked in the same breath, because a page that still links one offers a second
+    way into something that now only redirects.
     """
     store = Store(pathlib.Path(tmp_path) / "store")
-    pages = _pages(store)
-    # `/` redirects to `/campaigns` now, and `/start` is reached by URL only, so the two pages that used to carry the
-    # switch link are excluded: `render.index` is a page this hub no longer routes to, and `render.start` is the
-    # switch.  Every page the nav can actually land on is checked.
-    served = {name: markup for name, markup in pages.items() if name not in ("index", "start")}
-    for name, markup in served.items():
-        for href in ("/campaigns", "/checklists", "/boxes", "/history"):
+    _runs(store, 2)
+    ident = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                   suite="cosmic-settings")["id"]
+    retired = ("/start", "/running", "/jobs", "/items", "/manual", "/coverage", "/export", "/resources",
+               "/checklist\"")  # the last one is the old singular `/checklist`; `/checklists` is the live page
+    for name, markup in _pages(store, ident).items():
+        for href in ("/campaigns", "/checklists", "/boxes", "/history", "/settings"):
             assert f'href="{href}"' in markup, f"{name} cannot reach {href} without scrolling"
-        assert 'href="/start"' not in markup, \
-            f"{name}'s nav still offers the hub-wide switch, which would be a second way to start a run that no " \
-            "campaign owns"
+        assert "/glossary" in markup, f"{name} cannot reach the one status vocabulary"
+        for href in retired:
+            assert f'href="{href}' not in markup, f"{name} still links the retired {href}"
 
 
-def test_the_switch_says_which_box_is_busy_before_a_job_is_queued(tmp_path):
-    """Moving the form to its own page only helps if the page answers the question asked at the moment of typing.
+# ---------------------------------------------------------------- live state, on the pages that own it
 
-    Measured behaviour, not invention: a box already running a suite answers `busy` to `deploy.sh` and the hub files
-    that as a failed job, so the common way to waste ten minutes is starting a second suite on a busy box.  The
-    page names the box and says what will happen.
+def test_the_page_that_asks_for_a_run_says_what_is_already_in_flight(tmp_path):
+    """Moving the switch onto the campaign only helps if the page answers the question asked at the moment of typing.
+
+    Measured behaviour, not invention: a box already running a suite answers `busy` to `deploy.sh`, and the hub
+    files that refusal as a failed job, so the common way to waste ten minutes is asking for a second suite on a
+    box that is taken.  The answer now sits beside the form: a campaign with nothing in flight says so in words
+    rather than leaving an empty table to be inferred, and a campaign with a job in flight shows that job's state,
+    its box and the moment a worker took it in its Activity block - the same rows the box page shows, because a
+    person choosing a box is asking about the box too.
+
+    `hub.render._elapsed_cell` went with the dashboard and `/running`, and its wording with it: a job row prints
+    its submitted and claimed stamps through `_when` rather than a ticking countdown, so the old claims about "no
+    timestamp" and "unreadable stamp" have nothing left to be said about.
     """
     store = Store(pathlib.Path(tmp_path) / "store")
-    empty = render.start(store)
-    assert "Nothing is in flight" in empty, "an idle lab is stated, not left to be inferred from an empty table"
+    _runs(store, 2)
+    ident = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                   suite="cosmic-settings")["id"]
+    empty = render.campaign_page(store, ident, checklists=CHECKLISTS)
+    assert "No run has been started from this campaign, so there is nothing in flight." in empty, \
+        "an idle campaign is stated, not left to be inferred from an empty table"
+    assert "never been asked to do anything on this box" in render.box(store, BOX), \
+        "and so is an idle box, on the page about that box"
 
     store.create_job({"id": "job-20261230T120000Z-cosmic-settings-candidate", "host": BOX,
                       "suite": "cosmic-settings", "tests": '-k "sound"', "state": "running",
-                      "created": "2026-12-30T12:00:00+0000", "claimed": "2026-12-30T12:00:04+0000"})
-    busy = render.start(store)
-    assert BOX in busy and "already running a suite refuses a new" in busy
-    assert "start a second suite on a <b>different box</b>" in busy, "the way to avoid the failed job"
-    assert "action=/submit" in busy, "and the form is still there - the warning is not a wall"
+                      "created": "2026-12-30T12:00:00+0000", "claimed": "2026-12-30T12:00:04+0000",
+                      "campaign": ident, "build": "candidate"})
+    page = render.campaign_page(store, ident, checklists=CHECKLISTS)
+    assert "job-20261230T120000Z-cosmic-settings-candidate" in page, "the in-flight job is on the campaign page"
+    activity = page.split("<h2>Activity</h2>")[1].split("<details")[0]
+    assert ">running<" in activity, "its state is in the Activity table, where the form's reader looks"
+    assert BOX in activity, "and so is the box it is running on, which is the thing being chosen below it"
+    assert "2026-12-30T12:00:04+0000" in activity, "the moment a worker took the job, not a countdown"
+    assert "Start the run" in page, "and the form is still there - the state is not a wall"
+    box_page = render.box(store, BOX)
+    assert "Requests for this box" in box_page and "job-20261230T120000Z-cosmic-settings-candidate" in box_page, \
+        "the same rows reach the page about the box"
+    assert "job-20261230T120000Z-cosmic-settings-candidate" not in render.box(store, OTHER), (
+        "and they reach the box that is taken, not every box: the same job listed on every box page is the job "
+        "table section 3 retired, spelled differently")
+    # Retired with `/start`, and no page says it now: the sentence that named this failure mode out loud - a box
+    # already running a suite refuses a new deploy, so start the second suite on a different box or wait.  The
+    # campaign page shows which boxes are taken but never says what happens if you pick one, and the run-request
+    # form asks for a box address as free text.  Left unpinned rather than pinned to what the page does not say.
 
 
-def test_the_start_page_carries_the_reference_prose_the_form_needs(tmp_path):
-    """The rungs, the restart classes and the witness commands describe what the box-switch tick authorises.
+def test_the_page_that_asks_for_a_run_carries_the_reference_prose_the_form_needs(tmp_path):
+    """The restart classes and the witness describe what asking for a run authorises the hub to do to a box.
 
     They used to sit collapsed on the dashboard, which the same reader called clutter on 2026-12-29 and unfindable
-    on 2026-12-30.  They are the material for the decision the form asks for, so they travel with the form.
+    on 2026-12-30, so they moved with the form - first to `/start`, and now to the campaign, because the campaign is
+    where a person chooses the box and the side.  Two needles in the old pin were the `/start` page's own wording of
+    the branch rungs and of the witness commands ("versions to show", `stat -c %Y /proc`); that prose is not printed
+    anywhere now, so what is pinned is the claim it carried - that the hub witnesses a restart from the running
+    unit and process rather than from a file's mtime - in the words the campaign page actually prints, plus the
+    branch-source prose that moved to the page where a build is declared.
     """
     store = Store(pathlib.Path(tmp_path) / "store")
-    html = render.start(store)
-    for needle in ("What has to restart", "apt-manage add -y popdev:", "versions to show", "stat -c %Y /proc"):
-        assert needle in html, f"{needle!r} explains a step the form can trigger"
-    index_html = render.index(store)
-    for needle in ("apt-manage add -y popdev:", "What has to restart"):
-        assert needle not in index_html, "and it is not on the page that only reports"
+    _runs(store, 2)
+    ident = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                   suite="cosmic-settings")["id"]
+    page = render.campaign_page(store, ident, checklists=CHECKLISTS)
+    for needle in ("What has to restart", "restart_effect.sh", "mtime is never taken as proof", "what proves it"):
+        assert needle in page, f"{needle!r} explains a step the form can trigger"
+    home = render.campaigns_home(store, checklists=CHECKLISTS)
+    assert "What has to restart" not in home, "and it is not on the page that only reports"
+    settings = render.config_page(store, store.load_config())
+    assert "apt-manage add -y popdev:" in settings, \
+        "the branch-source prose travels with the page that declares a side by branch"

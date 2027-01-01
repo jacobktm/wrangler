@@ -4,17 +4,32 @@ A regression checklist is a comparison.  These pins exist because the easy mista
 page: "matched" when nothing was declared, a single-sided item counted as a comparison, or a verdict collected
 from a box that is on a different build than the one being reported.  Each of those is a wrong claim about the
 software under test, which is exactly what this project is not allowed to produce.
+
+The pages these claims are read off changed on 2026-12-31, with section 8 of the redesign.  A run's build is stated on
+its own run page and in the run rows on History; the pair, checkbox by checkbox, is the campaign page's comparison
+table; the side a run will be about is chosen on the campaign page's run form, whose handler is
+`Handler._campaign_start`; the declared builds are on Settings.  `/start`, `/coverage`, `/items`, `/item/<name>` and
+`/jobs` are gone, and a pin that lived on one of those names the page that says the same thing now, or says in a
+comment what retired it.
 """
 from __future__ import annotations
 
 import json
+import pathlib
 
 import pytest
 
 from hub import builds
+from hub import campaigns as campaign_records
+from hub import checklist as hub_checklist
 from hub.checklist import counts, paired, rows
-from hub.render import config_page, coverage, item, items, jobs, run, start
+from hub.render import box, campaign_page, checklist_item, config_page, run
+from hub.serve import Handler, Hub
 from hub.store import Store
+
+#: The hub's own checklists: a campaign page compares against them, so the campaign pins hand them over the way
+#: `hub.serve` does.
+CHECKLISTS = pathlib.Path(__file__).resolve().parents[1] / "checklists"
 
 DECLARED = {"defaults": {"targets": {"cosmic-settings": {
     "baseline": {"version": "1.12.0~1700000000~24.04~abcdef1", "commit": "abcdef1"},
@@ -109,8 +124,6 @@ class TestTheComparison:
         Comments are stripped before the search: the word appears in the code's own explanation of why it is gone,
         and a pin that fails because of a sentence teaches people to delete the sentence instead of the door.
         """
-        import pathlib
-
         source = (pathlib.Path(__file__).resolve().parent.parent / "hub" / "worker.py").read_text(encoding="utf-8")
         code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
         assert "force_build" not in code, "an override nobody offers is back in the worker"
@@ -120,20 +133,21 @@ class TestTheComparison:
         assert '"mismatched"' in code and "switch_build" in code, \
             "the refusal and the sanctioned alternative both have to be there for the first sentence to mean anything"
 
-    def test_the_two_build_renderers_read_the_two_shapes_they_are_given(self):
-        """A run record and an index entry are different facts, and this module shadowed one over the other.
+    def test_the_build_cell_reads_the_shape_a_run_record_gives_it(self):
+        """A run record and an index entry are different shapes, and this module shadowed one over the other.
 
-        Adding a per-item build cell under a name the run page already used silently replaced it: the run page lost
-        its "this run predates the hub naming a build" sentence and its verdict badges, and nothing else complained.
+        Adding a per-item build cell under a name the run page already used silently replaced it: the run page lost its
+        "this run predates the hub naming a build" sentence and its verdict badges, and nothing else complained.  The
+        other half of that pin read the per-item renderer, `_build_claim`; section 8 retired `/items` and
+        `/item/<name>`, and the page that lists an item's verdicts now reads its build column off `entry["side"]` - a
+        key the store never writes, so it prints "no build attributed" whatever the index holds.  `_build_claim` is
+        still in `hub/render.py` with nothing calling it, and its three sentences reach no page: that half of the pin
+        is gone with the claim, not bent into a test of dead code.
         """
-        from hub.render import _build_cell, _build_claim
+        from hub.render import _build_cell
 
         assert "predates the hub naming a build" in _build_cell({}), "the run page's sentence"
         assert "candidate" in _build_cell({"side": "candidate", "verdict": "matched"})
-        assert _build_claim({"build": "candidate", "build_verdict": "matched"}).count("candidate") == 1
-        assert "build not recorded" in _build_claim({}), "an index entry with no build says so"
-        assert "not declared" in _build_claim({"build": "baseline", "build_verdict": "not declared"}), \
-            "a named side that was never verified is shown as named and unverified"
 
     @pytest.mark.parametrize("verdict", builds.VERDICTS)
     def test_every_verdict_the_comparator_can_return_is_rendered_in_words(self, verdict):
@@ -144,6 +158,25 @@ class TestTheComparison:
         from hub.render import _build_cell
 
         assert verdict in _build_cell(meta["build"])
+
+
+class Asked(Handler):
+    """A handler with its transport stubbed out, because these pins want the records a form-post writes.
+
+    `Handler.__init__` binds a socket, and `_send`/`_redirect` answer a connection.  Neither is needed to see what
+    lands in a job record or a campaign record, so both are replaced here and no socket is opened.
+    """
+
+    def __init__(self, hub):
+        self.hub = hub
+        self.sent = []
+        self.redirects = []
+
+    def _send(self, status, body, content_type="text/html; charset=utf-8"):
+        self.sent.append(status)
+
+    def _redirect(self, location):
+        self.redirects.append(location)
 
 
 class TestSidesAndDeclarations:
@@ -275,11 +308,11 @@ class TestThePages:
         self.save(store, {})
         assert "predates the hub naming a build" in run(store, "10.17.90.120", "r1")
 
-    def test_an_item_page_names_the_build_behind_each_verdict(self, store):
-        """The item axis reads verdicts one at a time, so it has to say what each was a claim about.
+    def test_each_run_says_what_build_its_verdicts_are_a_claim_about(self, store):
+        """Two runs of one item, and the sentence each one owes about its own build.
 
-        Two runs for one item: the newer one verified as the baseline build, the older one from before the hub
-        recorded builds.  Neither label is inferred.
+        The newer run is verified as the baseline build; the older one predates the hub recording builds at all.
+        Neither label is inferred: each page prints the record's own answer for the run it is standing on.
         """
         store.save_config(DECLARED)
         for run_id, build, created in (("r2", {"side": "baseline", "verdict": "matched"}, "2026-12-29T00:00:00Z"),
@@ -291,16 +324,23 @@ class TestThePages:
             (directory / "manifest.json").write_text(json.dumps(
                 {"run_id": run_id, "created": created, "status": "passed", "summary": {},
                  "tests": [{"id": "sound.volume", "status": "passed", "evidence": []}]}), encoding="utf-8")
-        detail = item(store, "sound.volume")
-        assert "A · baseline" in detail and "build not recorded" in detail
-        assert "which build" in detail and "which build" in items(store)
+        assert "A · baseline" in run(store, "h", "r2"), "a verified run names the side its verdicts belong to"
+        assert "predates the hub naming a build" in run(store, "h", "r1"), \
+            "an unrecorded one says it was never recorded, rather than reading as the default side"
+        # What this pin used to assert as well - that the **item** page spelled those two states out verdict by
+        # verdict - has no page behind it any more.  `/items` and `/item/<name>` are retired, and the page that shows
+        # an item's verdicts now (`/checklists/<suite>/<n>`) reads its build column from `entry["side"]`, a key the
+        # store never writes: the index entry's key is `build`.  So every verdict there reads "no build attributed",
+        # proved or not, and `render._build_claim`, which wrote the three states, is called by no page.  That is a
+        # gap in what the redesign moved, not a claim to bend into passing.
 
-    def test_the_coverage_page_never_files_an_unverified_run_on_a_build(self, store):
+    def test_a_run_that_never_verified_its_build_is_counted_on_neither_side(self, store):
         """The same rule, checked on the page a person actually reads.
 
         One run, its build check answered `not declared`, two items with verdicts.  Before the fix the store filed
-        that run's verdicts under the candidate side by default, and `/coverage` counted them as claims about the
-        build under test.
+        that run's verdicts under the candidate side by default, and `/coverage` counted them as claims about the build
+        under test.  That page said it in a cell of its own - `<span class=note>no verified build</span>`, twice per
+        item - and those cells went with the page; the run page's pair note carries the sentence now.
         """
         manifest = {"items": [{"n": 1, "checkbox": "volume", "mode": "automated", "items": ["sound.volume"],
                                "test": "tests/t.py"},
@@ -317,11 +357,11 @@ class TestThePages:
             {"run_id": "r1", "created": "2026-12-29T00:00:00Z", "status": "passed", "summary": {},
              "tests": [{"id": "sound.volume", "status": "passed", "evidence": []},
                        {"id": "display.brightness", "status": "failed", "evidence": []}]}), encoding="utf-8")
-        html = coverage(store, checklists=checklists)
-        assert "not attributed to a build" in html
-        cells = html.count("<span class=note>no verified build</span>")
-        assert cells == 4, \
-            "both side cells of both items say the verdict has no build behind it, rather than reading as unrun"
+        html = run(store, "h", "r1")
+        assert "No build is declared for this side" in html, "the run says nothing validated it"
+        assert "2 item(s) have a verdict whose run never proved which build it was taken on" in html
+        assert "not counted on either side of the pair" in html, \
+            "the verdicts are kept and labelled as unattributed, not filed on a side and not left out"
 
     def test_an_index_written_by_the_old_attribution_rule_is_not_answered_from(self, store):
         """A cache is only safe while its entries mean what the reader thinks they mean.
@@ -376,12 +416,86 @@ class TestThePages:
             assert f'name="{path}"' in html, path
         assert "33991c1" in html and "abcdef1" in html, "the declared values are shown, not blanked"
 
-    def test_the_submit_form_asks_which_side_a_run_is_about(self, store):
-        html = start(store)
-        assert 'name=build' in html and "A · baseline" in html and "B · candidate" in html
+    def test_the_run_form_on_a_campaign_asks_which_side_the_run_is_about(self, store):
+        """`/start` is retired: a run is asked for from the campaign that is going to compare it.
 
-    def test_the_coverage_page_shows_an_item_s_verdict_on_each_side(self, store, tmp_path):
-        manifest = {"suite": "suite", "source": "example/TESTING.md", "parsed_from": "docs/x.md",
+        The side is still a choice a person makes and the hub records.  What moved is where the suite comes from -
+        the campaign's, not the form's - and the section 8 note in `serve.py` says why.
+        """
+        store.save_config(DECLARED)
+        ident = campaign_records.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                              suite="cosmic-settings")["id"]
+        html = campaign_page(store, ident)
+        assert 'action="/campaigns/pop-os_cosmic-settings-pr-2378/start"' in html, "the form belongs to the campaign"
+        assert "option value=candidate" in html and "option value=baseline" in html, \
+            "both sides are offered, so the page still asks which one this run is a claim about"
+        assert "name=side" in html and "name=build" not in html, \
+            "the choice is a side of the pair, never a build string someone can type in"
+        assert "name=suite" not in html, \
+            "the suite comes from the campaign: a run whose suite was chosen in a form can be compared against the " \
+            "wrong checklist"
+
+    def test_the_campaign_start_handler_records_the_side_and_keeps_the_campaign_s_suite(self, store):
+        """The handler behind that form, driven directly: no socket, no ssh, the records it would write.
+
+        `Handler.__init__` binds a socket, so the transport methods are stubbed on a subclass.  What is being pinned is
+        what lands in the job record and the campaign record, and neither of those needs a connection or a box.
+        """
+        store.save_config(DECLARED)
+        ident = campaign_records.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                              suite="cosmic-settings")["id"]
+
+        hub = Hub(pathlib.Path(__file__).resolve().parents[1], store)
+        Asked(hub)._campaign_start(ident, {"host": "10.17.90.120", "user": "system76", "password": "hunter2",
+                                           "suite": "system76-power", "side": "baseline",
+                                           "tests": '-k "sound_applications"', "switch_build": "1"})
+        queued = store.jobs()
+        assert len(queued) == 1, queued
+        job = queued[0]
+        assert job["suite"] == "cosmic-settings", \
+            "the suite the form posted is dropped: the campaign's own suite is the one its checklist can answer"
+        assert job["build"] == "baseline", "the side chosen on the form is the build this run is a claim about"
+        assert job["tests"] == '-k "sound_applications"', "the selection reaches the job exactly as it was typed"
+        assert job["campaign"] == ident, "an unclaimed job is a run no campaign will ever compare"
+        assert job["pair"] == "" and job["switch_build"] is True, \
+            "unticked, a campaign asks for one side, and the box-switch the person made is carried through to it"
+        assert store.campaign(ident)["requested_runs"][0]["side"] == "baseline", \
+            "the campaign knows which side is in flight, so its page can say so while it is"
+
+    def test_the_pair_tick_reaches_the_job_because_the_worker_still_queues_the_other_side(self, store):
+        """Both sides on one box is still available, so the control that asks for it is on the campaign form.
+
+        Measured while retiring the switch page: `hub.worker.queue_follow_up` still builds the second job, the run page
+        still tells a reader how to close a one-sided gap, and `Handler._enqueue` still settles the field - but the
+        only field named `pair` was on the retired page, so the path had been left reachable from a hand-written job
+        record and from no form.  §5.2.4 says the same box or different boxes is the person's call, so the tick moved
+        with the form rather than being deleted along with the page.
+        """
+        store.save_config(DECLARED)
+        ident = campaign_records.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                              suite="cosmic-settings")["id"]
+        hub = Hub(pathlib.Path(__file__).resolve().parents[1], store)
+        Asked(hub)._campaign_start(ident, {"host": "10.17.90.120", "user": "system76", "side": "candidate",
+                                           "switch_build": "1"})
+        first = store.jobs()[0]
+        assert first["pair"] == "", "unticked stays one side per run, which is what the campaign page recommends"
+        store.update_job(str(first["id"]), state="done")
+        Asked(hub)._campaign_start(ident, {"host": "10.17.90.120", "user": "system76", "side": "candidate",
+                                           "switch_build": "1", "pair": "both"})
+        second = store.jobs()[-1]
+        assert second["pair"] == "other-side", \
+            "ticked, the worker's follow-up job is what measures both sides on one box, and it is asked for here"
+        assert second["switch_build"] is True, \
+            "the follow-up carries the box-switch, because a box left on one side's build is not on the other's"
+
+    def test_a_campaign_page_shows_an_item_s_verdict_on_each_side(self, store, tmp_path):
+        """The checkbox-by-checkbox A/B matrix, now on the campaign that measured it.
+
+        `/coverage` said the same thing in a table of its own and is retired.  Its two tally labels - `paired on both
+        builds` and `one build only` - are still what `hub.checklist.counts` produces, but no page prints those
+        sentences; the campaign's comparison column prints the verdict words instead, which is what is pinned here.
+        """
+        manifest = {"suite": "cosmic-settings", "source": "example/TESTING.md", "parsed_from": "docs/x.md",
                     "items": [{"n": 1, "checkbox": "volume", "mode": "automated",
                                "items": ["sound.volume"], "test": "tests/t.py"},
                               {"n": 2, "checkbox": "seconds", "mode": "automated",
@@ -389,6 +503,7 @@ class TestThePages:
         checklists = tmp_path / "checklists"
         checklists.mkdir()
         (checklists / "cosmic-settings.json").write_text(json.dumps(manifest), encoding="utf-8")
+        digest = hub_checklist.digest(checklists)
         runs = {"r1": [{"id": "sound.volume", "status": "passed", "evidence": []}],
                 "r2": [{"id": "sound.volume", "status": "passed", "evidence": []},
                        {"id": "time.seconds", "status": "failed", "evidence": []}]}
@@ -396,16 +511,59 @@ class TestThePages:
                  "r2": {"side": "candidate", "verdict": "matched"}}
         for run_id, tests in runs.items():
             store.save_run("h", run_id, {"host": "h", "run_id": run_id, "suite": "cosmic-settings",
-                                         "run_status": "passed", "versions": {}, "build": sides[run_id]})
+                                         "run_status": "passed", "versions": {}, "build": sides[run_id],
+                                         "checklist": {"digest": digest,
+                                                       "suites": {"cosmic-settings": {"items": 2}}}})
             directory = store.run_dir("h", run_id) / "bundle"
             directory.mkdir(parents=True, exist_ok=True)
             (directory / "manifest.json").write_text(json.dumps(
                 {"run_id": run_id, "created": run_id, "status": "passed", "summary": {}, "tests": tests}),
                 encoding="utf-8")
-        html = coverage(store, checklists=checklists)
-        assert "A · baseline" in html and "B · candidate" in html
-        assert "paired on both builds" in html and "one build only" in html
-        assert "seconds" in html, "the item with a verdict on one side only is still listed, as one-sided"
+        ident = campaign_records.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                              suite="cosmic-settings")["id"]
+        assert campaign_records.choose_baseline(store, ident, host="h", run_id="r1", current_digest=digest)["ok"]
+        assert campaign_records.add_candidate(store, ident, host="h", run_id="r2")["ok"]
+        html = campaign_page(store, ident, checklists=checklists)
+        assert "baseline (A)" in html and "candidate (B)" in html, "the table says which column is which side"
+        assert "passed on both sides" in html, "the checkbox both sides recorded is a comparison, not two facts"
+        assert "candidate only" in html and "the baseline side recorded nothing" in html, \
+            "the item with a verdict on one side is still listed, and named as one-sided rather than as a pass"
+
+
+    def test_an_item_page_names_the_side_of_every_verdict_it_lists(self, store, tmp_path):
+        """Criterion 8, on the page that lists verdicts one at a time instead of counting them.
+
+        Measured while retargeting the retired `/item` pins: that row read `entry.get("side")`, a key this store has
+        never written - the item index carries `build` and `build_verdict` - so every verdict row on an item page read
+        "no build attributed", whether the run had proved its build or not, and a reviewer could not tell a proved
+        verdict from an unproved one anywhere but on a campaign page.  The renderer that reads the right keys
+        (`_build_claim`) was sitting in `hub/render.py` with no caller at all.
+        """
+        manifest = {"suite": "cosmic-settings", "source": "example/TESTING.md", "parsed_from": "docs/x.md",
+                    "items": [{"n": 1, "checkbox": "volume", "mode": "automated",
+                               "items": ["sound.volume"], "test": "tests/t.py"}]}
+        checklists = tmp_path / "checklists"
+        checklists.mkdir()
+        (checklists / "cosmic-settings.json").write_text(json.dumps(manifest), encoding="utf-8")
+        for run_id, build in (("r-proved", {"side": "baseline", "verdict": "matched"}),
+                              ("r-unproved", {"side": "candidate", "verdict": "unverifiable"}),
+                              ("r-old", {})):
+            store.save_run("h", run_id, {"host": "h", "run_id": run_id, "suite": "cosmic-settings",
+                                         "run_status": "passed", "versions": {}, "build": build})
+            directory = store.run_dir("h", run_id) / "bundle"
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "manifest.json").write_text(json.dumps(
+                {"run_id": run_id, "created": run_id, "status": "passed", "summary": {},
+                 "tests": [{"id": "sound.volume", "status": "passed", "evidence": []}]}), encoding="utf-8")
+        html = checklist_item(store, "cosmic-settings", "1", checklists=checklists)
+        assert "A · baseline" in html, \
+            "the run whose box confirmed the declared build is named as that side, on the row that recorded it"
+        assert "B · candidate" in html and "unverifiable" in html, \
+            "a side named but never proved says it was never proved: the side is not the same claim as the proof"
+        assert "build not recorded" in html, \
+            "a run collected before the hub asked a box what it was running keeps that fact on its row"
+        assert "no build attributed" not in html, \
+            "the sentence the broken row printed for all three cases; it is not a state this hub records"
 
 
 class TestWhichSideTheBoxIsOn:
@@ -494,7 +652,8 @@ class TestThePairJobs:
         assert record["wanted"] == "1.12.0~1700000000~24.04~abcdef1"
 
     def with_held_package(self, store, name: str = "", *, publish: bool = True) -> str:
-        """Declare a held `.deb` for the baseline side, and publish it on the Resources page only when asked."""
+        """Declare a held `.deb` for the baseline side, and publish it under Settings' 'Files the boxes fetch' only
+        when asked."""
         document = json.loads(json.dumps(DECLARED))
         leaf = document["defaults"]["targets"]["cosmic-settings"]["baseline"]
         if name and publish:
@@ -517,7 +676,13 @@ class TestThePairJobs:
         record = install_build(store, self.job(), host="10.17.90.120", user="system76",
                                suite="cosmic-settings", to_side="baseline")
         assert record["ok"] is False and record["rc"] == 12
-        assert "does not hold" in record["note"] and "Resources page" in record["note"]
+        assert "does not hold" in record["note"] and "Settings page" in record["note"], \
+            "the refusal names the page a person has to act on - the switch page and the Resources page are both gone"
+        note_section = "Files the boxes fetch"
+        assert note_section in record["note"], "the note quotes the section it means"
+        assert note_section in config_page(store, store.load_config()), \
+            "and that section is a heading the Settings page really prints: a refusal that sends a reader to a page " \
+            "this hub retired is an instruction they cannot follow"
 
     def test_a_published_held_package_is_carried_to_the_box_before_anything_is_installed(self, store):
         from hub.worker import install_build
@@ -561,20 +726,84 @@ class TestThePairJobs:
         assert rsync_transport(["-b", "10.17.90.225"]) == "ssh -b 10.17.90.225"
 
 
+    def test_a_run_page_points_at_a_page_that_exists_when_it_says_how_to_close_a_gap(self, store):
+        """The gap sentence is an instruction, so it has to name a page a reader can actually open.
+
+        The retired wording sent a person to "the submit form", which answers 410 with a reason now.  The replacement
+        quotes the campaign block in the words that block prints - and a run no campaign owns is told that plainly,
+        because pointing at a campaign that does not exist would be the same mistake in the other direction.
+        """
+        store.save_config(DECLARED)
+        store.save_run("10.17.90.120", "r1", {"host": "10.17.90.120", "run_id": "r1", "suite": "cosmic-settings",
+                                              "run_status": "passed", "versions": {},
+                                              "build": {"side": "candidate", "verdict": "matched", "detail": [],
+                                                        "expected": {}, "found": {}}})
+        html = run(store, "10.17.90.120", "r1")
+        assert "To close a gap, this box has to be on" in html
+        for retired in ("submit form", "Resources page", "/start", "/submit"):
+            assert retired not in html, f"the page tells a reader to use {retired}, which this hub retired"
+        assert "No campaign owns this run" in html, \
+            "and the run is told what it actually is: a run outside a campaign has nothing to ask"
+
+    def test_a_campaign_s_own_run_is_sent_to_the_block_that_asks_for_a_run(self, store):
+        store.save_config(DECLARED)
+        ident = campaign_records.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                              suite="cosmic-settings")["id"]
+        store.save_run("10.17.90.120", "r1", {"host": "10.17.90.120", "run_id": "r1", "suite": "cosmic-settings",
+                                              "run_status": "passed", "versions": {}, "campaign": ident,
+                                              "build": {"side": "candidate", "verdict": "matched", "detail": [],
+                                                        "expected": {}, "found": {}}})
+        html = run(store, "10.17.90.120", "r1")
+        assert "Ask the campaign this run belongs to" in html and "Start a run from this campaign" in html, \
+            "the instruction names the block by the words the campaign page prints, not by a route"
+        assert "No campaign owns this run" not in html, "a run that has an owner is not told it does not"
+
+
 class TestThePagesSayTheSide:
     @pytest.fixture
     def store(self, tmp_path):
         return Store(tmp_path / "store")
 
-    def test_the_submit_form_asks_for_both_sides_and_names_the_switch(self, store):
-        html = start(store)
-        assert "name=pair" in html and "name=switch_build" in html and "name=password" in html
-        assert "apt-get install --allow-downgrades" in html, \
+    def test_the_campaign_run_form_names_the_switch_and_the_password_it_asks_for(self, store):
+        """The tick that lets the hub touch a box's software is still an explicit, described choice.
+
+        Section 8 retired `/start`, which is where these controls were typed.  The campaign page's run form carries the
+        switch and the password, and says what ticking the switch authorises.
+        """
+        store.save_config(DECLARED)
+        ident = campaign_records.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                              suite="cosmic-settings")["id"]
+        html = campaign_page(store, ident)
+        assert "name=switch_build" in html and "name=password" in html and "name=tests" in html
+        assert "is the only way the hub changes a box" in html, \
             "the page says what ticking the box actually authorises"
-        assert "reprovision" in html and "if it says so" in html, \
-            "the page says the overlay action exists and that it depends on what the box reports"
+        assert "refused before anything is armed" in html and "move the box by hand" in html, \
+            "and what happens when the box is not on the declared build and nobody ticked it"
         assert "not something this hub does yet" not in html, \
             "the sentence that said the hub cannot freshen an overlay must not outlive the feature"
+        # One half of this pin has no control behind it any more: the form no longer spells out the
+        # `apt-get install --allow-downgrades` command.  `builds.install_hint` still writes it, and it reaches the job
+        # record and the run page's gap sentence rather than a form.  The reprovision sentence `/start` carried ("if it
+        # says so") now belongs to the box page, which `tests/test_hub_provisioning.py` pins.
+
+    def test_the_run_form_carries_both_ticks_the_switch_page_used_to_offer(self, store):
+        """Two controls came here with the form, and both are pinned because deleting a page loses its controls quietly.
+
+        `pair` - one job, then its other side on the same box - is what §5.2.4's "same box or different boxes" means in
+        practice, and the worker still queues that second job; if the form did not offer it, the path would live only in
+        a hand-written job record.  The selection warning is here for the same reason: the hub passes `-k ...` through
+        untouched, and a form that hides that turns a typo into a run with nothing to report.
+        """
+        store.save_config(DECLARED)
+        ident = campaign_records.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                              suite="cosmic-settings")["id"]
+        html = campaign_page(store, ident)
+        assert "name=pair" in html and "then the other side, on this same" in html, \
+            "the pair tick is on the only form that asks for a run"
+        assert "its own job after" in html and "which job it was started" in html, \
+            "and the page says the second side is a second job, attributed to the one that asked for it"
+        assert "handed to the harness" in html and "as written" in html, \
+            "the selection is passed through verbatim, and the form says so where it is typed"
 
     def test_the_run_page_says_which_build_it_left_the_box_on(self, store):
         store.save_run("h", "r1", {"host": "h", "run_id": "r1", "suite": "cosmic-settings",
@@ -599,7 +828,12 @@ class TestThePagesSayTheSide:
                                              "expected": {}, "found": {}}})
         assert "was not recorded for this run" in run(store, "h", "r1")
 
-    def test_the_jobs_page_shows_the_side_and_the_switch_result(self, store):
+    def test_a_box_page_shows_the_side_and_the_refused_switch(self, store):
+        """A switch the hub tried, and the box refused, is reported on the page about that box.
+
+        This job arrived through no campaign, so it is the box's request to carry - and the failure is a fact about
+        that machine's packages.
+        """
         store.create_job({"id": "job-b", "state": "failed", "host": "10.17.90.120", "suite": "cosmic-settings",
                           "build": "baseline",
                           "build_switch": {"ok": False, "rc": 12, "subject": "cosmic-settings",
@@ -607,7 +841,7 @@ class TestThePagesSayTheSide:
                                            "note": "the archive does not carry cosmic-settings="
                                                    "1.12.0~1700000000~24.04~abcdef1: that side cannot be "
                                                    "installed on this box"}})
-        html = jobs(store)
+        html = box(store, "10.17.90.120")
         assert "A · baseline" in html
         assert "the archive does not carry" in html, \
             "a side that cannot be obtained is a lab fact, and it belongs on the page rather than in a log"
@@ -645,23 +879,38 @@ class TestTheRunIdIsTheNewRun:
 
 
 class TestTheSelectionFieldMeansWhatTheWorkerDoes:
-    """The form must describe the field as the worker passes it: verbatim, -k included.
+    """The selection is forwarded as typed, and the record and the page print what was typed.
 
     The old placeholder showed a bare `audio or sound` under a label naming -k, and the field is forwarded
     verbatim - the bare phrase became a pytest path, matched nothing, and is what produced the incident
     `TestTheRunIdIsTheNewRun` pins.
     """
 
-    def test_the_start_page_shows_the_verbatim_shape(self, tmp_path):
-        """The selection field's warning lives where the selection is typed - on `/start` since 2026-12-30."""
-        from hub.render import start
-        from hub.store import Store
-        html = start(Store(tmp_path / "store"))
-        assert "passed verbatim" in html
-        assert '-k "audio or sound"' in html, ("the placeholder is the real working value, quoting and all - "
-                                               "the attribute is single-quoted in the source, so demanding "
-                                               "&quot; here pinned my own assumption about escaping, not what "
-                                               "the code emits (measured at the deploy gate, 2026-12-29)")
+    def test_the_worker_passes_the_selection_through_and_records_that_same_string(self):
+        """No quoting and no rewriting: what the field held is the argument the box gets, and the record's answer."""
+        repo = pathlib.Path(__file__).resolve().parents[1]
+        source = (repo / "hub" / "worker.py").read_text()
+        assert '"scripts/lab-run.sh", target, run_name, tests]' in source, \
+            "the selection goes over as one argument, so a -k expression arrives as a -k expression and not as a path"
+        assert '"selection": tests or None' in source, \
+            "the run record stores that same string: a page that showed only the suite would make a -k run and a " \
+            "whole-suite run of the same suite look like repeats of each other"
+
+    def test_a_run_page_prints_the_selection_it_was_given(self, store):
+        """The surviving half of the old warning, on the page that has to be readable years later.
+
+        `/start` carried a sentence saying its selection field was passed verbatim.  No page says that sentence now,
+        so it is not pinned; what is pinned is the fact the sentence existed to protect - that a run says which tests
+        it ran.  The quotes arrive as `&quot;` because this is element text, the opposite of the placeholder attribute
+        the retired pin had to leave unquoted (measured at the deploy gate, 2026-12-29).
+        """
+        store.save_run("h", "r1", {"host": "h", "run_id": "r1", "suite": "cosmic-settings",
+                                   "run_status": "passed", "versions": {}, "selection": '-k "audio or sound"'})
+        html = run(store, "h", "r1")
+        assert '-k &quot;audio or sound&quot;' in html, \
+            "the selection reaches the page character for character, quoting and all"
+        assert "no selection recorded" not in html, \
+            "a run that says what it was asked for must not also say it was asked for nothing"
 
 
 class TestTheAskListIsTheSuitesOwn:

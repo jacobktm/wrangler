@@ -401,13 +401,13 @@ def table(headers: list[str], rows: list[list[str]], *, empty: str = "nothing re
     # cell strings, so every table on the hub rendered as an empty grid with its contents run together above it -
     # which is exactly the wall of text the dashboard was criticised for ("…on 10.17.90.12011 min deploy →
     # collect38 items38 passed…"), and why no column, no row height and no striping ever took effect.  A caller
-    # that already wrote its own `<td>` (the manual-entry form, which needs `name=` attributes on its inputs) is
-    # left alone rather than double-wrapped.
+    # that already wrote its own `<td>` is left alone rather than double-wrapped.  No page does that since
+    # section 8 retired the manual-entry form; a manual session writes its own table in `session_page`.
     body = "".join("<tr>" + "".join(cell if cell.lstrip().lower().startswith("<td") else f"<td>{cell}</td>"
                                     for cell in row) + "</tr>" for row in rows)
-    # Striping is for the long tables - `/history`, `/items`, a 36-row checklist - where the eye has to carry a row
-    # across six columns.  On a two-row table it is noise, so the default is by length, and a caller that knows
-    # better can say so.  There is deliberately no scroll wrapper: a wrapper makes the wrapper the sticky
+    # Striping is for the long tables - `/history`, a campaign's comparison, a 36-row checklist - where the eye has to
+    # carry a row across six columns.  On a two-row table it is noise, so the default is by length, and a caller that
+    # knows better can say so.  There is deliberately no scroll wrapper: a wrapper makes the wrapper the sticky
     # containing block, and the column headers would stop following a long table down the page.
     classes = [ "compact" if compact else "", "striped" if (len(rows) >= 8 if striped is None else striped) else "" ]
     attributes = " ".join(name for name in classes if name)

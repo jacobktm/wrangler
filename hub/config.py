@@ -158,11 +158,11 @@ FIELDS: tuple[dict[str, Any], ...] = (
      "help": "the source commit inside that version string; the identity when both sides have one"},
     {"path": "targets.cosmic-settings.baseline.deb", "kind": "file", "scope": "target",
      "label": "A · baseline cosmic-settings held package", "default": "",
-     "help": "a .deb published on the hub's Resources page, for a build the archives no longer carry: the hub "
+     "help": "a .deb published on the hub's Settings page, under 'Files the boxes fetch', for a build the archives no longer carry: the hub "
              "copies it to the box and installs that file, and the box's own version answer is still the proof"},
     {"path": "targets.cosmic-settings.candidate.deb", "kind": "file", "scope": "target",
      "label": "B · candidate cosmic-settings held package", "default": "",
-     "help": "a .deb published on the hub's Resources page, for a build the archives no longer carry"},
+     "help": "a .deb published on the hub's Settings page, under 'Files the boxes fetch', for a build the archives no longer carry"},
     {"path": "targets.system76-power.baseline.version", "kind": "version", "scope": "target",
      "label": "A · baseline system76-power version", "default": "",
      "help": "the package version this box should be running for a system76-power run on the baseline build"},
@@ -177,10 +177,10 @@ FIELDS: tuple[dict[str, Any], ...] = (
      "help": "the source commit inside that version string; the identity when both sides have one"},
     {"path": "targets.system76-power.baseline.deb", "kind": "file", "scope": "target",
      "label": "A · baseline system76-power held package", "default": "",
-     "help": "a .deb published on the hub's Resources page, for a build the archives no longer carry"},
+     "help": "a .deb published on the hub's Settings page, under 'Files the boxes fetch', for a build the archives no longer carry"},
     {"path": "targets.system76-power.candidate.deb", "kind": "file", "scope": "target",
      "label": "B · candidate system76-power held package", "default": "",
-     "help": "a .deb published on the hub's Resources page, for a build the archives no longer carry"},
+     "help": "a .deb published on the hub's Settings page, under 'Files the boxes fetch', for a build the archives no longer carry"},
 
     # A side can be a branch instead of a remembered version.  Measured on 2026-12-29: Pop publishes a staging
     # archive at http://apt.pop-os.org/staging/<branch>, one directory per branch and per pull request, and
@@ -247,7 +247,7 @@ _COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
 #: letters, digits, dots and dashes only - no slash, no colon, no space.  repolib's own validator rejects a slash,
 #: and it builds the archive path from the branch, so anything outside this set cannot name a branch.
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-#: A held `.deb` published on the hub's Resources page.  A file **name**, never a path or a URL: the hub takes it
+#: A held `.deb` published on the hub's Settings page, under "Files the boxes fetch".  A file **name**, never a path or a URL: the hub takes it
 #: out of its own resources directory, so anything that could climb out of that directory, or be read as something
 #: other than one file name at the remote end, is refused here rather than in an ssh error on a lab box.
 _DEB_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]*\.deb$")

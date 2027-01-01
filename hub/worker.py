@@ -674,8 +674,8 @@ def install_build(store: Store, job: dict[str, Any], *, host: str, user: str, su
         if not local.is_file():
             return {"ok": False, "rc": 12, "subject": subject, "to_side": to_side, "command": "", "tail": "",
                     "wanted": wanted, "held": held,
-                    "note": f"the hub's Resources page does not hold {held}: publish it there before asking for "
-                            "a run on that side"}
+                    "note": f"the hub's Settings page does not hold {held}: publish it under \"Files the boxes "
+                            "fetch\" on that page before asking for a run on that side"}
         remote_held = f"~/gui-testing/held/{held}"
         prepare = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}",
                                "mkdir -p ~/gui-testing/held"], env=env, timeout=60)
@@ -1467,13 +1467,3 @@ def recover_run(store: Store, job: dict[str, Any], *, repo: Path | None = None) 
             "note": f"collected {run_id} ({meta['run_status']}) from {target}; the pointer is the box's own "
                     f"record of the last bundle it launched"}
 
-
-def start_manual_evidence(store: Store, repo: Path, entry: dict[str, Any]) -> dict[str, Any]:
-    """Registration evidence: the version block and a witness snapshot, taken when the session starts."""
-    raw, parsed = version_evidence(entry["box"], entry.get("user") or "system76")
-    return store.update_manual(
-        entry["id"],
-        versions=parsed, versions_raw=raw, versions_command=version_evidence_text(),
-        witnesses=witness_snapshot(entry["box"], entry.get("user") or "system76"),
-        evidence_run=f"manual-{entry['id']}",
-    )

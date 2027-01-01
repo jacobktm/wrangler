@@ -28,7 +28,7 @@ from hub import render
 from hub import vocabulary as words
 from hub.theme import esc
 from hub.store import Store, host_allowed
-from hub.worker import process_job, push_dut_config, recover_run, start_manual_evidence
+from hub.worker import process_job, push_dut_config, recover_run
 
 
 class Hub:
@@ -111,6 +111,10 @@ class Handler(BaseHTTPRequestHandler):
             # own comparison machinery with a substituted side - not to build a second comparison for the link.
             self._page(render.campaign_page(store, parts[1], checklists=self.hub.repo / "checklists",
                                             against=_one(parse_qs(parsed.query), "run")))
+        elif parts == ["campaigns", "new"]:
+            # The create flow is the campaigns home's form: the button and the bookmark land on the form itself
+            # rather than on a second copy of it, and the fragment is how a browser is told "this control, here".
+            self._redirect("/campaigns#create-campaign")
         elif parts[0] == "campaigns" and len(parts) == 2:
             self._page(render.campaign_page(store, parts[1], checklists=self.hub.repo / "checklists"))
         elif parts[0] == "glossary":
@@ -132,20 +136,13 @@ class Handler(BaseHTTPRequestHandler):
         elif parts[0] in ("checklist", "checklists") and len(parts) == 3:
             self._page(render.checklist_item(store, parts[1], parts[2], checklists=self.hub.repo / "checklists"))
         elif parts[0] == "coverage":
-            self._page(render.coverage(store, checklists=self.hub.repo / "checklists"))
-        elif parts[0] == "export" and len(parts) == 1:
-            self._page(render.export_index(store, checklists=self.hub.repo / "checklists"))
-        elif parts[0] == "export" and len(parts) == 2 and parts[1].endswith(".md"):
-            # The plain-text export, for pasting into a pull request.  Served as text, not as a page in chrome:
-            # what a reviewer wants is the checklist itself, marks and links included, with nothing around it.
-            suite = parts[1][:-3]
-            markdown = render.report_markdown(store, suite, checklists=self.hub.repo / "checklists")
-            if markdown is None:
-                self._page(render.export_page(store, suite, checklists=self.hub.repo / "checklists"))
-            else:
-                self._send(200, markdown.encode("utf-8"), "text/markdown; charset=utf-8")
-        elif parts[0] == "export" and len(parts) == 2:
-            self._page(render.export_page(store, parts[1], checklists=self.hub.repo / "checklists"))
+            # Section 8: the coverage page's decisions live on the checklists, and its A/B matrix is the comparison
+            # on a campaign page.  A redirect keeps an old bookmark arriving at the rule rather than at nothing.
+            self._redirect("/checklists")
+        elif parts[0] == "export":
+            # The export is an action on a campaign (`/campaigns/<id>/checklist.md`), not a page in the nav; the
+            # store-wide suite export it replaces mixed two runs without a campaign deciding which two.
+            self._redirect("/campaigns")
         elif parts[0] == "box" and len(parts) == 2:
             self._page(render.box(store, parts[1]))
         elif parts[0] == "run" and len(parts) == 4 and parts[3] == "checklist.md":
@@ -162,34 +159,46 @@ class Handler(BaseHTTPRequestHandler):
         elif parts[0] == "run" and len(parts) == 3:
             self._page(render.run(store, parts[1], parts[2]))
         elif parts[0] == "jobs":
-            self._page(render.jobs(store))
+            # The queue page is retired: a job belongs to a campaign (its Activity) or to a box (its requests), and
+            # the recover control - the one action the old page offered - travels with the rows to those pages.
+            # The POST `/jobs/<id>/recover` stays: an action is not a page.  A bookmark for a job still in the store
+            # lands on the page that now holds it, rather than on a generic one.
+            wanted = parts[1] if len(parts) > 1 else ""
+            known = next((job for job in store.jobs() if str(job.get("id") or "") == wanted), None)
+            if known and str(known.get("campaign") or ""):
+                self._redirect(f"/campaigns/{known['campaign']}")
+            elif known and known.get("host"):
+                self._redirect(f"/box/{known['host']}")
+            else:
+                self._redirect("/campaigns")
         elif parts[0] == "start" and len(parts) == 1:
-            # The switch, on its own page.  The POST that queues a job is `/submit`, unchanged: this page only asks.
-            self._page(render.start(store))
+            # Section 8: starting a run is the create-campaign flow.  The switch page only asked for a run, and the
+            # asking now happens beside the campaign the run will belong to; the queue endpoint behind it (`POST
+            # /submit`) is retired too, because a job attached to no campaign can never join a comparison.
+            self._redirect("/campaigns#create-campaign")
         elif parts[0] == "manual" and len(parts) == 1:
-            self._page(render.manual_list(store))
+            self._redirect("/history")
         elif parts[0] == "manual" and len(parts) == 2:
-            self._page(render.manual_entry(store, parts[1]))
+            self._redirect(f"/history/manual/{parts[1]}")
         elif parts[0] == "resources" and len(parts) == 1:
-            self._page(render.resources(store))
+            self._redirect("/settings")
         elif parts[0] == "running":
-            self._page(render.running(store))
+            # Live state is on the campaign that started the job and on the box it is running on; the home page
+            # says when something is in flight that belongs to no campaign.
+            self._redirect("/campaigns")
         elif parts[0] == "history" and len(parts) == 3 and parts[1] == "manual":
             # Legacy manual entries are history: readable, never an input surface.  New observations are recorded
             # by a session inside a campaign (`/sessions/<id>`), where the side's run supplies the attribution.
-            self._page(render.manual_entry(store, parts[2], read_only=True))
+            self._page(render.manual_entry(store, parts[2]))
         elif parts[0] == "history":
             query = parse_qs(parsed.query)
             self._page(render.history(store, query=_one(query, "query"), host=_one(query, "host"),
                                       verdict=_one(query, "verdict"), campaign=_one(query, "campaign")))
-        elif parts[0] == "items":
-            query = parse_qs(parsed.query)
-            self._page(render.items(store, query=_one(query, "q"), host=_one(query, "host"),
-                                    verdict=_one(query, "verdict")))
-        elif parts[0] == "item":
-            query = parse_qs(parsed.query)
-            self._page(render.item(store, _one(query, "name"), host=_one(query, "host"),
-                                   checklists=self.hub.repo / "checklists"))
+        elif parts[0] == "items" or parts[0] == "item":
+            # Section 8: an item's evidence lives under the run that recorded it.  The cross-run listing went, and
+            # the run pages, the box pages and the comparison rows now carry the same verdicts one click from
+            # their bundles.
+            self._redirect("/history")
         elif parts[0] == "compare" and len(parts) == 1:
             query = parse_qs(parsed.query)
             self._page(render.compare_page(store, baseline=_one(query, "baseline"),
@@ -252,7 +261,15 @@ class Handler(BaseHTTPRequestHandler):
         parts = [unquote(part) for part in urlparse(self.path).path.split("/") if part]
         store, fields = self.hub.store, _form(self)
         if parts == ["submit"]:
-            self._submit(fields)
+            # Section 8 folds "start a run" into the campaign flow, so this endpoint has no form pointing at it any
+            # more.  Leaving it live would keep a second, invisible way to ask for a run - a job that belongs to no
+            # campaign and so can never join a comparison - which is the thing criterion 6's single obvious request
+            # and the campaign record exist to prevent.  A stale bookmark or script gets the reason, not silence.
+            self._send(410, render.page(
+                "asking for a run has moved",
+                "<div class='banner'>A run is asked for from a <b>campaign page</b>: choose the side, the box and "
+                "the selection there, and the job is recorded against that campaign so its verdicts can join the "
+                "comparison.  A campaign is created from <a href=/campaigns>Create campaign</a>.</div>").encode())
         elif parts == ["campaigns", "new"]:
             self._campaign_new(fields)
         elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "start":
@@ -271,10 +288,16 @@ class Handler(BaseHTTPRequestHandler):
             self._box_add(fields)
         elif len(parts) == 3 and parts[0] == "boxes" and parts[2] == "retry":
             self._box_retry(parts[1], fields)
-        elif parts == ["manual", "register"]:
-            self._manual_register(fields)
-        elif len(parts) == 3 and parts[0] == "manual" and parts[2] in ("record", "close"):
-            self._manual_update(parts[1], parts[2], fields)
+        elif parts[0] == "manual":
+            # The write surface for free-standing manual entries is retired.  An entry attached to no campaign side
+            # cannot carry build attribution, and section 8 keeps the entries that already exist as readable
+            # history - a form that could add more of them is the defect the migration is closing.
+            self._send(410, render.page(
+                "manual recording has moved",
+                "<div class='banner'>Manual observations are recorded in a <b>manual session</b> started from a "
+                "campaign page, on the side you are standing at: the record then inherits that side's box, package "
+                "version and checklist revision.  Entries recorded the old way are still readable under "
+                '<a href="/history">History</a>, marked unattributed.</div>').encode())
         elif len(parts) == 3 and parts[0] == "jobs" and parts[2] == "recover":
             self._job_recover(parts[1])
         elif len(parts) == 3 and parts[0] == "box" and parts[2] == "reprovision":
@@ -311,7 +334,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.hub.store.update_job(job_id, state="recovering")
         threading.Thread(target=self._recover_and_record, args=(job_id,), daemon=True).start()
-        self._redirect("/jobs")
+        # The box's page carries this job's row - state, reason and the recover control itself - so that is where
+        # someone is taken after pulling the trigger, and the row says `recovering` while the thread works.
+        self._redirect(f"/box/{job.get('host') or ''}")
 
     def _recover_and_record(self, job_id: str) -> None:
         job = self.hub.store.job(job_id)
@@ -441,18 +466,15 @@ class Handler(BaseHTTPRequestHandler):
         # The identifier says which machine change this is, not just when it was asked for.
         job["id"] = self.hub.store.next_job_id(f"{job['id']}-{builds.job_slug(self.hub.store.load_config(), job)}")
         self.hub.store.create_job(job)
-        self._redirect("/jobs")
+        self._redirect(f"/box/{host}")
 
-    def _submit(self, fields: dict[str, str]) -> None:
-        if self._enqueue(fields) is not None:
-            self._redirect("/jobs")
-
-    def _enqueue(self, fields: dict[str, str], *, campaign: str = "") -> None:
+    def _enqueue(self, fields: dict[str, str], *, campaign: str = "") -> dict[str, Any] | None:
         """Make a job record and put it in the queue - one shape for every way a run gets asked for.
 
         `campaign` is recorded when a campaign asked for the run, which is what lets the campaign's page show this run
-        as live state instead of waiting for the bundle to land.  A job asked for from a box page has no campaign, and
-        the campaigns home says that out loud rather than hiding it.
+        as live state instead of waiting for the bundle to land.  Every page now asks through a campaign, so an empty
+        `campaign` means a job that arrived through no page at all - a script, or a request left over from before the
+        campaign record existed.  The campaigns home counts those out loud rather than hiding them.
         """
         host = (fields.get("host") or "").strip()
         if not host_allowed(host):
@@ -564,8 +586,13 @@ class Handler(BaseHTTPRequestHandler):
         enriched = dict(fields)
         enriched["suite"] = record.get("suite") or ""
         enriched["build"] = side
-        enriched["pair"] = ""
-        enriched["switch_build"] = ""
+        # Both ticks travelled here with the form when the switch page was retired, and both are honoured rather than
+        # dropped.  `switch_build` because the campaign is the thing that names the build each side is a claim about,
+        # and the worker refuses a run whose box is not on it: without the tick, the sanctioned way to move a box would
+        # exist on no page at all.  `pair` because §5.2.4 supports measuring both sides on one box, and the worker's
+        # follow-up job is the path that does it - a job the person asked for by ticking, recorded with the id of the
+        # run it follows.  Neither is rewritten here: `_enqueue` is the one place a form field becomes a job field, and
+        # a handler that pre-translates the tick would leave two spellings of the same choice in the tree.
         job = self._enqueue(enriched, campaign=campaign_ident)
         if job is not None:
             campaigns.started_run(self.hub.store, campaign_ident, job_id=str(job["id"]),
@@ -788,38 +815,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.hub.store.save_box(record)
 
         threading.Thread(target=work, daemon=True).start()
-
-    def _manual_register(self, fields: dict[str, str]) -> None:
-        box_host = (fields.get("box") or "").strip()
-        if not host_allowed(box_host):
-            self._send(400, b"box not in lab range")
-            return
-        entry = {"id": f"man-{time.strftime('%Y%m%dT%H%M%SZ')}", "box": box_host,
-                 "user": (fields.get("user") or "system76").strip(),
-                 "operator": (fields.get("operator") or "unknown").strip(),
-                 "items": [item.strip() for item in (fields.get("items") or "").split(",") if item.strip()],
-                 "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "ended": None, "state": "open",
-                 "verdicts": {}, "notes": {}}
-        self.hub.store.create_manual(entry)
-        threading.Thread(target=start_manual_evidence, args=(self.hub.store, self.hub.repo, entry),
-                         daemon=True).start()
-        self._redirect(f"/manual/{entry['id']}")
-
-    def _manual_update(self, entry_id: str, action: str, fields: dict[str, str]) -> None:
-        entry = self.hub.store.manual(entry_id)
-        if not entry:
-            self._send(404, b"no such manual entry")
-            return
-        if action == "record":
-            # The whole rule is `Store.record_manual` - one function, walked end-to-end by tests without an
-            # HTTP server.  This handler only calls it and renders its receipt.
-            report = self.hub.store.record_manual(entry_id, fields)
-            self._page(render.manual_entry(self.hub.store, entry_id, notice=report["notice"]))
-        else:
-            self.hub.store.update_manual(entry_id, state="closed",
-                                         ended=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
-        self._redirect(f"/manual/{entry_id}")
-
 
 def worker_loop(hub: Hub, stop: threading.Event) -> None:
     while not stop.is_set():

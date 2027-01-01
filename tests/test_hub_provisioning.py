@@ -9,6 +9,9 @@ These pins never touch a box.  They pin the three properties that make the featu
   to prevent.
 * **a reprovision refuses before it opens a connection.**  The gates are checked *before* any ssh, and the pins
   prove it by making every command path explode.
+* **the control belongs to the machine, not to a run.**  Section 8 retired the dashboard and `/jobs`, so the pages
+  these pins read are the box page, the campaigns home and History: the reprovision action lives on the box, and the
+  run-level and campaign-level pages must not offer it.
 
 The record fixtures are the shape `harness.provision.classify` returns for the answers measured on
 `10.17.90.120` on 2026-12-29; `tests/test_provisioning_detection.py` pins that classifier against the box's
@@ -17,13 +20,19 @@ verbatim output, so these fixtures are not invented either.
 from __future__ import annotations
 
 import json
+import pathlib
 
 import pytest
 
 from harness.provision import PLAN_KINDS
-from hub import worker
-from hub.render import PROVISION_PLAN_KINDS, box, boxes, index, jobs, run
+from hub import campaigns, worker
+from hub.render import (PROVISION_PLAN_KINDS, box, boxes, campaign_page, campaigns_home, history,
+                        run)
 from hub.store import Store
+
+#: The hub's own checklists.  The campaigns home reads them to work out what it is able to test, so a pin that left
+#: them out would be rendering a hub with no checklist installed.
+CHECKLISTS = pathlib.Path(__file__).resolve().parents[1] / "checklists"
 
 OVERLAY = {
     "scheme": "immutable-overlay", "overlay": "test",
@@ -368,7 +377,7 @@ class TestAReprovisionRefusesBeforeItTouchesAnything:
             "`switch` exits 0 whether or not the next boot obeys it"
 
 
-class TestRunsAndJobsNameTheMachine:
+class TestRunsAndMachineChangesNameTheBox:
     def test_a_run_page_names_the_overlay_its_bundle_came_from(self, store):
         store.save_run("10.17.90.120", "r1", {"host": "10.17.90.120", "run_id": "r1", "suite": "cosmic-settings",
                                               "run_status": "passed", "started": "2026-12-29T09:00:00+0000",
@@ -399,19 +408,50 @@ class TestRunsAndJobsNameTheMachine:
         assert "no machine record" in html, "and the comparison note says the same"
 
     def test_a_reprovision_job_row_says_what_it_changed(self, store):
+        """A machine change is reported where the machine is described.
+
+        Section 8 retired `/jobs`: a job is either a campaign's activity or a box's request, and a reprovision
+        changes a box, so its row now lives under "Requests for this box" on the box page - the same rows the
+        campaign page prints, and the page about the machine whose subvolume moved.
+        """
         store.create_job({"id": "job-9", "state": "done", "kind": "reprovision", "host": "10.17.90.120",
                           "plan": "fresh-overlay", "overlay": "campaign-a", "source": "@base",
                           "created": "2026-12-29T09:00:00+0000",
                           "provisioning_changed": {"before_subvolid": "264", "after_subvolid": "291",
                                                    "changed": True},
                           "note": "reprovisioned"})
-        html = jobs(store)
+        html = box(store, "10.17.90.120")
+        assert "Requests for this box" in html
         assert "reprovision fresh-overlay" in html and "campaign-a" in html
-        assert "264 → 291" in html
+        assert "264 → 291" in html, "the two subvolume ids the box reported, never the word 'succeeded'"
         assert "not a build claim" in html, "an overlay change is not a statement about a package build"
+        ident = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                       suite="cosmic-settings")["id"]
+        store.update_job("job-9", campaign=ident)
+        claimed = campaign_page(store, ident, checklists=CHECKLISTS)
+        assert "264 → 291" in claimed and "not a build claim" in claimed, \
+            "the campaign that asked for the machine change reports it in the same words"
 
-    def test_the_dashboard_does_not_offer_reprovision_at_run_level(self, store):
-        """The action belongs to a machine, so it lives on the machine's page - not on the run dashboard."""
+    def test_no_run_or_campaign_page_offers_reprovision(self, store):
+        """The action belongs to a machine, so it lives on the machine's page - not on a list of runs.
+
+        The dashboard this pin read is retired (section 8: the front door is the campaigns home), its run table lives
+        on History, and a campaign page now prints job rows - so all three are checked.  A page whose rows are runs or
+        jobs has heard no statement about the machine underneath them, and a reprovision reboots that machine.  The box
+        page is checked in the same breath: a negative never paired with the page that does offer the control passes
+        just as happily when the control goes missing altogether.
+        """
         store.save_provisioning("10.17.90.120", dict(OVERLAY, collected="2026-12-29T09:00:00+0000"))
-        html = index(store)
-        assert "/reprovision" not in html
+        store.save_run("10.17.90.120", "r1", {"host": "10.17.90.120", "run_id": "r1", "suite": "cosmic-settings",
+                                              "run_status": "passed", "started": "2026-12-29T09:00:00+0000"})
+        store.create_job({"id": "job-9", "state": "done", "kind": "reprovision", "host": "10.17.90.120",
+                          "plan": "fresh-overlay", "overlay": "campaign-a", "source": "@base",
+                          "created": "2026-12-29T09:00:00+0000"})
+        ident = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                       suite="cosmic-settings")["id"]
+        store.update_job("job-9", campaign=ident)
+        for page in (campaigns_home(store, checklists=CHECKLISTS), history(store),
+                     campaign_page(store, ident, checklists=CHECKLISTS)):
+            assert "/reprovision" not in page
+        assert 'action="/box/10.17.90.120/reprovision"' in box(store, "10.17.90.120"), \
+            "the box that said it offers the verb is the page that offers the action"

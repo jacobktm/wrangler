@@ -9,14 +9,24 @@ and the version this hub declared for that box, so `job-…-cosmic-settings-base
 `…-candidate-1.12.0-33991c1` say which is which.  The honest half: nothing is named that nobody declared -
 a side with no declaration says `no-version-declared` - and ids that already exist are never rewritten, because an
 identifier is a citation the pages and notes already quote.
+
+Where an id is read: section 8 retired `/jobs`, so a job row lives in the **Activity** block of the campaign that asked
+for it, and under **Requests for this box** on the page of the box it ran on.  A job that arrived with no campaign - one
+started before campaigns existed, or one a script asked for - belongs to no campaign page, so the box page is the page
+that has to print it, and the pins that describe such a job read that page.
 """
 from __future__ import annotations
 
+import pathlib
+
 import pytest
 
-from hub import builds
-from hub.render import jobs
+from hub import builds, campaigns, render
 from hub.store import Store
+
+#: The hub's own checklists: a campaign page reads them for the checkboxes it compares, so the pins read the page the
+#: way it is rendered on the hub rather than a stripped-down version of it.
+CHECKLISTS = pathlib.Path(__file__).resolve().parents[1] / "checklists"
 
 DECLARED = {"defaults": {"targets": {
     "cosmic-settings": {
@@ -120,33 +130,57 @@ class TestTheFollowUpJobOfAPairNamesItsOwnBuild:
         assert follow["parent_job"] == parent["id"] and follow["id"] != parent["id"]
 
 
-class TestTheJobsPageShowsWhatAnIdMeans:
+class TestThePagesShowWhatAnIdMeans:
+    """An id is only useful if a page prints it whole, beside the reason the job is in the state it is in."""
+
     @pytest.fixture
     def store(self, tmp_path):
         return Store(tmp_path / "store")
 
-    def test_the_table_prints_the_informative_id_whole(self, store):
-        store.create_job({"id": "job-20261229T175422Z-cosmic-settings-candidate-1.12.0-33991c1",
-                          "state": "queued", "suite": "cosmic-settings", "host": "10.17.90.120",
-                          "build": "candidate", "created": "2026-12-29T17:54:22+0000", "tests": "-k sound"})
-        html = jobs(store)
-        assert "job-20261229T175422Z-cosmic-settings-candidate-1.12.0-33991c1" in html
-        assert "when, what, which build" in html, "the column header says how to read the id"
+    def campaign_that_asked(self, store: Store, job_id: str) -> str:
+        """Tie the job to a campaign, the way the hub does when a campaign asks for a run.
 
-    def test_the_page_explains_the_slots_and_says_what_an_undeclared_job_says(self, store):
-        store.create_job({"id": "job-20261229T180000Z-cosmic-settings-baseline-no-version-declared",
-                          "state": "failed", "suite": "cosmic-settings", "host": "10.17.90.120",
+        Without the tie the job belongs to no campaign, and the campaign page - where a queue row now lives - has no
+        reason to print it.
+        """
+        record = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                        suite="cosmic-settings")
+        store.update_job(job_id, campaign=record["id"])
+        return record["id"]
+
+    def test_the_campaign_page_prints_the_informative_id_whole(self, store):
+        job_id = "job-20261229T175422Z-cosmic-settings-candidate-1.12.0-33991c1"
+        store.create_job({"id": job_id, "state": "queued", "suite": "cosmic-settings", "host": "10.17.90.120",
+                          "build": "candidate", "created": "2026-12-29T17:54:22+0000", "tests": "-k sound"})
+        ident = self.campaign_that_asked(store, job_id)
+        html = render.campaign_page(store, ident, checklists=CHECKLISTS)
+        assert job_id in html, "an id a person is told to quote has to be quotable straight off the page"
+        assert "job: when, what, which build" in html, "the column header says how to read the id"
+
+    def test_the_page_says_what_a_job_with_no_declared_build_says(self, store):
+        job_id = "job-20261229T180000Z-cosmic-settings-baseline-no-version-declared"
+        store.create_job({"id": job_id, "state": "failed", "suite": "cosmic-settings", "host": "10.17.90.120",
                           "build": "baseline", "created": "2026-12-29T18:00:00+0000",
                           "error": "no version is declared for cosmic-settings on the A · baseline side"})
-        html = jobs(store)
-        assert "no-version-declared" in html
-        assert "does not name a build the Settings page never promised" in html
+        ident = self.campaign_that_asked(store, job_id)
+        html = render.campaign_page(store, ident, checklists=CHECKLISTS)
+        assert "no-version-declared" in html, "the slot that says nobody promised a build, printed, not blanked"
+        assert "no version is declared for cosmic-settings on the A · baseline side" in html, \
+            "the refusal is in the reason column: a failed job with no reason beside it sends a person to the logs"
+        # `/jobs` carried two further sentences about this id - one spelling out its slots, one saying an undeclared
+        # job "does not name a build the Settings page never promised" - and they went with the page.
+        # No page says them now, so that half of the pin is deleted rather than retargeted; the slot sentence is kept
+        # alive only as the column header, which the pin above reads.
 
     def test_an_older_job_keeps_the_id_it_was_given(self, store):
-        """An identifier is a citation: notes, job records and run pages already quote the old form."""
+        """An identifier is a citation: notes, job records and run pages already quote the old form.
+
+        This job has no campaign, so the box page is the page that has to carry it - which is also where a bookmark
+        for a job like this one is sent.
+        """
         store.create_job({"id": "job-20261229T150657Z", "state": "abandoned", "suite": "cosmic-settings",
                           "host": "10.17.90.120", "created": "2026-12-29T15:06:57+0000", "run_name": "box-run-7"})
-        html = jobs(store)
+        html = render.box(store, "10.17.90.120")
         assert "job-20261229T150657Z" in html
         assert "ask the box what this job launched" in html, "the recovery control still hangs off the old id"
 
@@ -156,10 +190,11 @@ class TestTheJobsPageShowsWhatAnIdMeans:
         The store writes the claim stamp as `claimed`; the table was reading `started`, which nothing writes, and
         falling back to `created` - so the queue's wait time was invisible and the start time was wrong.
         """
-        store.create_job({"id": "job-20261229T180000Z-cosmic-settings-candidate-1.12.0-33991c1",
-                          "state": "running", "suite": "cosmic-settings", "host": "10.17.90.120",
+        job_id = "job-20261229T180000Z-cosmic-settings-candidate-1.12.0-33991c1"
+        store.create_job({"id": job_id, "state": "running", "suite": "cosmic-settings", "host": "10.17.90.120",
                           "created": "2026-12-29T18:00:00+0000", "claimed": "2026-12-29T18:21:00+0000"})
-        html = jobs(store)
+        ident = self.campaign_that_asked(store, job_id)
+        html = render.campaign_page(store, ident, checklists=CHECKLISTS)
         assert "2026-12-29T18:21:00+0000" in html, \
             "the claimed time is the one that answers 'how long has this been running'"
         assert "2026-12-29T18:00:00+0000" not in html, "the queued time is not the start time"

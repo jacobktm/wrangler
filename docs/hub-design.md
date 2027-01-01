@@ -6,6 +6,67 @@ is aspirational except the parts marked *planned*.
 The hub runs on a lab box (never a workstation), accumulates every run's bundle from every test
 box, and is the thing a person points a browser at to review what testing found.
 
+## The pages this hub serves (issue #1, section 8, migrated 2026-12-31)
+
+Six pages, one vocabulary, one comparison rule.  The nav labels are the URL's words:
+
+| page | route | what it answers |
+|---|---|---|
+| Campaigns | `/campaigns` | the front door: each campaign's release answer (proven count, regression list) without opening anything |
+| Checklists | `/checklists` | the contract only - upstream's lines, this project's additions, each item's mode and decision prose |
+| Boxes | `/boxes` | every configured box by model, in a named state, with the add-a-box flow and what is in flight on it |
+| History | `/history` | every run, and the two-run comparison and baseline picking that work off them |
+| Settings | `/settings` | hub defaults, one form per scope, and the published-files block |
+| Glossary | `/glossary` | every status word the site prints, defined once (`hub/vocabulary.py`) |
+
+A **campaign** is one pull request - repo plus branch - stored as a small record of references
+(`hub/campaigns.py`: the baseline run picked, the candidate runs in order, the checklist revision each
+answered).  Everything derived - the comparison table on the campaign page, the ad hoc
+`/compare` page, and `GET /campaigns/<id>/checklist.md` - comes from one rule
+(`hub/vocabulary.compare`, reached through `hub/comparison.py`), which is why the page and the export
+cannot count the same campaign two ways.
+
+The decisions section 8/§12 required to be stated rather than silently taken, all taken:
+
+* a retired page answers **303 to where its content went**, never 404: an old bookmark should reach
+  the rule, not a dead end (`/coverage` -> `/checklists`, `/export*` and `/running` -> `/campaigns`,
+  `/jobs[/<id>]` -> the campaign or box page holding that job, `/items` and `/item` -> `/history`,
+  `/manual` -> `/history`, `/resources` -> `/settings`, `/start` -> `/campaigns#create-campaign`);
+* a retired **action** answers **410 with its reason**, not silence: `POST /submit` (a run is asked
+  for from a campaign page now), and `POST /manual/register`, `POST /manual/<id>/record`,
+  `POST /manual/<id>/close` (an observation is recorded in a manual session on a campaign side);
+* there is exactly **one way to ask for a run**: the form on a campaign page.  A list page - the
+  campaigns home, history, a box page - never carries the control that makes something happen, and
+  the queue endpoint behind the old switch is gone rather than kept as an invisible second door,
+  because a job attached to no campaign can never join a comparison;
+* **legacy manual entries are read-only history** (`/history/manual/<id>`, marked unattributed).  They
+  keep their version block and their witness answers on the page, and they never count toward proven,
+  because an entry attached to no campaign side cannot say which build it observed;
+* the **restart prose moved with the run form** rather than being dropped with the switch page: a
+  campaign page says what has to restart before an installed build is the thing under test, and prints
+  the class from `hub/restarts.py` as a machine fact (a `<code>`, not a badge - badges are the glossary's
+  closed vocabulary of verdicts, absences, comparisons and session states);
+* the dashboard's run list, its "needs a look" count and its elapsed-job column are **gone with the
+  dashboard**: History carries runs, campaign and box pages carry live jobs, and the front page counts
+  campaigns.
+* what those pages carried **moved rather than went quiet**: the box-switch tick, the pair tick (asking
+  for the campaign's other side as a second job on the same box - §5.2.4's same-box-or-different-box
+  choice), the selection-is-passed-verbatim warning, and the honest limit of a live list ("only work this
+  hub was asked for appears here ... not that nothing is running") are all on the campaign page or the
+  box page now, and the claims gate holds those sentences.
+* no page tells a reader to **use** a retired page.  The run page's gap sentence used to say "tick the
+  box-switch on the submit form", and Settings' help and a worker refusal both said "Resources page";
+  they name Settings' *Files the boxes fetch* block and the campaign page's *Start a run from this
+  campaign* block instead, because an instruction that points at a 410 is not an instruction.
+* **per-item build attribution was fixed on the way**: the checklist item page read `entry["side"]`, a key
+  the store has never written (the item index carries `build` and `build_verdict`), so every verdict row
+  printed "no build attributed" proved or not.  The item page now uses the renderer that reads the real
+  keys, which distinguishes a proved side from an unproved one from a run collected before the hub asked.
+
+Still planned, not migrated: naming which build a campaign's candidate is, by resolving the branch
+against the box's own OS (issue #1 §5.2 and §12.1) - the measurement behind it is this file's section
+"A side can be a branch, and then the box reports the version".
+
 ## What the hub stores
 
 `store/<host>/<run_id>/` holds what `harness/report/writer.py` produces, collected over ssh:
@@ -25,6 +86,11 @@ Give the hub *user, password, host/IP, test selection* and it deploys (`scripts/
 arms, launches the suite (`scripts/lab-run.sh` - its hardcoded password lines become a parameter)
 and collects the result into the store.  The submitted password is used once to plant a key;
 after that, key auth.
+
+Changed 2026-12-31 (issue #1, section 8): the fields are unchanged and so is the machinery, but the
+form is no longer a page of its own.  It sits on a campaign page, which supplies the suite and the
+side, and the job it creates is recorded against that campaign; `POST /submit` answers 410 with that
+sentence rather than queueing a run that belongs to nothing.
 
 ### What a job id says (changed 2026-12-29)
 

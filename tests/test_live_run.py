@@ -9,8 +9,13 @@ These pins hold three things:
 
 * the streaming call returns the **same shape** as the buffered one and hands each line to its sink as it arrives;
 * the store keeps that output bounded, dated by its own mtime, and says when a job has written nothing yet;
-* the page shows a suite on a machine - the unit a reader picks out of the list - and never lets a silent watcher
-  look like a failure.
+* the campaign that asked for a run, and the box the run is on, show that suite on that machine - the unit a reader
+  picks out of a list - and never let a silent watcher look like a failure.
+
+The live pages moved on 2026-12-31, with section 8 of the redesign: there is no "running now" page any more, so the
+page pins here read the campaign's Activity block and the box page's "Requests for this box", and the campaigns home
+is what has to admit when a run in flight belongs to no campaign.  The watcher wording those pins quote is the same
+wording the retired page used.
 
 No box and no ssh: the streaming pins run real local commands (`bash`), and the page pins read a store the hub
 itself would have written.
@@ -19,10 +24,13 @@ itself would have written.
 from __future__ import annotations
 
 import pathlib
-from datetime import datetime, timedelta, timezone
 
-from hub import render, worker
+from hub import campaigns, render, worker
 from hub.store import Store
+
+#: The hub's own checklists: the campaigns home reads them to know what it can test, so the page pins hand them over
+#: the way `hub.serve` does.
+CHECKLISTS = pathlib.Path(__file__).resolve().parents[1] / "checklists"
 
 
 def test_streaming_hands_each_line_to_its_sink_as_it_arrives(tmp_path):
@@ -109,10 +117,11 @@ def test_the_cap_is_written_into_the_log_rather_than_leaving_it_to_look_complete
 def _in_flight(store: Store) -> dict:
     """One job as the store would hold it while a suite is running on a box.
 
-    The stamps are the shapes the worker writes: `created`, `claimed` and a `run_name`; `started` is never
-    written for a job, which is why the elapsed cell measures from `claimed`.  They are computed relative to the
-    clock rather than hard-coded: a fixture in the future makes the elapsed cell say "the record's timestamp is
-    in the future", which is true and would make this pin fail for a reason unrelated to what it tests.
+    The stamps are the shapes the worker writes: `created`, `claimed` and a `run_name`.  `started` is never written
+    for a job, which is why a job row prints `claimed`: the moment a worker took the job is the moment the run began.
+    The stamps are computed relative to the clock rather than hard-coded: a fixture in the future makes a page say
+    the record's timestamp is in the future, which is true and would make these pins fail for a reason unrelated to
+    what they test.
     """
     from datetime import datetime, timedelta, timezone
 
@@ -128,64 +137,87 @@ def _in_flight(store: Store) -> dict:
     return job
 
 
-def test_the_running_page_shows_a_suite_on_a_machine_with_its_watcher_lines(tmp_path):
+def test_a_box_page_shows_a_suite_on_a_machine_with_its_watcher_lines(tmp_path):
+    """The unit a reader picks out of a list is a suite on a machine, with what its watcher last said.
+
+    This was `/running`'s headline claim.  Section 8 moves it to the page about the machine: the same row - box,
+    suite, selection - and the watcher's own lines under it.
+    """
     store = Store(pathlib.Path(tmp_path) / "store")
     _in_flight(store)
-    html = render.running(store)
+    html = render.box(store, "10.17.91.235")
     assert "10.17.91.235" in html and "cosmic-settings" in html, "the unit is a suite on a machine"
     assert "sound_applications" in html, "which tests it is running is part of picking the right one out"
     assert "poll 7: pytest=1" in html, "the watcher's own line, copied"
     assert "watch_run.sh" in html, "the page names where these words come from"
-    assert "Nothing is in flight" not in html
+    assert "never been asked to do anything on this box" not in html, \
+        "a box with a suite running on it is not a box the hub has never used"
 
 
-def test_a_running_job_with_no_lines_yet_says_why_rather_than_showing_nothing(tmp_path):
+def test_a_job_with_no_lines_yet_says_why_rather_than_showing_nothing(tmp_path):
+    """An empty watcher output is a fact about where a job is in its life, not a fault to be read."""
     store = Store(pathlib.Path(tmp_path) / "store")
     store.create_job({"id": "job-early", "host": "10.17.90.120", "suite": "system76-power", "state": "deploying",
                       "created": "2026-12-29T20:00:00+0000"})
-    html = render.running(store)
+    html = render.box(store, "10.17.90.120")
     assert "no output yet" in html
     assert "legitimately has no lines yet" in html, "deploying before the watcher starts is a normal state"
 
 
-def test_an_empty_running_page_says_so_in_words_and_offers_the_other_pages(tmp_path):
+def test_an_idle_front_door_says_so_and_still_points_at_the_pages_that_hold_work(tmp_path):
+    """Nothing in flight has to be said plainly, and it must not be said by an empty table.
+
+    `/running` owned this sentence ("Nothing is in flight") and linked `/history` and `/jobs`.  Section 8 retired
+    that page and that table: the campaigns home is the page that counts what is in flight, and a finished job is
+    History and its box's page, which is where the links go now.
+    """
     store = Store(pathlib.Path(tmp_path) / "store")
     store.create_job({"id": "job-done", "host": "10.17.90.120", "suite": "system76-power", "state": "done",
                       "created": "2026-12-29T20:00:00+0000"})
-    html = render.running(store)
-    assert "Nothing is in flight" in html
-    assert "/history" in html and "/jobs" in html
-    assert "a suite someone started by hand on a box is invisible here" in html, \
-        "the hub's queue is not the whole lab: a hand-launched run needs saying, or this page reads as all of it"
+    html = render.campaigns_home(store, checklists=CHECKLISTS)
+    assert "No campaigns yet" in html, "an empty front door says it is empty, in words"
+    assert "in flight that no campaign claimed" not in html, \
+        "a finished job is not work in progress: a banner calling it that would be a liveness claim with no box " \
+        "behind it"
+    assert "http-equiv=refresh" not in html, "an idle front door does not refresh itself"
+    assert "/history" in html and "/boxes" in html, "the pages that do hold the runs and the machines are linked"
 
 
 def test_only_a_page_with_something_in_flight_refreshes_itself(tmp_path):
-    """Auto-refresh is for liveness, and an idle page that refreshes implies a liveness it has no evidence for."""
+    """Auto-refresh is for liveness, and an idle page that refreshes implies a liveness it has no evidence for.
+
+    `render.LIVE_JOB_STATES` is the one list that decides it, on both pages that show a job: the campaign that asked
+    for the run, and the box the run is on.  A finished job stops the refresh, because the box is idle again.
+    """
     store = Store(pathlib.Path(tmp_path) / "store")
-    assert "http-equiv=refresh" not in render.running(store)
-    _in_flight(store)
-    assert "http-equiv=refresh" in render.running(store)
+    assert "http-equiv=refresh" not in render.box(store, "10.17.91.235")
+    job = _in_flight(store)
+    assert "http-equiv=refresh" in render.box(store, "10.17.91.235")
+    record = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                    suite="cosmic-settings")
+    store.update_job(job["id"], campaign=record["id"])
+    assert "http-equiv=refresh" in render.campaign_page(store, record["id"], checklists=CHECKLISTS), \
+        "the campaign that asked for the run refreshes while that run is in flight"
+    store.update_job(job["id"], state="done")
+    assert "http-equiv=refresh" not in render.box(store, "10.17.91.235"), "a done job is not something in flight"
+    assert "http-equiv=refresh" not in render.campaign_page(store, record["id"], checklists=CHECKLISTS), \
+        "and the campaign stops refreshing with it"
 
 
-def test_the_elapsed_time_is_measured_from_the_stamp_the_store_writes(tmp_path):
-    """`started` is never written for a job; measuring from it would report a queue wait as a run time."""
+def test_the_time_a_page_prints_for_a_job_is_the_stamp_the_store_writes(tmp_path):
+    """`started` is never written for a job; printing it, or the queue stamp, reports a wait as a run.
+
+    The running page also counted elapsed time in words - "since a worker took it", "since it was queued", "no
+    timestamp", "unreadable stamp".  All four belonged to `_elapsed_cell`, which was retired with the page: a job row
+    now prints a stamp through `_when` and the reader does the arithmetic against the clock in the page's own footer.
+    Those sentences are not pinned because nothing says them any more; what is pinned here is the one claim that
+    survived - which of the job's two stamps reaches the page.
+    """
     store = Store(pathlib.Path(tmp_path) / "store")
-    _in_flight(store)
-    html = render.running(store)
-    assert "since a worker took it" in html
-    # Stamps relative to now: a hard-coded date turns into "the record's timestamp is in the future" the moment
-    # the clock passes it, and a pin that fails for a reason unrelated to the rule teaches people to ignore pins.
-    now = datetime.now(timezone.utc)
-    stamp = lambda seconds: (now - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S+0000")
-    queued = {"id": "job-queued", "host": "10.17.90.120", "suite": "cosmic-settings", "state": "queued",
-              "created": stamp(9 * 60)}
-    cell = render._elapsed_cell(queued)
-    assert "since it was queued" in cell and "9 min" in cell, cell
-    taken = {"id": "job-running", "host": "10.17.90.120", "suite": "cosmic-settings", "state": "running",
-             "created": stamp(40 * 60), "claimed": stamp(3 * 60)}
-    assert "since a worker took it" in render._elapsed_cell(taken)
-    assert "no timestamp" in render._elapsed_cell({"id": "job-no-stamp"})
-    assert "unreadable stamp" in render._elapsed_cell({"id": "job-bad", "claimed": "yesterday-ish"})
+    job = _in_flight(store)
+    html = render.box(store, "10.17.91.235")
+    assert job["claimed"] in html, "the claim stamp is the one that answers 'how long has this been going'"
+    assert job["created"] not in html, "the moment it was queued is not the moment the box started working"
 
 
 def test_live_state_reaches_the_campaign_pages_rather_than_its_own_page(tmp_path):
@@ -203,7 +235,7 @@ def test_live_state_reaches_the_campaign_pages_rather_than_its_own_page(tmp_path
     store = Store(pathlib.Path(tmp_path) / "store")
     store.create_job({"id": "job-in-flight", "state": "running", "host": "10.17.91.235",
                       "created": "2026-12-31T10:00:00+0000"})
-    html = render.campaigns_home(store, checklists=pathlib.Path(__file__).resolve().parents[1] / "checklists")
+    html = render.campaigns_home(store, checklists=CHECKLISTS)
     assert "no campaign claimed" in html, "an unclaimed run in flight has to be visible from the front door"
     assert "job-in-flight" not in html, "the home page names how many are in flight, not a job table"
 
@@ -215,21 +247,25 @@ def test_a_campaign_page_shows_its_own_job_and_its_watcher_lines(tmp_path):
     the campaign they started, with the same wording the old page used - including the sentence that keeps an empty
     watcher output from reading as a dead run.
     """
-    from hub import campaigns
-
     store = Store(pathlib.Path(tmp_path) / "store")
     record = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
                                     suite="cosmic-settings")
     job = _in_flight(store)
     store.update_job(job["id"], campaign=record["id"])
-    html = render.campaign_page(store, record["id"])
+    html = render.campaign_page(store, record["id"], checklists=CHECKLISTS)
     assert "watcher output" in html and "poll 7" in html, "the campaign page carries its own watcher lines"
     assert "http-equiv=refresh" in html, "and refreshes while the job is in flight"
     assert "no separate" not in html  # the page does not defer watching to another page
 
 
 def test_a_box_page_shows_what_is_in_flight_on_it(tmp_path):
-    """The box page is where "is this machine busy, and with what" gets answered, next to its runs."""
+    """The box page is where "is this machine busy, and with what" gets answered, next to its runs.
+
+    The idle half of this pin carries the sentence the retired running page used to say in its own words - that a
+    suite somebody started by hand on a box is not visible to the hub.  "The hub has never been asked to do anything
+    on this box" is the same limit stated honestly: this store holds what the hub was told to do, and an empty list is
+    not a statement that a machine has been idle.
+    """
     store = Store(pathlib.Path(tmp_path) / "store")
     _in_flight(store)
     html = render.box(store, "10.17.91.235")

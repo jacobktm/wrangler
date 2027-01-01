@@ -8,6 +8,14 @@ evidence, counts labelled with what they counted, and no HTML of mine ever mista
 They also pin the two things a store of verdicts has to make easy, because a hub that makes them hard is a hub
 nobody consults: the whole history reachable from one click and filterable, and an item's past verdicts listed
 with the files behind each one.
+
+Section 8 of issue #1 moved which page says what, and these pins moved with it rather than loosening.  The front door
+is `/campaigns`: it carries campaign rows, and a campaign with a measured pair shows that comparison - which is where
+the harness's item ids reappear, as the citation under a verdict rather than as a list a reader has to learn.  The
+store's other axis, "what has this item ever done", used to be `/items` and `/item`; it is answered now by a run's own
+page (its items, with their evidence) and by the checklist item page (every verdict recorded for the ids that checkbox
+is settled by, with its run and box).  A claim left with no page to make it is deleted here with a line naming what
+retired it, and reported - not softened until it passes.
 """
 from __future__ import annotations
 
@@ -18,9 +26,7 @@ import pytest
 
 from hub import render
 from hub.render import (box, boxes, campaigns_home, campaign_page, checklist_item, checklist_page, config_page,
-                        directory_listing, history, index,
-                        item, items, jobs,
-                        manual_entry, manual_list, resources, run, start)
+                        directory_listing, history, manual_entry, run)
 from hub.store import Store
 
 
@@ -73,6 +79,70 @@ FAILED_LATER = {
 
 VERSIONS = {"cosmic-settings": {"installed": "1.12.0~1795559883~24.04~33991c1",
                                 "candidate": "1.12.0~1795559883~24.04~33991c1", "commit": "33991c1"}}
+
+
+def declared_checklist(tmp_path) -> pathlib.Path:
+    """A `checklists/` tree whose checkboxes are settled by the ids the fixture bundles report.
+
+    `checklist.rows` joins a stored verdict to a manifest line only through that line's declared ids, so a pin about
+    "what the store can say about a checkbox" needs the declaration as well as the bundle.  Item 4 declares an id no
+    bundle reports, which is the state whose sentence is easiest to lose.
+    """
+    directory = pathlib.Path(tmp_path) / "checklists"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "cosmic-settings.json").write_text(json.dumps({
+        "suite": "cosmic-settings", "items": [
+            {"n": 1, "section": "Sound", "checkbox": "volume works and is remembered",
+             "friendly": "Setting the volume, and it still being set afterwards.",
+             "mode": "automated", "items": ["sound.volume"], "test": "tests/cosmic-settings/test_sound_volume.py"},
+            {"n": 2, "section": "Sound", "checkbox": "balance works",
+             "friendly": "Balance moving left and right.",
+             "mode": "automated", "items": ["sound.balance"], "test": "tests/cosmic-settings/test_sound_balance.py"},
+            {"n": 3, "section": "Displays", "checkbox": "rearranging displays works",
+             "friendly": "Dragging a display to a new position and the pointer following it.",
+             "mode": "automated", "items": ["displays.rearrange"],
+             "test": "tests/cosmic-settings/test_displays_rearrange.py"},
+            {"n": 4, "section": "Sound", "checkbox": "a line nobody has measured",
+             "friendly": "A checkbox whose test has never reported to this hub.",
+             "mode": "automated", "items": ["never.recorded"], "test": "tests/cosmic-settings/test_never.py"}]},
+        indent=2), encoding="utf-8")
+    return directory
+
+
+def campaign_pair(store: Store, checklists: pathlib.Path) -> str:
+    """A campaign with a measured pair: a failed candidate and a passing baseline, each with a bundle.
+
+    The id comes from `hub.campaigns.campaign_id`, so the fixture cannot drift away from how a campaign is really
+    named.  Both joins are asserted: a fixture that quietly produced a campaign with no sides would leave every pin
+    that reads the comparison looking at an empty state, and passing.
+    """
+    from hub import campaigns as records
+
+    ident = records.campaign_id("pop-os/cosmic-settings", "pr-2378")
+    records.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378", suite="cosmic-settings",
+                         created="2026-12-28T20:00:00+0000")
+    for host, run_id, side, status in (("10.17.90.120", "r-candidate", "candidate", "failed"),
+                                       ("10.17.91.235", "r-baseline", "baseline", "passed")):
+        store.save_run(host, run_id, {
+            "host": host, "run_id": run_id, "suite": "cosmic-settings", "campaign": ident,
+            "started": "2026-12-28T21:04:45+0000", "finished": "2026-12-28T21:35:00+0000", "run_status": status,
+            "checklist": {"digest": "abc123def4"},
+            "build": {"side": side, "verdict": "matched", "subject": "cosmic-settings",
+                      "expected": {"version": "1.12.0~1798469446~26.04~081599f"},
+                      "found": {"cosmic-settings": {"installed": "1.12.0~1798469446~26.04~081599f",
+                                                     "commit": "081599f"}}}})
+        bundle = store.run_dir(host, run_id) / "bundle"
+        bundle.mkdir(parents=True, exist_ok=True)
+        (bundle / "manifest.json").write_text(json.dumps({
+            "run_id": run_id, "created": "2026-12-28T21:35:00Z", "status": status,
+            "summary": {"passed": 1, "failed": 1 if side == "candidate" else 0},
+            "tests": [{"id": "sound.volume", "status": status, "summary": "the sink moved",
+                       "evidence": [{"path": f"items/sound.volume/{side}.png", "kind": "screenshot"}]}]}),
+            encoding="utf-8")
+        joined = records.add_candidate(store, ident, host=host, run_id=run_id) if side == "candidate" \
+            else records.choose_baseline(store, ident, host=host, run_id=run_id, current_digest="abc123def4")
+        assert joined.get("ok"), f"the {side} run did not join the campaign: {joined.get('reason')}"
+    return ident
 
 
 class TestTheRunPageTellsTheTruth:
@@ -156,41 +226,12 @@ class TestTheRunPageTellsTheTruth:
 
 
 class TestTheStoreIsBrowseable:
-    """A data store has to answer "what happened lately" and "has this ever failed" without a query language."""
+    """A data store has to answer "what happened lately" and "has this ever failed" without a query language.
 
-    def test_the_dashboard_opens_on_the_store_and_links_to_the_switch(self, store):
-        """Asked on 2026-12-30: the form needed to stop needing a scroll.
-
-        Two answers were offered - the form above the run history, or the form on its own page with a link high up.
-        This is the second, because a switch at the top of the page a person opens to read is the wrong shape, and
-        because a form on a page that also reports what is running makes it easy to start a run while meaning to
-        read one.  The link is on the dashboard AND in the nav bar, so no page needs scrolling to find it.
-        """
-        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="unknown")
-        html = index(store)
-        assert 'href="/start"' in html, "one click from the front page to the switch"
-        assert "start a run" in html and "the switch is its own page, one click from the nav bar" in html
-        assert "action=/submit" not in html, \
-            "and the dashboard is not the switch: it is what the hub has proved, with a way to ask for more"
-        assert "Start a run" in start(store) and "action=/submit" in start(store)
-        assert "what was run" in history(store), \
-            "the selection expression is a run-level fact and it lives on the runs page, not squeezed into the " \
-            "dashboard's summary row"
-
-    def test_the_dashboard_reports_at_run_level_and_never_one_row_per_test(self, store):
-        """The dashboard's rows are runs.  Item rows are `/items`' job.
-
-        Measured on the live hub, 2026-12-29: the front page carried a 20-row "latest verdicts" table and a 25-row
-        "needs a look" table, both keyed by test item, and the runs - the thing a run is a claim about - were below
-        them.  The item view is not gone; it is on the page whose whole subject is items.
-        """
-        add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
-        add_run(store, "10.17.91.235", "r2", manifest=FAILING)
-        html = index(store)
-        for name in ("sound.volume", "displays.rearrange"):
-            assert name not in html, f"the dashboard is naming a test item ({name}), which is the clutter being removed"
-        assert "/item?name=" not in html, "no item row, no item link: the item axis lives on /items"
-        assert "the items page" in html, "and the dashboard says where the item-level list went"
+    These rows used to be pinned on the dashboard.  Section 8 retired that page - the campaigns home answers
+    "what needs looking at" and the history page answers "what ran" - and the rows themselves are the same
+    `_run_rows` cells either way, so they are pinned on history, where they now live.
+    """
 
     def test_a_run_row_names_the_selection_that_produced_it(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST,
@@ -200,25 +241,26 @@ class TestTheStoreIsBrowseable:
             "two runs of one suite that differ only in -k tested different things; the suite alone hides that"
         assert "cosmic-settings" in html
 
-    def test_the_dashboard_row_is_a_brief_summary_and_not_a_second_run_page(self, store):
-        """Asked on 2026-12-29: the dashboard shows start time, duration and counts, and clicks into the detail.
+    def test_a_run_row_is_a_brief_summary_of_a_run(self, store):
+        """Asked on 2026-12-29: a row shows start time, duration and counts, and clicks into the detail.
 
-        Pinned in both directions.  The summary has to carry the three things a reader scans for - when it ran,
-        how long the record says it took, and what it counted - and it must not grow the selection expression or
-        the hub's own source address, which are the run page's and `/history`'s business.
+        The summary has to carry the three things a reader scans for - when it ran, how long the record says it
+        took, and what it counted.  What used to be pinned *against* the dashboard - that the hub's own link and
+        the selection expression do not crowd a summary row - is pinned here against the campaigns home, which is
+        the page that must stay about campaigns rather than runs.
         """
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="passed",
                 started="2026-12-29T17:54:33+0000", finished="2026-12-29T18:05:43+0000",
-                selection='-k "zz-selection-belongs-to-the-run-page"',
-                link={"used": "10.17.90.225", "device": "zz-interface-not-on-the-dashboard"})
-        html = index(store)
+                selection='-k "zz-selection-belongs-to-the-runs-page"',
+                link={"used": "10.17.90.225", "device": "zz-interface-not-on-the-front-door"})
+        html = history(store)
         assert "2026-12-29T17:54:33+0000" in html, "start time"
         assert "11 min" in html and "deploy → collect" in html, \
             "the duration, labelled with the window the record actually measures"
         assert "checklist items recorded" in html and "harness counts" in html, \
             "two count columns, because a run has two honest counts and neither replaces the other"
-        assert "zz-interface-not-on-the-dashboard" not in html and "zz-selection-belongs" not in html, \
-            "the hub's own link and the selection expression stay on the pages that are about one run"
+        assert "zz-interface-not-on-the-front-door" not in campaigns_home(store), \
+            "the front door stays about campaigns: a run's wire detail belongs on the run's pages"
 
     def test_the_job_window_is_never_invented_from_the_bundles_write_time(self, store):
         """Measured on the deployed store: a manifest records `created` and nothing else.
@@ -229,30 +271,30 @@ class TestTheStoreIsBrowseable:
         """
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="passed",
                 started="2026-12-29T17:54:33+0000")
-        html = index(store)
+        html = history(store)
         assert "no end recorded, so no duration" in html
 
     def test_a_run_row_links_to_its_evidence_and_never_to_a_bundle_that_never_arrived(self, store):
-        """The build label is the row's link now; the bundle link stays guarded on the run page.
+        """The build label is the row's link; the bundle link stays guarded on the run page.
 
-        Asked on 2026-12-30: "summary bundle isn't necessary at all if the version is a hyperlink".  So the front
-        page links once, from the version the box reported to the run page - and the rule that made the old proof
+        Asked on 2026-12-30: "summary bundle isn't necessary at all if the version is a hyperlink".  So the row
+        links once, from the version the box reported to the run page - and the rule that made the old proof
         column honest still runs where the bundle link lives: no bundle, no bundle link.
         """
         add_run(store, "10.17.90.120", "r1", manifest=None, run_status="unknown")
-        html = index(store)
+        html = history(store)
         assert "/run/10.17.90.120/r1" in html, "the row is still one click from whatever record exists"
         assert "no bundle collected, so no item was counted" in html
         assert "/bundle/10.17.90.120/r1/" not in html, \
             "a link to a bundle the hub never collected is a click that leads nowhere and implies evidence"
         add_run(store, "10.17.90.120", "r2", manifest=MANIFEST)
-        assert f'/bundle/10.17.90.120/r2/' not in index(store), \
-            "and not when the bundle IS here either: the front page's link is the build, and the bundle lives " \
+        assert "/bundle/10.17.90.120/r2/" not in history(store), \
+            "and not when the bundle IS here either: the row's link is the build, and the bundle lives " \
             "one page deeper - two links to the same place in one row is the clutter that was asked about"
 
     def test_a_run_row_carries_the_counts_that_run_recorded(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="passed")
-        html = index(store)
+        html = history(store)
         assert "passed" in html and "failed" in html
         assert "365 outside this selection" in html, \
             "deselected is a fact about the selection, never a result, and it must not read as a failure"
@@ -260,27 +302,19 @@ class TestTheStoreIsBrowseable:
 
     def test_a_manifest_whose_item_never_got_a_verdict_shows_both_numbers(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST, run_status="passed")
-        html = index(store)
+        html = history(store)
         assert "2 checklist items in the manifest, 1 without a pass or a fail" in html, \
             "a test-level summary of 1 passed does not describe a manifest holding an unresolved item entry"
 
     def test_a_run_whose_bundle_never_arrived_counts_nothing_and_says_so(self, store):
         add_run(store, "10.17.90.120", "r0", manifest=None, run_status="unknown")
-        html = index(store)
+        html = history(store)
         assert "no bundle collected, so no item was counted" in html
         assert "0</span> passed" not in html, "an absent bundle is not a run that passed nothing"
 
-    def test_an_item_with_no_verdict_is_still_not_presented_as_a_problem(self, store):
-        add_run(store, "10.17.91.235", "r2", manifest=FAILING)
-        html = index(store)
-        assert "1 test item(s) have a most recent verdict that is not a pass" in html, \
-            "the count is still on the dashboard, it just does not occupy a table - and it now names these as " \
-            "test items, because the dashboard's own item count is the checklist's"
-        assert "not a verdict of bad" in html, "and the wording still says what the count does not mean"
-
     def test_a_run_the_hub_only_half_pulled_labels_its_own_counts(self, store):
         add_run(store, "10.17.90.120", "r3", manifest=FAILING, run_status="failed", bundle_partial=True)
-        html = index(store)
+        html = history(store)
         assert "the hub did not finish pulling this bundle" in html, \
             "counts from a partial bundle are the hub's collection gap, not the run's verdict"
 
@@ -292,55 +326,69 @@ class TestTheStoreIsBrowseable:
         assert 'name=query' in html and 'name=verdict' in html
         assert "1 of 2 runs shown" in html
 
-    def test_the_items_page_filters_on_the_latest_verdict_of_an_item(self, store):
-        """`not-passed` is what the dashboard's count asks, so the items page has to answer it.
+    def test_a_checklists_line_reports_the_newest_verdict_of_its_ids(self, store, tmp_path):
+        """`not a pass` is what the counts ask, and a line's verdict is its **newest** verdict.
 
-        The failing run is dated **after** the passing one on purpose: the filter and the count both read an
-        item's newest verdict, and a fixture where the older run is the failure would pin the opposite rule.
+        The failing run is dated **after** the passing one on purpose: the suite page's counts and the row's state
+        word both read an item's newest verdict, and a fixture where the older run is the failure would pin the
+        opposite rule.  This is the rule `/items` used to answer a filter with; the page that answers it now is the
+        checklist line, because the line - not the bundle id - is what a reader asked about.
         """
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
         add_run(store, "10.17.91.235", "r3", manifest=FAILED_LATER)
-        html = items(store, verdict="not-passed")
-        assert "sound.volume" in html, "its newest verdict (r3, 2026-12-29) is a failure"
-        assert "sound.balance" not in html, "its newest verdict is a pass, so it is not on this list"
-        assert "displays.rearrange" in html, ("a skipped verdict is the harness declining to measure, which is "
-                                              "not a pass: the same rule the dashboard's count uses")
-        assert "not-passed" in html, "the filter stays in the URL so the list is shareable"
+        html = checklist_page(store, checklists=declared_checklist(tmp_path), suite="cosmic-settings")
+        assert "<div class=metric>3<small>with a recorded verdict</small></div>" in html, \
+            "volume (failed newest), balance (passed) and rearrange (skipped) are all readings of this store"
+        assert "<div class=metric>2<small>of those, not a pass</small></div>" in html, \
+            "a skipped verdict is the harness declining to measure, which is not a pass - and a superseded pass " \
+            "does not make the line a pass either"
+        assert ">failed<" in html and html.count(">passed<") >= 1, \
+            "the line that failed most recently is coloured as a failure, not as the pass it used to be"
 
-    def test_the_items_page_lists_every_item_when_no_filter_is_asked(self, store):
+    def test_a_run_page_lists_every_item_it_settled(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
         add_run(store, "10.17.91.235", "r3", manifest=FAILED_LATER)
-        html = items(store)
-        for name in ("sound.volume", "sound.balance", "displays.rearrange"):
-            assert name in html
+        html = run(store, "10.17.90.120", "r1")
+        for name in ("sound.volume", "displays.rearrange"):
+            assert name in html, "every item this run's bundle reported is on the run's own page"
+        assert "Items in this run" in html
 
-    def test_the_items_page_links_the_files_behind_the_verdict_it_shows(self, store):
+    def test_a_run_page_links_the_files_behind_the_verdict_it_shows(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
-        html = items(store)
+        html = run(store, "10.17.90.120", "r1")
         assert "/bundle/10.17.90.120/r1/items/sound.volume/" in html, \
             "verdict -> evidence has to be one click from the list, not only from the item page"
 
-    def test_the_items_page_lets_you_ask_about_one_item_across_every_run(self, store):
+    def test_a_checklist_line_lets_you_ask_about_one_item_across_every_run(self, store, tmp_path):
+        """The item page's verdict table is the store's other axis: one row per verdict, whichever run and box."""
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
         add_run(store, "10.17.91.235", "r2", manifest=FAILING)
-        html = items(store)
-        assert "2 verdicts" in html, "sound.volume has a verdict in each of the two runs"
-        assert "/item?name=sound.volume" in html
-        html = item(store, "sound.volume")
-        assert "r1" in html and "r2" in html
-        assert "10.17.90.120" in html and "10.17.91.235" in html
+        html = checklist_item(store, "cosmic-settings", "1", checklists=declared_checklist(tmp_path))
+        assert "Verdicts the harness recorded for it" in html
+        assert "r1" in html and "r2" in html, "both runs that reported this id"
+        assert "10.17.90.120" in html and "10.17.91.235" in html, "each verdict named with its box"
         assert "/bundle/10.17.90.120/r1/items/sound.volume/after.png" in html
 
-    def test_an_item_the_store_has_nothing_for_says_what_that_does_and_does_not_mean(self, store):
+    def test_a_line_whose_ids_no_bundle_reported_says_what_that_does_and_does_not_mean(self, store, tmp_path):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
-        html = item(store, "never.recorded")
-        assert "No verdict recorded for this item" in html
-        assert "not the same as the item not existing, or not passing" in html
+        html = checklist_item(store, "cosmic-settings", "4", checklists=declared_checklist(tmp_path))
+        assert "no collected bundle in this store has reported any of these item ids" in html
+        assert "no verdict recorded" in html, \
+            "a line whose test never reported is a missing reading, not a failure and not a pass"
 
-    def test_an_item_with_verdicts_only_elsewhere_is_reported_that_way(self, store):
+    def test_a_line_measured_on_one_box_only_names_the_box_it_was_measured_on(self, store, tmp_path):
+        """The verdict table's box column is what replaced `/item`'s host filter.
+
+        `/item?name=…&host=…` used to answer "has this box ever measured it" by filtering.  The item page now shows
+        every verdict with the box it came from, which answers the same question without implying that the other box
+        has an answer: this line was measured only on the second box, and only that box appears.
+        """
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
-        html = item(store, "sound.volume", host="10.17.91.235")
-        assert "Nothing recorded for this item on that box" in html
+        add_run(store, "10.17.91.235", "r3", manifest=FAILED_LATER)
+        html = checklist_item(store, "cosmic-settings", "2", checklists=declared_checklist(tmp_path))
+        assert "10.17.91.235" in html, "the box that measured it is named on the row"
+        assert "10.17.90.120" not in html, \
+            "and the page does not borrow a verdict from the box that has none"
 
     def test_a_box_page_links_the_items_it_last_failed(self, store):
         add_run(store, "10.17.91.235", "r2", manifest=FAILING)
@@ -366,7 +414,7 @@ class TestTheStoreIsBrowseable:
 
     def test_a_number_is_never_shown_without_its_unit(self, store):
         add_run(store, "10.17.90.120", "r1", manifest=MANIFEST)
-        for html in (index(store), history(store), items(store), boxes(store)):
+        for html in (history(store), boxes(store), box(store, "10.17.90.120")):
             assert "no counts recorded" in html or "runs in the store" in html or \
                    "runs collected" in html or "items with a verdict" in html or \
                    "boxes configured" in html or "files published" in html, \
@@ -489,7 +537,7 @@ class TestTheRestOfTheHub:
         html = history(store)
         assert "m1" in html and "Manual entries recorded outside a campaign" in html
         assert "never counts them toward proven" in html, "the listing itself says what these entries cannot settle"
-        html = manual_entry(store, "m1", read_only=True)
+        html = manual_entry(store, "m1")
         assert 'name="verdict:touchpad.two_finger_scroll"' not in html, \
             "the entry is readable history, not a form: recording happens in a session inside a campaign"
         assert "Close this entry" not in html
@@ -504,8 +552,9 @@ class TestTheRestOfTheHub:
         add_run(store, "10.17.90.120", "r1", manifest={
             "run_id": "r1", "created": "2026-12-28T00:00:00Z", "status": "failed", "summary": {"failed": 1},
             "tests": [{"id": "<script>alert(1)</script>", "status": "failed", "evidence": []}]})
-        for html in (index(store), run(store, "10.17.90.120", "r1"), items(store),
-                     item(store, "<script>alert(1)</script>"), history(store)):
+        store.create_job({"id": "job-9", "host": "10.17.90.120", "state": "done"})
+        for html in (campaigns_home(store, checklists=REPO / "checklists"), history(store),
+                     run(store, "10.17.90.120", "r1"), box(store, "10.17.90.120")):
             assert "<script>alert(1)</script>" not in html.replace(SCRIPT_TAG, ""), \
                 "content from a bundle is never a script tag"
 
@@ -546,8 +595,13 @@ class TestAnInterruptedJobHasAWayBack:
         assert "abandoned" in html, "and the state stays labelled as lost track, never as a failed product run"
 
     def test_a_job_that_never_launched_offers_nothing_and_says_why(self, store):
+        """/jobs is gone; a box's own request rows are where a dead job is explained.
+
+        Same three claims as the pin above, on the page that now carries the rows: no offer without something to
+        collect, the absence stated, and an empty reason named as empty.
+        """
         store.create_job({"id": "job-4", "host": "10.17.90.120", "state": "abandoned"})
-        html = jobs(store)
+        html = box(store, "10.17.90.120")
         assert "no bundle yet" in html, "no run was ever named, so there is nothing on the box to collect"
         assert "/jobs/job-4/recover" not in html, "offering to collect a run that never started is a false offer"
         assert "no reason recorded" in html, \
@@ -599,34 +653,37 @@ class TestTheChecklistIsThePrimaryView:
             ]}, indent=2), encoding="utf-8")
         return directory
 
-    def test_the_front_page_keeps_the_checklists_counts_and_loses_the_block(self, store, tmp_path):
+    def test_the_front_page_keeps_its_own_numbers_and_loses_the_block(self, store, tmp_path):
         """Asked on 2026-12-29, and again on 2026-12-30, by the same person reading the live hub.
 
         First the dashboard had grown a copy of `/checklist/<suite>`; it was cut to one row of counts per suite.
         Then the ask was smaller and firmer: "the checklist block just doesn't belong on the dashboard, we have a
-        checklist link in the navigation menu at the top".  So the block is gone and the counts stay - in the strip
-        and in one sentence - because a number is not a block, and the nav bar reaches the real page from every
-        page without scrolling.  Pinned from both sides: the readable lines absent here, present on the suite page.
+        checklist link in the navigation menu at the top".  Section 8 then moved the front door itself: `/` is
+        `/campaigns` now, and a front door about pull requests carries no checklist block either.  So the block is
+        gone from both, and the checklist's own counts live on the page that lists the checklists - because a number
+        is not a block, and the nav bar reaches the real page from every page without scrolling.  Pinned from both
+        sides: the readable lines absent from the front door, present on the suite page.
         """
         add_run(store, "h", "r1", manifest=FAILED_LATER)
         directory = self.manifests(tmp_path)
-        html = index(store, checklists=directory)
-        assert "<h2>The checklist</h2>" not in html, \
-            "the block is gone, not capped: a dashboard copy of the checklist grows with the tree"
-        assert "checkboxes" in html and "with a verdict" in html, \
-            "the contract's numbers are still on the front page, and labelled with what they counted"
-        assert 'href=/checklist' in html, "and the sentence says where the checklist itself is"
+        front = campaigns_home(store, checklists=directory)
+        assert "<h2>The checklist</h2>" not in front, \
+            "the block is gone, not capped: a front-door copy of the checklist grows with the tree"
+        assert 'href="/checklists"' in front, "and the nav bar is how a reader gets from one to the other"
         for sentence in ("Balance moving left and right, and surviving a volume change.",
                          "Apps that are playing sound appearing on the Applications sub-page."):
-            assert sentence not in html, f"{sentence!r} is a checkbox line, and those live a click away now"
+            assert sentence not in front, f"{sentence!r} is a checkbox line, and those live a click away now"
+        listing = checklist_page(store, checklists=directory)
+        assert "checkboxes" in listing and "with a verdict" in listing, \
+            "the contract's numbers are on the page that lists the checklists, labelled with what they counted"
         suite_page = checklist_page(store, checklists=directory, suite="cosmic-settings")
         for sentence in ("Balance moving left and right, and surviving a volume change.",
                          "Apps that are playing sound appearing on the Applications sub-page."):
-            assert sentence in suite_page, f"{sentence!r} is the readable rundown, and /checklist/<suite> has it"
+            assert sentence in suite_page, f"{sentence!r} is the readable rundown, and /checklists/<suite> has it"
 
     def test_the_front_page_does_not_make_the_reader_learn_the_item_ids(self, store, tmp_path):
         add_run(store, "h", "r1", manifest=FAILED_LATER)
-        html = index(store, checklists=self.manifests(tmp_path))
+        html = campaigns_home(store, checklists=self.manifests(tmp_path))
         for vocabulary in ("added.sound_apps_streams_visible", "sound.balance", "touchpad.two_finger_scroll"):
             assert vocabulary not in html, \
                 f"{vocabulary!r} is the harness's vocabulary; it belongs on the item's detail page, not in the " \
@@ -708,14 +765,23 @@ class TestTheChecklistIsThePrimaryView:
         html = checklist_item(store, "cosmic-settings", "77", checklists=self.manifests(tmp_path))
         assert "No item 77" in html and "1, 2, 3, 4" in html
 
-    def test_a_front_page_without_manifests_says_what_is_missing(self, store, tmp_path):
-        html = index(store, checklists=tmp_path / "nowhere")
-        assert "No checklist manifests" in html
-        assert "Runs" in html, "the run-level view survives, because a hub with no manifests still has a store"
+    def test_a_hub_without_manifests_says_what_is_missing(self, store, tmp_path):
+        """A manifest-less checkout is a fact about the hub's files, and each page says its own half.
+
+        The old pin read both halves off the dashboard, which used to render the checklist block and the run table on
+        one page.  Section 8 separated them: the checklist page reports the missing manifests, and the store's own
+        view - history - survives without them, because a hub with no checklists still has runs to show.
+        """
+        page = checklist_page(store, checklists=tmp_path / "nowhere")
+        assert "No checklist manifests" in page, "the page says what is absent, and that it is about the hub"
+        assert "fact about the hub" in page, "not a statement that the project has no checklist"
+        assert "Runs" in history(store), \
+            "the run-level view survives, because a hub with no manifests still has a store"
 
     def test_the_nav_offers_the_checklist_as_a_page_of_its_own(self, store, tmp_path):
-        html = index(store, checklists=self.manifests(tmp_path))
-        assert 'href=/checklist' in html or 'href="/checklist"' in html
+        html = campaigns_home(store, checklists=self.manifests(tmp_path))
+        assert 'href="/checklists"' in html, \
+            "the front door reaches the checklist from its own navigation, which is what let the block go"
 
 
 class TestTheShippedChecklistIsReadable:
@@ -724,8 +790,9 @@ class TestTheShippedChecklistIsReadable:
     def test_the_shipped_checklist_pages_read_as_a_checklist(self, store):
         """Every suite's own page must read as sentences - that is where the rundown lives now.
 
-        The front page is pinned in the opposite direction: it carries the counts and not these lines, so a
-        dashboard stays a dashboard.
+        The front door is pinned in the opposite direction: it carries neither these lines nor a copy of the suite
+        table, so a front page stays a front page.  The counts that make a checklist row worth reading live on the
+        listing, which is the page that answers "which checklist am I looking for".
         """
         for suite, sentence in (("cosmic-settings", "Balance moving left and right, and surviving a volume change."),
                                 ("cosmic-settings", "Changing the power mode, and the top-panel applet showing "
@@ -733,9 +800,11 @@ class TestTheShippedChecklistIsReadable:
                                 ("system76-power", "Pointing the machine at NVIDIA graphics from Integrated")):
             html = checklist_page(store, suite=suite, checklists=REPO / "checklists")
             assert sentence in html, f"{suite}'s checklist page lost a readable line"
-        front = index(store, checklists=REPO / "checklists")
-        assert "Balance moving left and right" not in front, "the rundown is a click away, not the dashboard"
-        assert "checkboxes" in front and "with a verdict" in front, "what the dashboard does carry"
+        front = campaigns_home(store, checklists=REPO / "checklists")
+        assert "Balance moving left and right" not in front, "the rundown is a click away, not the front door"
+        assert "<h2>The checklist</h2>" not in front
+        listing = checklist_page(store, checklists=REPO / "checklists")
+        assert "checkboxes" in listing and "with a verdict" in listing, "what the listing does carry, labelled"
 
     def test_the_shipped_item_pages_describe_the_tests_this_project_added(self, store):
         for number in ("20", "23", "24", "25"):
@@ -783,26 +852,70 @@ class TestTheChecklistRowSaysWhyNotJustWhatIsMissing:
 
 
 class TestTheFrontPageKeepsTheHarnessVocabularyOut:
-    """Every bundle id in the shipped manifests must be absent from the front page.
+    """The front door's rows and the checklist pages keep the bundle ids out; a comparison cites them in words.
 
     Not a style preference: the primary view is for someone who has not read this repository, and the ids are how
-    the harness names its claims.  Listing them here rather than naming three examples is what keeps the rule true
-    when a new item is wired - the day a checkbox gains `added.something_new`, this pin checks the front page still
-    does not print it.  It used to scan the section between the checklist heading and the runs; with the block gone
-    the whole page is the section, which is the stronger version of the same rule.
+    the harness names its claims.  The rule changed shape in section 8 rather than going away.  The front door used to
+    be one dashboard with a checklist block; it is now the campaigns page, whose rows carry comparison counts, and a
+    campaign with a measured pair also shows that comparison - where a verdict cell names the bundle id the verdict
+    came from.  That is a citation beside a sentence a reader can read, not a reader being asked to learn the ids.
+    What is still forbidden, and pinned here, is an id in the rows a reader scans on the way in, or on the pages where
+    the contract itself is read.  Listing every id in the shipped manifests rather than naming three examples is what
+    keeps the rule true when a new item is wired: the day a checkbox gains `added.something_new`, this pin checks the
+    pages still do not print it.
     """
 
-    def test_no_bundle_id_appears_on_the_dashboard(self, store):
-        html = index(store, checklists=REPO / "checklists")
-        vocabulary = set()
+    @staticmethod
+    def every_id() -> set[str]:
+        vocabulary: set[str] = set()
         for suite in ("cosmic-settings", "system76-power"):
             manifest = json.loads((REPO / "checklists" / f"{suite}.json").read_text(encoding="utf-8"))
             for entry in manifest["items"]:
                 vocabulary.update(str(name) for name in entry.get("items") or [])
                 vocabulary.update(str(name) for name in entry.get("manual_ids") or [])
+        return vocabulary
+
+    def test_no_bundle_id_appears_on_the_pages_where_the_contract_is_read(self, store):
+        vocabulary = self.every_id()
         assert len(vocabulary) >= 40, f"only {len(vocabulary)} ids found; the manifests are not being read"
-        leaked = sorted(name for name in vocabulary if name in html)
-        assert not leaked, f"these ids are the harness's vocabulary and belong on the item's page: {leaked}"
+        for name, html in (("the checklist listing", checklist_page(store, checklists=REPO / "checklists")),
+                           ("cosmic-settings' page", checklist_page(store, checklists=REPO / "checklists",
+                                                                    suite="cosmic-settings")),
+                           ("system76-power's page", checklist_page(store, checklists=REPO / "checklists",
+                                                                    suite="system76-power"))):
+            leaked = sorted(item for item in vocabulary if item in html)
+            assert not leaked, f"these ids are the harness's vocabulary and belong on the item's page, not on " \
+                               f"{name}: {leaked}"
+
+    def test_the_campaign_rows_count_in_classes_a_reviewer_acts_on(self, store, tmp_path):
+        """The rows carry counts in the shared vocabulary, and none of them is a bundle id.
+
+        Built with a measured pair on purpose: an empty store would make this pin true without testing anything, and
+        the day a row starts naming the items behind its numbers, this is the pin that says so.
+        """
+        ident = campaign_pair(store, declared_checklist(tmp_path))
+        html = campaigns_home(store, checklists=declared_checklist(tmp_path))
+        rows = html.split("<h2>All campaigns")[1]
+        leaked = sorted(item for item in self.every_id() if item in rows)
+        assert ident in rows, "and the row names the campaign it is a row for"
+        assert "0 / 1" in rows, \
+            "the row's two numbers are proven and regression for this pair: the counts are there instead of the ids"
+        assert not leaked, f"a scanned row is not the place to meet a harness id: {leaked}"
+
+    def test_a_front_door_comparison_is_written_in_the_checklists_own_words(self, store, tmp_path):
+        """The other half of the arrangement: the id arrives as a citation, under a line a reader can read.
+
+        Section 8 moved the comparison onto the front door, so the id is back in view - and what keeps that honest is
+        that the row leads with the checklist's own wording, and the id sits under the verdict as the name of the
+        measurement.  A row that showed only ids would be the harness talking to itself.
+        """
+        campaign_pair(store, declared_checklist(tmp_path))
+        html = campaigns_home(store, checklists=declared_checklist(tmp_path))
+        table = html[html.find("<h3>Regressions"):html.find("<h2>All campaigns")]
+        assert "volume works and is remembered" in table, "the line is written in the checklist's words"
+        assert "sound.volume" in table, "and the measurement is cited by name beside the verdict it produced"
+        assert ">regression<" in table and ">passed<" in table and ">failed<" in table, \
+            "both sides and the class they make together are on the row"
 
     def test_the_detail_page_shows_what_the_front_page_left_out(self, store):
         """The other half of the arrangement: the words are hidden, not lost."""

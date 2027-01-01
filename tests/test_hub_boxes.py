@@ -306,6 +306,21 @@ class TestTheRegistryAndTheRuns:
         assert again.box(HOST)["state"] == words.BOX_READY
 
 
+    def test_the_box_page_says_what_its_empty_request_list_does_not_mean(self):
+        """A suite somebody launches on the box itself is invisible to the hub, and the page has to say so.
+
+        This sentence came off `/running` when that page was retired; the assumption it corrects did not go with it.  A
+        reader shown "The hub has never been asked to do anything on this box" can still conclude nothing is running on
+        the machine, which is a different fact and one the hub cannot speak to.
+        """
+        store, _key = fresh()
+        store.save_box({"host": HOST, "user": USER, "state": words.BOX_READY, "added": "2026-12-31T09:00:00+0000"})
+        html = render.box(store, HOST)
+        assert "The hub has never been asked to do anything on this box" in html
+        assert "Only work this hub was asked for appears here" in html and "not that nothing is running" in html, \
+            "the limit of the list is stated next to the list, not left for a reader to guess"
+
+
 class TestTheFormIsCheckedBeforeAnythingIsDialled:
     def test_an_address_that_is_not_an_address_is_refused_without_being_dialled(self):
         assert "address" in boxes.refusal("10.17.90.120; rm -rf /", USER, PASSWORD)

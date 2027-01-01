@@ -28,6 +28,17 @@ from hub.serve import Handler, Hub
 from hub.store import Store
 from hub.theme import BRAND, NAV
 
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse to chase a redirect, so a pin can read the Location header the hub sent.
+
+    urllib's default handler turns a 303 into a fetch of the destination; a pin about **where a bookmark lands**
+    has to see the header itself, or it would pass on a wrong Location that happens to lead to a live page.
+    """
+
+    def redirect_request(self, request, fp, code, msg, headers, newurl):  # noqa: ARG002 - harness signature
+        return None
+
 REPO = pathlib.Path(__file__).resolve().parents[1]
 CHECKLISTS = REPO / "checklists"
 SUITE = "cosmic-settings"
@@ -122,6 +133,21 @@ class Served:
                 return response.status
         except urllib.error.HTTPError as error:
             return error.code
+
+    def redirect_to(self, path: str) -> tuple[int, str]:
+        """The status and Location of a redirect, without urllib following it.
+
+        The claim being pinned is **where a bookmark lands**, and urllib chasing the 303 to its destination would
+        answer a different question - a wrong Location that happens to land on a live page would pass.
+        """
+        request = urllib.request.Request(self.base + path,  # noqa: S310 - loopback only
+                                         method="GET")
+        opener = urllib.request.build_opener(NoRedirect)
+        try:
+            with opener.open(request, timeout=10) as response:
+                return response.status, response.headers.get("Location", "")
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers.get("Location", "")
 
     def post(self, path: str, fields: dict[str, str]) -> tuple[int, str, str]:
         payload = "&".join(f"{key}={value}" for key, value in fields.items()).encode()
@@ -567,17 +593,69 @@ class TestTheAddressBar:
                 assert text and not re.search(r"\d{1,3}(\.\d{1,3}){3}", text), f"{path} titles an address: {text!r}"
                 assert not re.fullmatch(r"[\d:TZ+-]+", text), f"{path} titles a timestamp: {text!r}"
 
-    def test_the_new_routes_answer_and_the_old_ones_are_still_reachable(self):
-        """Section 8's migration rule in one pin: the new pages are here, and nothing is unreachable yet."""
+    def test_the_new_routes_answer_and_the_old_ones_303_to_where_their_content_went(self):
+        """Section 8's migration rule in one pin: the new pages are here, and old bookmarks land on the rule.
+
+        A retired page answers 303 to the page that now holds its content, not 404: someone with an old bookmark
+        should arrive at the rule, not at a dead end.  The redirect is a 303 because every one of these was reached
+        through a click or a bookmark on a GET, and the answer is a different page.
+        """
         with Served() as hub:
             for path in ("/campaigns", f"/campaigns/{hub.campaign}", f"/campaigns/{hub.campaign}/checklist.md",
                          "/glossary", "/checklists", "/checklists/cosmic-settings", "/boxes", "/history",
                          "/runs/20261229T100000Z-baseaaaa",
                          f"/campaigns/{hub.campaign}/compare?run=20261230T080000Z-olderbbb",
                          f"/history?campaign={hub.campaign}",
-                         "/coverage", "/items", "/jobs", "/running", "/start", "/export", "/settings"):
+                         "/settings"):
                 status, _html = hub.get(path)
                 assert status == 200, f"{path} answered {status}"
+            retired = {"/coverage": "/checklists", "/export": "/campaigns", "/export/cosmic-settings": "/campaigns",
+                       "/export/cosmic-settings.md": "/campaigns", "/items": "/history", "/item?name=x": "/history",
+                       "/jobs": "/campaigns", "/running": "/campaigns", "/manual": "/history",
+                       "/manual/man-old": "/history/manual/man-old", "/resources": "/settings",
+                       "/start": "/campaigns#create-campaign"}
+            for path, landed in retired.items():
+                status, location = hub.redirect_to(path)
+                assert status == 303, f"{path} answered {status}, not a redirect"
+                assert location.startswith(landed), f"{path} went to {location!r}, expected {landed!r}"
+
+    def test_a_job_bookmark_lands_on_the_page_that_holds_the_job(self):
+        """A retired queue page still knows where its rows went: campaign page, or the box's page."""
+        with Served() as hub:
+            hub.store.create_job({"id": "job-retired-1", "host": "10.17.90.120",
+                                  "suite": "cosmic-settings", "state": "done"})
+            status, location = hub.redirect_to("/jobs/job-retired-1")
+            assert status == 303 and location == "/box/10.17.90.120", (status, location)
+            status, location = hub.redirect_to("/jobs/job-never-heard-of")
+            assert status == 303 and location == "/campaigns", (status, location)
+
+    def test_the_new_campaign_button_lands_on_the_form_that_creates_one(self):
+        """The button that was a 404.
+
+        Measured on this hub while retiring the old pages: the campaigns home's "New campaign" button pointed at
+        `/campaigns/new`, which fell through to the campaign-page route and rendered **campaign not found** - a
+        control whose destination was a lie, which is exactly what criterion 8 forbids.  It now lands on the form.
+        """
+        with Served() as hub:
+            status, location = hub.redirect_to("/campaigns/new")
+            assert status == 303 and location == "/campaigns#create-campaign", (status, location)
+            _status, html = hub.get("/campaigns")
+            assert 'id=create-campaign' in html, "the create form is on the campaigns home, where the button lands"
+            assert 'href="/campaigns#create-campaign"' in html, "and the button points at it, not at a phantom page"
+
+    def test_an_old_manual_write_is_gone_and_says_where_recording_happened(self):
+        """A retired action answers 410 with the reason, not a silent 404.
+
+        `/manual/register` and `/manual/<id>/record` used to write unattributed observations.  Section 8 keeps the
+        entries that exist as history and moves the writing into campaign sessions; someone holding a stale bookmark
+        deserves to be told that, rather than being shown "no such action".
+        """
+        with Served() as hub:
+            status, html, _url = hub.post("/manual/register", {"box": "10.17.90.120", "operator": "jacob",
+                                                               "items": "touchpad.two_finger_scroll"})
+            assert status == 410, status
+            assert "manual session" in html and "/history" in html
+            assert hub.store.manuals() == [], "the retired action wrote nothing"
 
     def test_a_viewing_puts_the_older_run_back_on_the_table_and_says_it_is_a_viewing(self):
         """Criterion 10 over HTTP: the run that found the regression, beside the baseline, without editing the campaign.
@@ -680,6 +758,19 @@ class TestPostingACampaign:
             assert "/campaigns/pop-os_cosmic-settings-pr-2400" in url, url
             assert hub.store.campaign("pop-os_cosmic-settings-pr-2400").get("id")
 
+    def test_the_campaign_page_states_the_limit_of_what_it_can_call_in_flight(self):
+        """The live block says what it cannot see, next to the block that says what it can.
+
+        The sentence came off the retired live page, but the assumption it corrects survived the page: an empty Activity
+        block reads as "nothing is happening in this lab".  What the hub can actually speak to is work it asked for.
+        """
+        with Served() as hub:
+            _status, page = hub.get(f"/campaigns/{hub.campaign}")
+            assert "No run has been started from this campaign, so there is nothing in flight." in page
+            assert "Only work this hub was asked for appears here" in page \
+                and "not that nothing is running" in page, \
+                "the empty list is qualified where it is printed"
+
     def test_the_new_campaign_form_asks_which_run_is_the_baseline(self):
         """Criterion 3: the baseline question is on the form that starts the campaign, not on a later page."""
         with Served() as hub:
@@ -771,6 +862,101 @@ class TestPostingACampaign:
             assert status == 400, status
             assert "not in the lab range" in html
             assert hub.store.jobs_for(hub.campaign) == [], "a refused run leaves nothing queued"
+
+    def test_the_box_switch_tick_is_the_only_way_the_hub_moves_a_box_for_a_run(self):
+        """The worker refuses a box that is not on the declared build, so the tick has to be on the form.
+
+        Measured while retiring `/start`: the campaign's run form forced `switch_build` off, which left the worker's
+        sanctioned install path reachable from no page - every mismatched box would fail with "move it yourself" and
+        the one control that lets the hub do the moving and record it existed nowhere.  Pinned from both sides: the
+        form offers the tick, the POST carries it into the job record, and a run asked for without it still cannot
+        move the box.
+        """
+        with Served() as hub:
+            _status, page = hub.get(f"/campaigns/{hub.campaign}")
+            assert 'name=switch_build' in page, "the campaign page offers the tick that authorises the install"
+            assert "move this box onto the build this campaign declares" in page, \
+                "the tick is labelled in words a person can decide on, not a bare checkbox"
+            hub.post(f"/campaigns/{hub.campaign}/start",
+                     {"host": HOST_A, "user": "system76", "side": "candidate", "switch_build": "1"})
+            # The hub queues one job at a time, so the second request has to wait for the first to leave the queue -
+            # closing it out here is what the pin is about (the tick on the record), not about the busy rule.
+            for queued in hub.store.jobs_for(hub.campaign):
+                hub.store.update_job(str(queued["id"]), state="done")
+            hub.post(f"/campaigns/{hub.campaign}/start",
+                     {"host": HOST_A, "user": "system76", "side": "baseline"})
+            jobs = hub.store.jobs_for(hub.campaign)
+            assert len(jobs) == 2, jobs
+            ticked = [job for job in jobs if job.get("switch_build")]
+            assert len(ticked) == 1 and ticked[0]["build"] == "candidate", \
+                "the tick arrives as the hub's authority to install, on the job that was asked with it"
+            assert all(not job.get("switch_build") for job in jobs if job["build"] == "baseline"), \
+                "and its absence on the other request is a refusal to move the box, not a default"
+            assert all(job["pair"] == "" for job in jobs), \
+                "a campaign asks for one side per run; the other side is asked for on purpose"
+
+    def test_the_front_door_links_each_campaign_to_its_own_page(self):
+        """The main click target on the front door, pinned because it was broken and no pin could see it.
+
+        Measured while retiring the old pages: the campaign's answer carried no `id`, so the row's href rendered with
+        theme's em dash for a missing value and the front door's only way into a campaign led to nothing.  Pinned by
+        name rather than by shape: the exact href of the campaign this hub holds.
+        """
+        with Served() as hub:
+            _status, page = hub.get("/campaigns")
+            assert f'href="/campaigns/{hub.campaign}"' in page, "the row opens the campaign it names"
+            links = set(re.findall(r'href="(/campaigns/[^"]*)"', page))
+            placeholder = [href for href in links if "—" in href or "&lt;" in href or "<" in href]
+            assert not placeholder, \
+                f"no campaign link may be a placeholder: an em dash is what a missing id looks like on this site ({placeholder})"
+
+    def test_the_run_form_suggests_the_boxes_the_hub_knows(self):
+        """The one control that asks for a run answers "which machines?" without sending the reader elsewhere.
+
+        Measured while retiring the switch page: the form took a free-text address and listed nothing, so choosing a
+        box meant opening /boxes first and typing it back.  One field with the known boxes attached as suggestions -
+        and an unconfigured address still typeable, because a machine the hub has collected from may not be added yet.
+        """
+        with Served() as hub:
+            hub.store.save_box({"host": HOST_A, "model": "oryp14", "state": "ready", "user": "system76"})
+            _status, page = hub.get(f"/campaigns/{hub.campaign}")
+            assert f'<option value="{HOST_A}">oryp14 · ready</option>' in page, \
+                "the box is offered as the machine it is, by model and state, not as a bare address"
+            assert page.count("list=campaign-boxes") == 1, \
+                "one box field on the run form; the baseline picker's hidden host fields belong to their own forms"
+            assert "<datalist id=campaign-boxes>" in page
+            assert "already running a suite answers busy" in page, \
+                "and the consequence of choosing a busy box is said where the choice is made"
+
+    def test_the_campaign_page_names_what_has_to_restart_before_its_run_means_anything(self):
+        """The restart prose survived the switch page by moving onto the campaign page, not by being dropped.
+
+        Criterion 6's shape: the disclosure sits where the run is asked for.  Pinned that the class is printed as a
+        machine fact rather than a badge, because the pages' badges are the glossary's closed vocabulary and a
+        package's restart class is not a claim about how a run went.
+        """
+        with Served() as hub:
+            _status, page = hub.get(f"/campaigns/{hub.campaign}")
+            assert "What has to restart" in page
+            assert "<code>launch</code>" in page, "cosmic-settings' class, as the box measured it"
+            assert "ships no systemd unit" in page, "and the reason, quoted from the file that measured it"
+            assert "mtime is never taken as proof" in page, "the sentence that stops an mtime reading as evidence"
+
+    def test_a_retired_write_action_says_where_the_action_went(self):
+        """Every retired action answers 410 with its replacement, and none of them writes.
+
+        A 404 would read as a typo in the bookmark; the honest answer is that the hub moved the action, and the
+        person holding the old bookmark needs to be told where it went.
+        """
+        with Served() as hub:
+            status, html, _url = hub.post("/submit", {"host": HOST_A, "user": "system76",
+                                                      "suite": SUITE, "tests": "touchpad"})
+            assert status == 410, status
+            assert "campaign" in html, "the page says a run is asked for from a campaign now"
+            assert hub.store.jobs() == [], "the retired endpoint queued nothing"
+            for page in (hub.get("/campaigns")[1], hub.get("/history")[1], hub.get(f"/box/{HOST_A}")[1]):
+                assert "action=/submit" not in page and 'action="/submit"' not in page, \
+                    "and no page still points at it"
 
     def test_the_glossary_defines_every_word_the_site_uses_and_the_pages_point_at_it(self):
         """Criterion 5: one vocabulary, defined in one place, and a page that links to it instead of re-explaining.
