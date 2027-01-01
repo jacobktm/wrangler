@@ -351,6 +351,64 @@ class TestReadingTheVersionsAgain(SeededStore):
         assert job["expected"]["version"] == MOVED_VERSION, job
         assert MOVED_COMMIT in job["id"], "and the job's own id names the build it will be judged against"
 
+    def test_the_notice_never_promises_nothing_changed_when_an_archive_refused(self, store):
+        """A side the vendor would not answer is not evidence that the vendor published the same thing.
+
+        Caught on the live hub rather than offline: a campaign whose branch had aged out came back from a re-read
+        reading "nothing the archives publish has changed", over a side whose package list the vendor had refused.
+        The hub had fallen back to its own cached copy - which is the right thing to keep and the wrong thing to
+        report as current - so the answer it printed was a cache, and the sentence called it an agreement.
+        """
+        record = self.opened(store)
+        getter = Answers({"/dists/": listing([CODENAME]),
+                          f"staging/{BRANCH}/dists/{CODENAME}/main/binary-amd64/Packages.gz":
+                              {"status": 404, "body": b"", "error": "HTTP 404 Not Found"},
+                          "release/dists/noble/main/binary-amd64/Packages.gz": gzipped(PACKAGES)})
+
+        def attempt():
+            asked = Asked(store)
+            asked.reread(record["id"])
+            return asked
+
+        asked = with_getter(getter, attempt)
+        page = asked.page
+        assert "nothing the archives publish has changed" not in page, \
+            "the hub was refused for one side, so it may not report agreement for it"
+        # The apostrophe in "the hub's cached list" is escaped by `hub.theme.esc`, so the needle stops after it - the
+        # same trap the other page needles document.
+        assert "cached list, not from the archive" in page, page[:1400]
+        assert "404" in page, "the refusal itself stays on the page, beside the side it belongs to"
+        stored = store.campaign(record["id"])["expectation"]
+        assert stored["candidate"]["version"] == VERSION and stored["candidate"].get("warning"), stored["candidate"]
+        assert stored["baseline"]["version"] == VERSION, "the side that did answer is unchanged, and said as such"
+
+    def test_the_re_read_sentence_names_what_the_archives_actually_did(self, store):
+        """The three shapes a re-read can come back with, each said in its own words.
+
+        `re_read_notice` is where the difference between "it moved", "the vendor refused" and "the vendor refused and
+        we answered from our own cache" has to survive: all three leave a version on the page, and only the first one
+        means the hub knows what the archive publishes today.
+        """
+        label = builds.SIDE_LABEL["candidate"]
+        answered = {"baseline": {"ok": True, "version": VERSION}, "candidate": {"ok": True, "version": VERSION}}
+        assert campaigns.re_read_notice({"changed": ["candidate"], "failed": []}, answered) == \
+            f"The two versions were read again: {label} moved"
+        quiet = campaigns.re_read_notice({"changed": [], "failed": []}, answered)
+        assert "nothing the archives publish has changed" in quiet, \
+            "a re-read the archives answered in full is allowed to say nothing moved"
+        refused = {"baseline": {"ok": True, "version": VERSION}, "candidate": {"ok": True, "version": VERSION,
+                                                                             "warning": "the archive did not answer"}}
+        assert f"{label} could not be re-read; its previous answer is kept" in \
+            campaigns.re_read_notice({"changed": [], "failed": ["candidate"]}, refused)
+        cached = campaigns.re_read_notice({"changed": [], "failed": []}, refused)
+        assert f"{label} came from the hub's cached list, not from the archive" in cached, \
+            "the shape the live hub actually produced: an answer that came from the hub's own cache, not from the vendor"
+        assert "nothing the archives publish has changed" not in cached
+        gone = {"baseline": {"ok": True, "version": VERSION}}
+        notice = campaigns.re_read_notice({"changed": [], "failed": ["candidate"]}, gone)
+        assert f"{label} could not be re-read" in notice and "previous answer is kept" not in notice, \
+            "a side with no previous answer has nothing to keep, and must not be said to have one"
+
     def test_the_campaign_page_offers_the_reading_to_campaigns_that_have_an_answer(self, store):
         record = self.opened(store)
         html = render.campaign_page(store, record["id"], checklists=CHECKLISTS)

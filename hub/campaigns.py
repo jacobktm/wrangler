@@ -213,6 +213,38 @@ def asked_to_install(expectation: dict[str, Any] | None, which: str) -> str:
     return f"{version} (commit {commit})" if commit else f"{version} (no commit tail in this version)"
 
 
+def re_read_notice(outcome: dict[str, Any], expectation: dict[str, Any]) -> str:
+    """The sentence a re-read answers with, written so the hub never claims more than the archives gave.
+
+    Three shapes, and they mean different things to the person who asked:
+
+    * a side **moved** - the branch was rebuilt, and the campaign now promises the new build;
+    * a side **could not be re-read at all** - its previous answer is kept, because an unreachable vendor is not
+      permission to forget the build the last run was measured against;
+    * a side **answered from the hub's own cached list** after the archive refused - the version may be the current
+      one, and it may not, and saying "nothing has changed" about that would be the hub reporting a refusal as
+      agreement.
+
+    That third shape is what this function exists to catch: it was found on the live hub, where a campaign whose
+    branch had aged out came back reading "nothing the archives publish has changed" over a 404.
+    """
+    changed = list(outcome.get("changed") or [])
+    failed = list(outcome.get("failed") or [])
+    stale = [side for side in build_rules.SIDES if side not in failed
+             and str((expectation.get(side) or {}).get("warning") or "")]
+    parts = []
+    if changed:
+        parts.append(" and ".join(build_rules.SIDE_LABEL[side] for side in changed) + " moved")
+    for side in failed:
+        parts.append(build_rules.SIDE_LABEL[side] + " could not be re-read"
+                     + ("; its previous answer is kept"
+                        if str((expectation.get(side) or {}).get("version") or "") else ""))
+    for side in stale:
+        parts.append(build_rules.SIDE_LABEL[side] + " came from the hub's cached list, not from the archive")
+    return ("The two versions were read again: "
+            + ("; ".join(parts) if parts else "nothing the archives publish has changed"))
+
+
 def re_read(store: Store, campaign_ident: str, *, getter: Any = None) -> dict[str, Any]:
     """Ask the archives again for a campaign that already has an answer, and keep what the archives did not answer.
 

@@ -660,10 +660,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.hub.store, campaign_ident, checklists=self.hub.repo / "checklists",
                 notice=("The archives did not answer", str(outcome.get("reason") or ""))).encode())
             return
-        title = ("The two versions were read again: "
-                 + ("nothing the archives publish has changed" if not outcome.get("changed")
-                    else " and ".join(campaigns.build_rules.SIDE_LABEL[side] for side in outcome["changed"])
-                         + " moved"))
+        #: The sentence is `campaigns.re_read_notice`'s, not written here: what the hub may claim after a re-read
+        #: depends on whether the archives answered, and that rule has pins of its own.
+        title = campaigns.re_read_notice(outcome, updated.get("expectation") or {})
         self._send(200, render.campaign_page(
             self.hub.store, campaign_ident, checklists=self.hub.repo / "checklists",
             notice=(title, "; ".join(lines) or str(outcome.get("reason") or ""))).encode())
