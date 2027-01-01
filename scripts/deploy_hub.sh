@@ -125,8 +125,12 @@ printf '%s\n' "$FILES" > "$BACKUPS/wrangler-files-$STAMP.txt"
 # stays where it is and is reported below instead of being removed.
 rsync -a -c --files-from="$BACKUPS/wrangler-files-$STAMP.txt" "$REPO/" "$APP_DIR/"
 
-EXTRA="$(comm -13 <(printf '%s\n' "$FILES" | sort) <(cd "$APP_DIR" && find . -type f -not -path './REVISION' \
-        -not -path './__pycache__/*' -not -path '*/__pycache__/*' | sed 's|^\./||' | sort) | head -20)"
+# Byte-order sorting on both sides, deliberately.  `git ls-files` lists paths in byte order; GNU `sort` follows the
+# locale's collation, which ignores punctuation, so `hub/check_names.py` and `hub-checks.py` come out in a different
+# order in each list and `comm` declared the whole comparison unsorted and the deploy died there - on the real
+# repository, not in a pin.  `LC_ALL=C` makes both sides mean the same thing by "sorted".
+EXTRA="$(LC_ALL=C comm -13 <(printf '%s\n' "$FILES" | LC_ALL=C sort) <(cd "$APP_DIR" && find . -type f -not -path './REVISION' \
+        -not -path './__pycache__/*' -not -path '*/__pycache__/*' | sed 's|^\./||' | LC_ALL=C sort) | head -20)"
 if [[ -n "$EXTRA" ]]; then
     echo "   left alone in the app directory (not in this revision, not deleted):"
     printf '%s\n' "$EXTRA" | sed 's/^/     /'
