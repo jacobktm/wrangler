@@ -816,6 +816,22 @@ class TestTheShippedChecklistIsReadable:
             "page says so"
 
 
+    def test_a_nesting_checklist_says_which_lines_are_claims_and_which_are_sub_items(self, store):
+        """Criterion 6's second half, on the page that lists lines rather than comparisons.
+
+        `system76-power` is the shipped checklist with nesting: two headings upstream wrote as checkboxes, with 27
+        lines underneath them.  A page that announces "37 checkboxes" next to a campaign page that says "10 claims"
+        leaves the reader to work out that the two numbers count different kinds of thing - so this page names the
+        split itself, in the same words the glossary defines.
+        """
+        nested = checklist_page(store, suite="system76-power", checklists=REPO / "checklists")
+        assert "sub-items underneath a heading" in nested, nested[:1200]
+        assert "10 of them are claims in their own right and 27 are" in nested
+        flat = checklist_page(store, suite="cosmic-settings", checklists=REPO / "checklists")
+        assert "sub-items underneath a heading" not in flat, \
+            "a flat checklist does not talk about nesting it does not have"
+
+
 class TestTheChecklistRowSaysWhyNotJustWhatIsMissing:
     """A column that repeats one generic sentence twenty times gets skipped, so the row quotes the manifest.
 

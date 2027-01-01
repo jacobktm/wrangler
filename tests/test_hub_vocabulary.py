@@ -320,14 +320,44 @@ def test_the_headline_counts_each_class_once_and_never_counts_an_absence_as_sett
                  {"network.wired": "passed", "network.wifi": "failed", "displays.plugin": "passed",
                   "displays.unplug": "failed", "added.radio": "passed"})
     head = comparison.headline(table)
-    assert head["total"] == 8
-    # Two of the eight lines are proven, three are regressions (one of them the parent line, decided by its broken
-    # child), three are absences - and the absence of a manual line never joins the settled total.
-    assert head["counts"][words.PROVEN] == 2, head["counts"]
-    assert head["counts"][words.REGRESSION] == 3 and head["counts"][words.NO_VERDICT] == 3, head["counts"]
-    assert head["settled"] == sum(1 for row in table if words.settled(str(row["comparison"]))), "never a total of 8"
-    assert head["settled"] == 5 and head["proven"] == 2, head
+    assert head["total"] == 6
+    # One of the six claims is proven, two are regressions (one of them the parent line, decided by its broken child),
+    # three are absences - and the absence of a manual line never joins the settled total.
+    assert head["counts"][words.PROVEN] == 1, head["counts"]
+    assert head["counts"][words.REGRESSION] == 2 and head["counts"][words.NO_VERDICT] == 3, head["counts"]
+    assert head["settled"] == sum(1 for row in comparison.top_level(table)
+                                 if words.settled(str(row["comparison"]))), "never a total of 6"
+    assert head["settled"] == 3 and head["proven"] == 1, head
     assert [row["n"] for row in head["regressions"]] == [1, 2, 4], "the parent rides with its broken child"
+
+
+def test_a_sub_item_is_never_a_top_level_count_but_is_never_hidden_either():
+    """Acceptance criterion 6's second half, measured on the checklist that actually has nesting.
+
+    `Laptop with switchable graphics:` is a heading upstream wrote as a checkbox, with two real claims under it.
+    Counting those two claims as top-level would report eight things to prove for a checklist that makes six claims,
+    and a reviewer comparing that number with the document would be comparing two different kinds of thing.  The
+    sub-items are therefore counted in their own field, the attention lists still name them, and the sentence that
+    explains the split is written once, so the page and the export cannot drift apart on it.
+    """
+    table = rows({"network.wired": "passed", "network.wifi": "passed", "displays.plugin": "passed",
+                  "displays.unplug": "passed", "added.radio": "passed"},
+                 {"network.wired": "passed", "network.wifi": "failed", "displays.plugin": "passed",
+                  "displays.unplug": "failed", "added.radio": "passed"})
+    head = comparison.headline(table)
+    assert head["total"] == 6 and head["subitems"] == 2, head
+    assert sum(head["counts"].values()) == 6, "the counts add up to the claims, not to the rows"
+    assert head["subitem_counts"][words.PROVEN] == 1 and head["subitem_counts"][words.REGRESSION] == 1, \
+        head["subitem_counts"]
+    assert sum(head["subitem_counts"].values()) == head["subitems"]
+    assert [row["n"] for row in head["regressions"]] == [1, 2, 4], \
+        "the sub-item that regressed is still named where a person looks for something to fix"
+    assert all(row["n"] in (3, 4) for row in table if row["depth"] == 1), "and they are still on the table"
+    sentence = comparison.counts_sentence(head)
+    assert "6 claims this checklist makes" in sentence and "2 sub-item line(s)" in sentence, sentence
+    flat = comparison.headline([row for row in table if row["depth"] == 0])
+    assert "sub-item" not in comparison.counts_sentence(flat), \
+        "a checklist with no nesting does not talk about sub-items"
     assert [row["n"] for row in head["failing_both"]] == []
     assert sorted(head["counts"]) == sorted(words.COMPARISON_CLASSES), "every class is counted, even at zero"
 

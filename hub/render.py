@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from hub import vocabulary as words
+from hub.comparison import counts_sentence
 from hub.store import Store, parse_version_commit
 from hub.theme import (CSS, SCRIPT, badge, banner, dot, esc, facts, page, progress, search_box, strip, table)
 
@@ -237,6 +238,8 @@ def _counts_line(headline: dict[str, Any] | None) -> str:
 
     Printed in full even for classes at zero, because "proven 4, regression 0" is a different claim from a page that
     stayed quiet about regressions, and a reader cannot tell which happened from a count that hides its own zeros.
+    The sentence under the numbers says what the numbers counted: claims this checklist makes, with sub-items named
+    apart, because a count that mixes a heading with the fragments underneath it is not a count of anything.
     """
 
     if not headline:
@@ -244,10 +247,8 @@ def _counts_line(headline: dict[str, Any] | None) -> str:
     counts = headline.get("counts") or {}
     parts = [f'{badge(name)} <b class=mono>{counts.get(name, 0)}</b>'
              for name in words.COMPARISON_ORDER]
-    settled = headline.get("settled", 0)
     return ('<span class=row>' + ' <span class=dim aria-hidden=true>·</span> '.join(parts) + '</span>'
-            f'<p class=note>{settled} of {headline.get("total", 0)} checkboxes have a comparison that is an answer; '
-            'the rest are absences, and each one says why.</p>')
+            f'<p class=note>{esc(counts_sentence(headline))}</p>')
 
 
 def campaigns_home(store: Store, *, checklists: Path | None = None) -> str:
@@ -1291,9 +1292,14 @@ def glossary_page() -> str:
                 '<b>regression</b>.  Amber for <b>unknown</b> and for anything waiting.  Grey for absence - a '
                 'checkbox nobody measured, a side that has not run, a line this lab has no test for.  A colour '
                 'never carries a meaning these words do not.</p>')
-    body.append('<p class=note>An absence is never counted as an answer: a campaign\u2019s totals say how many '
-                'checkboxes have a comparison that is an answer, and the rest are listed with the reason they are '
+    body.append('<p class=note>An absence is never counted as an answer: a campaign\u2019s totals say how many of its '
+                'claims have a comparison that is an answer, and the rest are listed with the reason they are '
                 'empty.</p>')
+    body.append('<p class=note>A count counts claims, not fragments.  A checkbox written underneath a heading is a '
+                'sub-item: it is part of that heading\u2019s claim, so it is listed in the table and counted with its '
+                'heading, never beside it.  A heading\u2019s own class comes from its sub-items - it is proven only '
+                'when every one of them is - and the heading says how many are proven, because upstream wrote two '
+                'headings as checkboxes and no test settles a heading.</p>')
     body.extend(_build_claim_block())
     return page("Glossary", "".join(body), current="/glossary",
                 crumbs=((None, "Glossary"),),
@@ -1493,16 +1499,25 @@ def _checklist_summary(rows: list[dict[str, Any]]) -> str:
 
     The sentence that matters most is the one said when nothing is settled - otherwise a page of
     "no verdict recorded" rows looks like a page of quiet failures.
+
+    The line splits its own number by level, because two of these checklists are not flat: upstream wrote a heading as
+    a checkbox and put the claims underneath it, so "37 checkboxes" overstates how many things the page is reporting
+    on.  Naming the sub-items is what lets the same number be read against the campaign counts, which count claims and
+    keep sub-items with their heading.
     """
     settled = [row for row in rows if row.get("verdict")]
     not_pass = [row for row in settled if row.get("verdict") in NOT_A_PASS]
     uncovered = [row for row in rows if not row.get("item_ids") and not row.get("manual_ids")]
-    parts = [f"{len(rows)} checkbox(es)"]
+    nested = [row for row in rows if int(row.get("depth") or 0) > 0]
+    parts = [f"{len(rows)} checkbox line(s)"]
     # Whose checkboxes: a page that says "40" under a heading naming a 36-line vendor document invites a wrong
     # reading, so the page splits its own number.
     ours = sum(1 for row in rows if not row.get("upstream", True))
     if ours:
         parts[0] += f" ({len(rows) - ours} upstream, {ours} this project added)"
+    if nested:
+        parts[0] += (f" - {len(rows) - len(nested)} of them are claims in their own right and {len(nested)} are "
+                     "sub-items underneath a heading, which is how upstream wrote this checklist")
     parts.append(f"{len(settled)} with a verdict" + (f", {len(not_pass)} of them not a pass" if not_pass else ""))
     if uncovered:
         parts.append(f"{len(uncovered)} that no test or manual entry claims")

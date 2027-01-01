@@ -327,8 +327,11 @@ class TestTheMarkingRule:
         absences = counts["candidate only"] + counts["baseline only"] + counts["no verdict"]
         assert answers == 6 and absences == 34 and answers + absences == 40, counts
         line = result_line(document)
-        assert f"{answers} of those are comparisons that are answers" in line, line
-        assert "- of 40 checkboxes (36 upstream, 4 this project added)" in line, line
+        assert f"{answers} of {answers + absences} claims this checklist makes have a comparison that is an answer" \
+            in line, line
+        assert f"- of {answers + absences} claims this checklist makes (36 upstream, 4 this project added)" in line, line
+        assert "sub-item line(s) under a heading are not counted here" not in line, \
+            "this checklist has no nesting, so the export must not invent a sentence about sub-items"
         assert answer_counts(pair(store, ident))[words.NO_VERDICT] == counts["no verdict"], line
 
 

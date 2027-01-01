@@ -151,6 +151,11 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
     # reader can find, and say why they are kept out of the badges.
     {"needle": "What the hub can say about a run's build", "routes": ("glossary",), "source": "hub/render.py"},
     {"needle": "not verdicts and never appear in a badge", "routes": ("glossary",), "source": "hub/render.py"},
+    # Criterion 6's second half is a definition, so it belongs on the page that defines words: the campaign counts say
+    # what they counted, and this is where a reader learns that a sub-item is not a second claim.
+    {"needle": "A count counts claims, not fragments", "routes": ("glossary",), "source": "hub/render.py",
+     "note": "the fixture campaigns' checklist has no nesting, so the sub-item sentence is not on their counts lines; "
+             "the checklist that does nest is pinned in tests/test_hub_vocabulary.py instead"},
     # Coverage (the retired `/coverage` page) split in two: the decisions and the per-checkbox states are on the
     # checklist pages, and the pair matrix is the campaign comparison above.  This is the half that says an item with
     # a test and no reading is neither a pass nor a failure.
@@ -382,7 +387,7 @@ STATIC_ABSENT: list[dict[str, str]] = [
      "why": "this campaign has no run on either side, so no run exists for a session to carry its verdicts on"},
     # The compare page asks before it answers.  Rendering counts for a pair nobody named would be the hub answering
     # a question that was not asked, which is the defect class this whole page exists to avoid.
-    {"needle": "checkboxes have a comparison that is an answer", "route": "compare",
+    {"needle": "claims this checklist makes have a comparison", "route": "compare",
      "why": "no pair has been named, so there is nothing to count"},
     # The shipped manifests' joins are accounted for - `scripts/checklist_join.py --check` refuses to write a
     # manifest it cannot account for - so a page that shouted "not accountable" about this tree would be a false

@@ -96,6 +96,28 @@ from drifting from it (changed 2026-12-31, with pins):
   the bundle's item folders and the run behind them.  A run that never matched a declared build is labelled
   "this run's" evidence rather than A or B: the label is a claim the run did not earn.
 
+### What a count counts (criterion 6, wired 2026-12-31)
+
+Criterion 6 asks that sub-step fragments never appear as top-level counts, and the checklists make that a real problem
+rather than a hypothetical: `system76-power` has two headings upstream wrote as checkboxes, with 27 lines underneath
+them, and the hub had been reporting that checklist as 37 of everything.
+
+* **a comparison's counts are over claims, not rows.**  `comparison.headline` counts the lines that are not someone
+  else's sub-step - standalone lines and the heading itself, which already carries its children's worst class.  The
+  sub-items are counted apart, in `subitem_counts`, never folded into the headline.  `attention`, `regressions` and
+  `failing_both` still span every row: a fragment that regressed is something to look at even though it does not add to
+  the number of things the campaign had to prove.
+* **the sentence explaining the split is written once**, in `comparison.counts_sentence`, and the campaign page and the
+  markdown export both quote it.  Criterion 7 asks those two documents to show identical counts; two sentences that
+  mean the same thing and are typed twice are how they stop agreeing.  The export's "of N claims (X upstream, Y this
+  project added)" is counted over the same claims, because a sentence that mixes the two levels is the mixture the
+  counts line exists to refuse.
+* **the checklist page splits its own line count by level too.**  It counts a different thing - lines of a document,
+  not comparisons - but a reader moves between the two pages, and "37 checkbox lines (10 claims of their own, 27
+  sub-items under a heading)" is the same distinction in the same words.  A flat checklist says nothing about sub-items.
+* **the glossary defines it**, because criterion 9 makes that page the only place a status word is explained, and
+  "proven 1" is a claim about which rows were counted.
+
 ## Submit
 
 Give the hub *user, password, host/IP, test selection* and it deploys (`scripts/deploy.sh`),

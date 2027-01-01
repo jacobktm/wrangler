@@ -255,23 +255,69 @@ def _apply_parents(rows: list[dict[str, Any]]) -> None:
                                                       for name in child["evidence"][f"{side}_hand"]})
 
 
+def counts_sentence(headline: dict[str, Any]) -> str:
+    """The one sentence that says what the counts counted, shared by the campaign page and the export.
+
+    Written once on purpose: criterion 7 asks the document and the page to show identical counts, and two sentences
+    that mean the same thing but are typed twice are how they stop agreeing.  The sentence names both levels, because
+    a number that does not say whether it includes sub-items is a number a reader cannot compare with the checklist.
+    """
+    settled = headline.get("settled", 0)
+    total = headline.get("total", 0)
+    subitems = headline.get("subitems", 0)
+    out = (f"{settled} of {total} claims this checklist makes have a comparison that is an answer; the rest are "
+           "absences, and each one says why.")
+    if subitems:
+        out += (f" {subitems} sub-item line(s) under a heading are not counted here: each one is part of its "
+                "heading's claim, and the heading says how many of its sub-items are proven.  They are still listed "
+                "in the table and any of them that regressed is named in the attention lists.")
+    return out
+
+
+def top_level(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The lines that carry a claim on their own: every line that is not someone else's sub-step.
+
+    A parent heading stays - it is the claim - and it already inherited its children's worst class in `_apply_parents`.
+    A child does not: upstream wrote a heading as a checkbox and put the actual claims underneath it, so a child is a
+    fragment of a claim, not a second claim.  Counting fragments at the top level is how "proven 12" appears above a
+    campaign that has 10 things to prove.
+    """
+    return [row for row in rows if row.get("depth", 0) in (0, None)]
+
+
 def headline(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """The counts a campaign page leads with, and the regressions it lists first.
 
-    One counting rule, used by the page and the export alike: `counts` is every class that exists in the table,
-    `attention` is the rows that are answers about the product going wrong, and `settled` counts only classes that
-    are answers (`proven`, `regression`, `fixed`, `failing both`) so an absence never inflates a total.
+    One counting rule, used by the page and the export alike: `counts` is every class that exists **among the top-level
+    claims**, `attention` is the rows that are answers about the product going wrong, and `settled` counts only classes
+    that are answers (`proven`, `regression`, `fixed`, `failing both`) so an absence never inflates a total.
+
+    The sub-items are counted apart, in `subitem_counts`, and never folded into the top-level numbers: a checkbox under
+    a heading is a piece of that heading's claim, so it belongs on the table and in its parent's "sub-items 11 of 14
+    proven", not beside the claims as a second one.  They are still counted - hiding them would hide work that was done -
+    just under a label that says what they are.
+
+    `attention` deliberately spans every row, sub-items included: a fragment that regressed is a regression someone has
+    to look at, even though it does not add to the count of things this campaign had to prove.
     """
+    claims = top_level(rows)
+    claim_ids = {id(row) for row in claims}
     counts = {cls: 0 for cls in words.COMPARISON_CLASSES}
-    for row in rows:
+    for row in claims:
         counts[str(row["comparison"])] = counts.get(str(row["comparison"]), 0) + 1
+    subitems = {cls: 0 for cls in words.COMPARISON_CLASSES}
+    for row in rows:
+        if id(row) not in claim_ids:
+            subitems[str(row["comparison"])] = subitems.get(str(row["comparison"]), 0) + 1
     attention = [row for row in rows if str(row["comparison"]) in words.NEEDS_ATTENTION]
     return {
         "counts": counts,
-        "total": len(rows),
+        "total": len(claims),
+        "subitem_counts": subitems,
+        "subitems": len(rows) - len(claims),
         "settled": sum(count for cls, count in counts.items() if words.settled(cls)),
         "proven": counts[words.PROVEN],
         "regressions": [row for row in attention if str(row["comparison"]) == words.REGRESSION],
         "failing_both": [row for row in attention if str(row["comparison"]) == words.FAILING_BOTH],
-        "absences": [row for row in rows if not words.settled(str(row["comparison"]))],
+        "absences": [row for row in claims if not words.settled(str(row["comparison"]))],
     }

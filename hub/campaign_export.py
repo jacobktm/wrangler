@@ -39,6 +39,7 @@ from typing import Any
 
 from hub import builds, checklist_doc, vocabulary as words
 from hub import campaigns
+from hub.comparison import counts_sentence, top_level
 from hub.qareport import ROOT, blob, commit_of, repository
 
 #: The mark each comparison class earns.  The **sentence** comes from the row's own reason, which
@@ -193,17 +194,23 @@ def header(answer: dict[str, Any], manifest: dict[str, Any], *, base: str = "",
     headline = answer.get("headline") or {}
     counts = headline.get("counts") or {}
     rows = answer.get("rows") or []
+    claims = top_level(rows)
     campaign = answer.get("campaign") or {}
     suite = str(answer.get("suite") or "")
-    upstreams = sum(1 for row in rows if row.get("upstream", True))
-    ours = len(rows) - upstreams
+    # Counted over the claims, because that is what the "of N claims" figure counts: the same mixture of levels the
+    # counts line refuses is a mixture this sentence would make twice.
+    upstreams = sum(1 for row in claims if row.get("upstream", True))
+    ours = len(claims) - upstreams
     composition = f" ({upstreams} upstream, {ours} this project added)" if ours else ""
+    #: The document-level fact, kept apart: how many lines this project's additions file contributed to the checklist,
+    #  whether or not one of them nests under a heading.
+    ours_all = len(rows) - sum(1 for row in rows if row.get("upstream", True))
     out = [f"# Regression checklist: {campaign.get('repo') or ''} {campaign.get('branch') or ''}".strip(),
            "",
            f"Checklist: <{blob(manifest)}> (document sha256 `{manifest.get('document_sha256')}`)."]
     if manifest.get("additions_sha256"):
         out += ["", f"Additions: `docs/additions/{suite}.md` (sha256 `{manifest['additions_sha256']}`) - "
-                    f"{ours} line(s) this project added, joined by the same quote rule and marked as ours below."]
+                    f"{ours_all} line(s) this project added, joined by the same quote rule and marked as ours below."]
     out += ["",
             "A box is marked when the comparison settles it: proven (passed on both sides) or fixed (failed on the "
             "baseline, passing on the candidate).  Everything else is left unchecked with its reason beside the line "
@@ -229,8 +236,7 @@ def header(answer: dict[str, Any], manifest: dict[str, Any], *, base: str = "",
             f"{counts.get(words.FIXED, 0)} fixed, {counts.get(words.FAILING_BOTH, 0)} failing both, "
             f"{counts.get(words.CANDIDATE_ONLY, 0)} candidate only, {counts.get(words.BASELINE_ONLY, 0)} baseline "
             f"only, {counts.get(words.NO_VERDICT, 0)} no verdict - of {headline.get('total', len(rows))} "
-            f"checkboxes{composition}.  {headline.get('settled', 0)} of those are comparisons that are answers; the "
-            "rest are absences, each with its reason below.",
+            f"claims this checklist makes{composition}.  {counts_sentence(headline)}",
             ""]
     regressions = headline.get("regressions") or []
     if regressions:

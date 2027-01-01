@@ -488,7 +488,7 @@ class TestComparingAnyTwoRuns:
         """
         def counts_of(page: str) -> str:
             start = page.index('<span class=row>')
-            end = page.index('checkboxes have a comparison')
+            end = page.index('claims this checklist makes have a comparison')
             return page[start:end]
 
         with Served() as hub:
