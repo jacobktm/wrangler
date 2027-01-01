@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from hub import builds as build_rules
 from hub.store import Store
 
 
@@ -388,12 +389,28 @@ def campaign_comparison(store: Store, campaign_ident: str, manifest: dict[str, A
     result = compare_runs(store, chosen["baseline"], chosen["candidate"], manifest)
     baseline_missing = not chosen["baseline"] or chosen["baseline"].get("source") == "requested"
     side_missing = baseline_missing or not chosen["candidate"]
+    #: A side whose run never established its build.  The verdicts are real and stay on the table - the run measured
+    #: something on a box, and hiding that would lose the fact a person needs in order to fix it - but the campaign's
+    #: counts may not be read as a release answer, because the run is not established as this campaign's build.  The
+    #: baseline gets the same test as the candidate even though `choose_baseline` refuses such a run: a campaign record
+    #: can hold a baseline chosen before that rule existed, and a side that was never verified was never resolved.
+    unverified = []
+    for side in build_rules.SIDES:
+        run = chosen.get(side) or {}
+        verdict = str(run.get("build_verdict") or "")
+        if run.get("run_id") and verdict != "matched":
+            unverified.append({"side": side, "run_id": str(run["run_id"]), "verdict": verdict,
+                               "claim": build_rules.build_claim(verdict)})
     failures = chosen["failures"]
     state = words.campaign_status(result["rows"], running=running, side_missing=side_missing,
-                                  collect_failed=bool(failures))
+                                  collect_failed=bool(failures), build_unsettled=bool(unverified))
     note = ""
     if failures:
         note = f"{len(failures)} run(s) failed to collect; the campaign is waiting on a retry or a decision"
+    elif unverified:
+        note = "; ".join(f"{build_rules.SIDE_LABEL[item['side']]} run `{item['run_id']}`: {item['claim']}"
+                         for item in unverified) + " - this campaign has no measured build on that side, so its " \
+                                                  "counts are not a release answer"
     elif side_missing:
         note = "one side is not measured yet, so nothing on it is comparable"
     elif not result["rows"]:
@@ -401,4 +418,11 @@ def campaign_comparison(store: Store, campaign_ident: str, manifest: dict[str, A
     return {**chosen, "id": campaign_ident, "rows": result["rows"], "headline": result["headline"],
             "reason": result["reason"], "state": state, "baseline_missing": baseline_missing,
             "side_missing": side_missing, "status_note": note, "against": substituted,
-            "against_missing": missing_against}
+            "unverified_builds": unverified, "against_missing": missing_against}
+
+
+def builds_sides() -> tuple[str, ...]:
+    """The two sides a campaign can hold a run on, from the rule that defines them (`hub.builds`)."""
+    from hub import builds as build_rules
+
+    return build_rules.SIDES

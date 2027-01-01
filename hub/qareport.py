@@ -159,7 +159,19 @@ def run_rows_for(store: Store, host: str, run_id: str, manifest: dict[str, Any])
     index = {name: [entry for entry in entries
                     if entry.get("run_id") == run_id and entry.get("host") == host]
              for name, entries in store.item_index().items()}
-    return checklist.rows(manifest, {name: entries for name, entries in index.items() if entries})
+    rows = checklist.rows(manifest, {name: entries for name, entries in index.items() if entries})
+    # Which side this bundle's evidence belongs to, as the run's own record says.  `checklist.paired` fills this key
+    # for a pair export; a per-bundle export has one run, so the join is one entry - and it is what lets the export
+    # link a claim to the folder its evidence is in instead of naming an id and leaving the reader to walk there.
+    # A run that never matched a declared build belongs to no side, and is labelled as this run's evidence rather
+    # than as A or B.
+    meta = store.read_meta(host, run_id) or {}
+    side = str((meta.get("build") or {}).get("side") or "") if isinstance(meta.get("build"), dict) else ""
+    attachment = {side if side in builds.SIDES else "unattributed": {"host": host, "run_id": run_id}}
+    for row in rows:
+        if row.get("item_ids"):
+            row["sides"] = attachment
+    return rows
 
 
 def run_header(store: Store, host: str, run_id: str, suite: str, manifest: dict[str, Any],
@@ -191,6 +203,9 @@ def run_header(store: Store, host: str, run_id: str, suite: str, manifest: dict[
             "Build this run is a claim about: "
             + (f"`{installed}`" if build.get("verdict") == "matched" and installed else
                f"**not proven** (the run's own package answer gave `{build.get('verdict') or 'nothing'}`)")
+            # The same sentence the campaign page and the campaign export print, so one run is never described three
+            # ways (`hub.builds.build_claim`).
+            + f" - {builds.build_claim(build.get('verdict'))}"
             + (f", side {build.get('side')}" if build.get("side") else ""),
             f"Result: {proven} of {len(rows)} lines settled by this bundle{composition}.",
             "",
@@ -216,7 +231,7 @@ def _marked_documents(suite: str, rows: list[dict[str, Any]], states_map: dict[i
     Split out because the store-wide export and a per-bundle export differ in **how a mark is earned** and must not
     differ in anything else - not the wording, not the order, not which section our lines land in.
     """
-    def mark_for(row_n: int, slug: str, into: dict[str, tuple[str, str]]) -> None:
+    def mark_for(row_n: int, line_n: int, into: dict[int, tuple[str, str]]) -> None:
         state = states_map.get(row_n)
         if not state:
             return
@@ -227,21 +242,21 @@ def _marked_documents(suite: str, rows: list[dict[str, Any]], states_map: dict[i
         if rule not in ("pair rule", "no coverage"):
             pieces.append(f"*{rule}*")
         suffix = ("  — " + "; ".join(pieces)) if pieces else ""
-        into[slug] = (mark, suffix + (" · " + " · ".join(links) if links else ""))
+        into[line_n] = (mark, suffix + (" · " + " · ".join(links) if links else ""))
 
     document = checklist_doc.load(suite, root or ROOT)[0]
     lines = checklist_doc.parse(document)
-    states: dict[str, tuple[str, str]] = {}
+    states: dict[int, tuple[str, str]] = {}
     for line in lines:
-        mark_for(line.n, line.slug, states)
+        mark_for(line.n, line.n, states)
     out = checklist_doc.reemit(document, states) + "\n"
 
     additions_document, addition_lines = checklist_doc.load_additions(suite, root or ROOT)
     if addition_lines:
         offset = len(lines)  # the manifest numbers our lines after upstream's, in the same order
-        addition_states: dict[str, tuple[str, str]] = {}
+        addition_states: dict[int, tuple[str, str]] = {}
         for line in addition_lines:
-            mark_for(offset + line.n, line.slug, addition_states)
+            mark_for(offset + line.n, line.n, addition_states)
         out += ("\n## Additions this project makes\n\n"
                 "The lines below are **not upstream's**: they are claims this project's tests settle that "
                 f"`TESTING.md` never asks, from `docs/additions/{suite}.md`. Same marks, same rules, and their "
@@ -262,22 +277,31 @@ def evidence_links(row: dict[str, Any], suite: str, *, base: str = "") -> list[s
     """
     links = [f"[this checkbox]({base}/checklist/{suite}/{row['n']})"]
     for name in row.get("item_ids") or []:
-        folder_links = [f"[`{name}` in the {builds.SIDE_LABEL[side].split(' · ')[0]} bundle]"
+        folder_links = [f"[`{name}` in the {_side_word(side)} bundle]"
                         f"({base}/bundle/{entry['host']}/{entry['run_id']}/items/{name}/)"
-                        for side in builds.SIDES
+                        for side in (*builds.SIDES, "unattributed")
                         if (entry := (row.get("sides") or {}).get(side) or {})
                         and entry.get("run_id") and entry.get("host")]
         # A name with no run behind it is stated, not linked: a link into a folder this hub has never received
         # is a click that leads to "not found", which reads like the evidence was deleted rather than never sent.
         links.extend(folder_links or [f"`{name}`"])
-    for side in builds.SIDES:
+    for side in (*builds.SIDES, "unattributed"):
         entry = (row.get("sides") or {}).get(side) or {}
         if entry.get("run_id") and entry.get("host"):
-            short = builds.SIDE_LABEL[side].split(" · ")[0]
-            links.append(f"[{short} run `{entry['run_id']}`]({base}/run/{entry['host']}/{entry['run_id']})")
+            links.append(f"[{_side_word(side)} run `{entry['run_id']}`]({base}/run/{entry['host']}/{entry['run_id']})")
     for record in row.get("manual") or []:
         links.append(f"[manual verdict by {record.get('operator') or 'a person'}]"
                      f"({base}/history/manual/{record.get('entry')})")
     return links
+
+
+def _side_word(side: str) -> str:
+    """How a bundle is named in a link: the side it proved, or plainly this run when nothing proved a side.
+
+    A verdict whose run never matched a declared build belongs to no side of a pair, and labelling its evidence "A" or
+    "B" would be a claim the run did not earn.  The evidence is still there and still linked - it is the label that has
+    to stay honest.
+    """
+    return builds.SIDE_LABEL[side].split(" · ")[0] if side in builds.SIDES else "this run's"
 
 

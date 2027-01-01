@@ -97,12 +97,36 @@ class TestTheDocumentIsTheChecklist:
     def test_marking_one_line_touches_only_that_line_and_keeps_its_indent(self):
         document, lines = checklist_doc.load("system76-power", REPO)
         target = next(line for line in lines if line.parent)
-        marked = checklist_doc.reemit(document, {target.slug: ("x", " — proven")})
+        marked = checklist_doc.reemit(document, {target.n: ("x", " — proven")})
         changed = [(before, after) for before, after in zip(document.splitlines(), marked.splitlines())
                    if before != after]
         assert len(changed) == 1, changed
         assert changed[0][0].startswith("    - [ ] "), repr(changed[0][0])
         assert changed[0][1].startswith("    - [x] "), repr(changed[0][1])
+
+    def test_two_lines_that_share_a_text_keep_two_marks(self):
+        """Upstream's own document says the same thing twice, and the export has to keep the two lines apart.
+
+        Measured in this repo's copy of `system76-power`'s TESTING.md: thirteen `Switching from …` lines and two
+        `Laptop with switchable graphics:` parents.  Keying the marks by slugified text made one row's mark print on
+        every line sharing that text, so the document a reviewer pastes into a pull request checked a box its own
+        comparison table had left unsettled - and both parent lines printed the same sub-item tally and linked the same
+        item page.  Position is not a stable identity across an upstream edit, which is why the joins hang from the
+        slug; inside one document in one export run, it is the only key that cannot collide.
+        """
+        document, lines = checklist_doc.load("system76-power", REPO)
+        by_slug: dict[str, list] = {}
+        for line in lines:
+            by_slug.setdefault(line.slug, []).append(line)
+        twins = next(pair for pair in by_slug.values() if len(pair) > 1)
+        assert len(twins) >= 2, "the document this pin is about really does repeat itself"
+        first, second = twins[0], twins[1]
+        marked = checklist_doc.reemit(document, {first.n: ("x", " — proven"), second.n: (" ", " — no verdict")})
+        changed = [after for before, after in zip(document.splitlines(), marked.splitlines()) if before != after]
+        assert len(changed) == 2, changed
+        assert any("- [x] " in line and "proven" in line for line in changed) \
+            and any("- [ ] " in line and "no verdict" in line for line in changed), \
+            "each occurrence carries its own state; the old key let the later row overwrite the earlier one"
 
     def test_a_reworded_line_changes_its_key_so_its_join_becomes_a_visible_gap(self):
         """Keys come from upstream's words, so an upstream edit cannot silently keep an old join."""

@@ -29,7 +29,7 @@ import json
 import re
 from pathlib import Path
 
-from hub import campaign_export, campaigns, checklist, checklist_doc, qareport, render
+from hub import builds, campaign_export, campaigns, checklist, checklist_doc, qareport, render
 from hub import vocabulary as words
 from hub.store import Store
 
@@ -445,22 +445,56 @@ class TestUpstreamStructureSurvives:
     def test_two_upstream_lines_that_share_a_text_keep_two_answers(self, tmp_path):
         """system76-power writes "Switching from Integrated to NVIDIA" twice, under `CLI` and under `GNOME Shell`.
 
-        Matching by text would merge them: a `system76-powerctl` proof would check a desktop-app checkbox.  The claim
-        is pinned where the pair is decided - the comparison row - because the document render keys its marks by the
-        slug of the line's text and so merges two lines that share one (`hub.checklist_doc.reemit` takes one state per
-        slug).  That merge is reported as a product gap rather than pinned as behaviour; the rows below are what the
-        export is supposed to be built from, and they do stay apart, each with its own coverage and its own class.
+        Matching by text would merge them in the join: a `system76-powerctl` proof would check a desktop-app checkbox.
+        The join keeps them apart - each row has its own coverage and its own class - and so does the document now:
+        `hub.checklist_doc.reemit` keys its marks by a line's position in the document, which is the only key that
+        cannot collide inside one document.  It used to key them by the slugified text, and both occurrences then
+        printed whichever state was written last: the export checking a box its own table had left unsettled.
         """
         verdicts = {"cli.graphics_transition.integrated_to_nvidia": ("passed", "passed")}
         store, ident = pair_fixture(tmp_path, verdicts, suite=POWER, baseline=POWER_BASELINE,
                                     candidate=POWER_CANDIDATE)
-        rows = [row for row in pair(store, ident, suite=POWER)["rows"]
-                if row["checkbox"] == "Switching from Integrated to NVIDIA"]
+        answer = pair(store, ident, suite=POWER)
+        rows = [row for row in answer["rows"] if row["checkbox"] == "Switching from Integrated to NVIDIA"]
         assert len(rows) == 2, rows
         assert {str(row["section"]) for row in rows} == {"CLI", "GNOME Shell"}
         assert rows[0]["coverage"] != rows[1]["coverage"], "different code, different ids"
         assert sorted(str(row["comparison"]) for row in rows) == sorted([words.PROVEN, words.NO_VERDICT]), \
             [(row["n"], row["comparison"]) for row in rows]
+        document = campaign_export.marked_documents(answer, POWER, campaign_export.states(answer))
+        occurrences = [line for line in document.splitlines()
+                       if line.lstrip().startswith("- [") and "Switching from Integrated to NVIDIA" in line]
+        assert len(occurrences) == 2, occurrences
+        assert sum(1 for line in occurrences if line.lstrip().startswith("- [x]")) == 1, occurrences
+        assert sum(1 for line in occurrences if line.lstrip().startswith("- [ ]")) == 1, occurrences
+        settled = [line for line in occurrences if line.lstrip().startswith("- [x]")]
+        gap = [line for line in occurrences if line.lstrip().startswith("- [ ]")]
+        assert "neither run selected it" in gap[0] and "neither run selected it" not in settled[0], \
+            "each occurrence carries its own state and its own sentence: the document a reviewer pastes into a pull " \
+            "request says what the table says, rather than one state for both lines"
+
+
+    def test_the_rule_label_never_denies_the_sentence_printed_next_to_it(self, tmp_path):
+        """The italic rule label says which rule produced a mark; it may not argue with the row's own sentence.
+
+        Measured on a fixture where the baseline passed and the candidate answered `unknown`: the row's own reason
+        named both halves ("baseline passed, candidate unknown"), and the fixed label beside it said *no verdict on
+        either side*.  One run's table and one document were stating different facts about the same line, which is the
+        fault criterion 7 exists to prevent.
+        """
+        verdicts = {"cli.graphics_transition.integrated_to_nvidia": ("passed", "unknown")}
+        store, ident = pair_fixture(tmp_path, verdicts, suite=POWER, baseline=POWER_BASELINE,
+                                    candidate=POWER_CANDIDATE)
+        answer = pair(store, ident, suite=POWER)
+        row = next(r for r in answer["rows"] if r["checkbox"] == "Switching from Integrated to NVIDIA"
+                   and r["candidate"] == "unknown")
+        assert "baseline passed, candidate unknown" in str(row["reason"]), row
+        document = campaign_export.marked_documents(answer, POWER, campaign_export.states(answer))
+        lines = [line for line in document.splitlines()
+                 if line.lstrip().startswith("- [") and "Switching from Integrated to NVIDIA" in line]
+        target = [line for line in lines if "baseline passed, candidate unknown" in line]
+        assert target, lines
+        assert "no verdict on either side" not in target[0], target[0][:300]
 
 
 # --- a build is its version, not its branch -------------------------------------------------------------
@@ -550,14 +584,22 @@ class TestABuildIsItsVersion:
         assert f"`{newer}` (commit abcd123)" in candidate_row, candidate_row
         assert CANDIDATE not in candidate_row, candidate_row
 
-    def test_a_version_with_no_commit_tail_says_the_build_is_not_proved(self, tmp_path):
-        """A version that carries no commit is printed as it is, with the consequence spelled out."""
+    def test_a_version_with_no_commit_tail_says_which_half_of_the_build_claim_was_checked(self, tmp_path):
+        """A version that carries no commit is printed as it is, and the two checks are kept apart.
+
+        The version string and the build verdict are different claims: a side declared by **version** can match while
+        carrying no commit tail, in which case the version was checked and the commit was not.  Saying "the build is
+        not proved" about that side threw both facts together and contradicted the verdict sentence printed beside it.
+        """
         version = "1.12.0~1798000000~26.04"
         store, ident = pair_fixture(tmp_path, {"bluetooth.pairing": ("passed", "passed")}, baseline=version)
         document = pair_export(store, ident)
         baseline_row = next(line for line in document.splitlines() if line.startswith("| baseline (A)"))
-        assert f"`{version}` (no commit tail in this version, so the build is not proved)" in baseline_row, \
+        assert f"`{version}` (no commit tail in this version, so the commit was never checked)" in baseline_row, \
             baseline_row
+        assert "this run proved it ran the build this side declares" in baseline_row, baseline_row
+        assert "the build is not proved" not in baseline_row, \
+            "one check did not happen; the sentence about the check that did is not the same fact"
 
     def test_a_run_that_never_proved_its_build_never_marks_a_line(self, tmp_path):
         """`build.verdict == matched` is what joins a verdict to a side, and the export inherits that.
@@ -569,7 +611,7 @@ class TestABuildIsItsVersion:
         record layer did not refuse: it states the side's build verdict, because the hub losing a build claim is the
         hub's problem to state and not a result about the software.
         """
-        store = make_store(tmp_path, {"bluetooth.pairing": ("passed", "passed")}, build_verdict="mismatch")
+        store = make_store(tmp_path, {"bluetooth.pairing": ("passed", "passed")}, build_verdict="mismatched")
         record = campaigns.new_campaign(store, repo=REPO_NAME, branch=BRANCH, suite=SUITE)
         refused = campaigns.choose_baseline(store, record["id"], host=HOST_A, run_id=RUN_A,
                                             current_digest=CHECKLIST_DIGEST)
@@ -580,8 +622,65 @@ class TestABuildIsItsVersion:
         baseline_row = next(line for line in document.splitlines() if line.startswith("| baseline (A)"))
         assert baseline_row == "| baseline (A) | not measured | — | — |", baseline_row
         assert "**No comparison yet**" in document and "- [x]" not in document, document[:900]
-        assert "build mismatch" in render.campaign_page(store, record["id"], checklists=CHECKLISTS), \
-            "the page has to say which kind of absence a measured side is"
+        # The half that used to be missing: a candidate the record layer accepted prints its version and a commit and
+        # nothing else, so a reviewer reading only this document was never told the run did not prove its build.
+        candidate_row = next(line for line in document.splitlines() if line.startswith("| candidate (B)"))
+        assert "this run ran a different build than the one this side declares" in candidate_row, candidate_row
+        page = render.campaign_page(store, record["id"], checklists=CHECKLISTS)
+        assert "this run ran a different build than the one this side declares" in page, \
+            f"the page has to say which kind of absence a measured side is; the export row: {candidate_row}"
+        assert "build claim <code>mismatched</code>" in page, \
+            "and it names the recorded word as a machine fact, not as a badge: a build claim is not a verdict"
+
+    def unverified_candidate_campaign(self, tmp_path, verdicts):
+        """A campaign with a baseline that proved its build and a candidate that did not.
+
+        Built by rewriting the candidate run's own build answer after the run is stored: this is the shape a real
+        collection produces when the box never installed the branch, and it is the only shape the record layer lets
+        through, because `choose_baseline` refuses such a run on the baseline side.
+        """
+        store = make_store(tmp_path, verdicts)
+        record = campaigns.new_campaign(store, repo=REPO_NAME, branch=BRANCH, suite=SUITE)
+        campaigns.choose_baseline(store, record["id"], host=HOST_A, run_id=RUN_A, current_digest=CHECKLIST_DIGEST)
+        meta = store.read_meta(HOST_B, RUN_B)
+        meta["build"]["verdict"] = "mismatched"
+        store.save_run(HOST_B, RUN_B, meta)
+        added = campaigns.add_candidate(store, record["id"], host=HOST_B, run_id=RUN_B)
+        assert added.get("ok") and added["run"]["build_verdict"] == "mismatched", added
+        return store, record["id"]
+
+    def test_a_campaign_whose_candidate_never_proved_its_build_says_its_counts_are_not_a_release_answer(self, tmp_path):
+        """The counts stay, the claim comes off them, and the page and the document say so in the same words.
+
+        This is the case the record layer's asymmetry lets happen: an unverified baseline is refused because choosing it
+        is a person's decision, while a candidate arrives on its own when a PR is updated.  Measured before the fix:
+        such a campaign reported `1 proven, 1 regression` and the state word `waiting on manual`, as if the only work
+        left were a person's verdict.
+        """
+        store, ident = self.unverified_candidate_campaign(
+            tmp_path, {"bluetooth.pairing": ("passed", "passed"),
+                       "displays.rearrange_by_dragging": ("passed", "failed")})
+        answer = pair(store, ident)
+        assert answer["state"] == words.CAMPAIGN_DRAFT, answer["state"]
+        assert answer["unverified_builds"] == [{"side": "candidate", "run_id": RUN_B, "verdict": "mismatched",
+                                                "claim": builds.build_claim("mismatched")}], answer["unverified_builds"]
+        assert "this campaign has no measured build on that side, so its counts are not a release answer" \
+            in answer["status_note"], answer["status_note"]
+        assert f"run `{RUN_B}`" in answer["status_note"], "the sentence names the run a person has to re-run"
+
+        page = render.campaign_page(store, ident, checklists=CHECKLISTS)
+        assert "this campaign has no measured build on that side, so its counts are not a release answer" in page, \
+            "the caveat is on the page, in the banner above the counts it qualifies"
+        assert f"run `{RUN_B}`" in page and "B · candidate" in page, "and it names the side and the run"
+        assert '<div class="banner ok">' not in page, \
+            "the banner may not be green for a campaign with no measured build on one side"
+
+        document = pair_export(store, ident)
+        assert "Campaign state: **draft**" in document, document[:1200]
+        assert answer["status_note"] in document, \
+            "criterion 7: the document carries the same sentence as the page, not a weaker one"
+        assert "- [x]" in document, \
+            "the run's own verdicts are still printed - hiding them would lose the fact that has to be fixed"
 
 
 # --- every claim is one click from its evidence ---------------------------------------------------------
@@ -838,17 +937,19 @@ class TestThePerBundleExport:
         assert "no test settles this line" in line and "settle nothing" in line, line[:240]
         assert "`bluetooth.affordances`" in line, line[:240]
 
-    def test_a_bundle_line_links_its_checkbox_page_and_names_the_id_that_recorded_it(self, tmp_path):
-        """Every line is a way in to what it asks, and the id that answered it is printed beside it.
+    def test_a_bundle_line_links_its_checkbox_page_and_the_evidence_that_recorded_it(self, tmp_path):
+        """A link behind every claim, in the weaker document too - which is what the module promises.
 
-        The id is **stated, not linked**, in this document today: `qareport.run_rows_for` never attaches a row's
-        `sides`, so `qareport.evidence_links` has no run to build a bundle link from, even though it says it does and
-        the module's own promise is a link behind every claim.  That is reported as a product gap rather than pinned
-        as behaviour; the checkbox link, which does resolve, is what is asserted here.
+        The per-bundle export used to name an id and stop there: `run_rows_for` never attached the row's `sides`, so
+        `evidence_links` had no run to build a link from even though it says it builds one.  Criterion 6 asks for the
+        evidence one click from the claim, and in a markdown document that a reviewer opens in an editor, a bare id is
+        not a click at all - it is a instruction to go and find the folder by hand.
         """
         _store, text = self.run_export(tmp_path, {"displays.rearrange_by_dragging": (None, "passed")}, RUN_B)
         line = box(text, "Plug in a second display. Displays can be rearranged via dragging.")
         assert f"{BASE}/checklist/{SUITE}/17" in line, line[:240]
+        assert f"/bundle/{HOST_B}/{RUN_B}/items/displays.rearrange_by_dragging/" in line, line[:300]
+        assert f"]({BASE}/run/{HOST_B}/{RUN_B})" in line, line[:300]
         assert "`displays.rearrange_by_dragging`" in line, line[:240]
 
     def test_another_bundle_s_verdict_does_not_reach_this_bundle_s_marks(self, tmp_path):
@@ -867,9 +968,22 @@ class TestThePerBundleExport:
     def test_a_build_this_run_never_proved_is_stated_at_the_top(self, tmp_path):
         """Marks stay, claims do not: an unverified run reports its own verdicts and says what they attach to."""
         _store, text = self.run_export(tmp_path, {"displays.rearrange_by_dragging": (None, "passed")},
-                                       RUN_B, build_verdict="mismatch")
-        assert "not proven" in text and "mismatch" in text, text[:900]
+                                       RUN_B, build_verdict="mismatched")
+        assert "not proven" in text and "mismatched" in text, text[:900]
+        assert "this run ran a different build than the one this side declares" in text, \
+            "the same sentence the campaign page and the campaign export print, so one run is not described three ways"
         assert "- [x]" in text, "the bundle's own pass is still a fact about the bundle"
+
+    def test_a_build_answer_this_code_cannot_read_is_said_out_loud(self, tmp_path):
+        """A record with a build word outside `hub.builds` gets a sentence, not silence.
+
+        `compare_build` returns five words, so this is reached only by a run collected by an older hub or edited by
+        hand.  Printing nothing there would make an unreadable record look like a side with nothing to warn about.
+        """
+        _store, text = self.run_export(tmp_path, {"displays.rearrange_by_dragging": (None, "passed")},
+                                       RUN_B, build_verdict="mismatch")
+        assert "a build answer this code does not recognise" in text, text[:900]
+        assert "- [x]" in text, "the bundle's own pass is still a fact about the bundle, unreadable record or not"
 
     def test_the_per_bundle_file_keeps_upstream_s_words_and_ours_apart(self, tmp_path):
         """Same fidelity rule as the pair export: upstream's document, then our section, neither spliced."""

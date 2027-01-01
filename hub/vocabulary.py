@@ -215,7 +215,8 @@ def glossary() -> list[tuple[str, str, str]]:
 
 
 def campaign_status(rows: list[dict[str, Any]], *, running: bool = False,
-                    side_missing: bool = False, collect_failed: bool = False) -> str:
+                    side_missing: bool = False, collect_failed: bool = False,
+                    build_unsettled: bool = False) -> str:
     """A campaign's state read off its comparison table and its live work, not typed in by a person.
 
     The order is the order a reviewer cares about, and each branch is a different kind of open:
@@ -226,6 +227,11 @@ def campaign_status(rows: list[dict[str, Any]], *, running: bool = False,
       campaign, because there is no running page any more);
     * `draft` - no candidate run measured yet, or a side that was never run at all: the sides are not resolved, and
       a comparison the hub has not made is not a result;
+    * `draft` as well when a side's run **never proved which build it ran on** (`build_unsettled`): the table can be
+      full of verdicts and still be measuring a build this campaign is not about.  This is the same word because it is
+      the same open - the side is not resolved - and a new word would make a reader learn that "1 proven" sometimes
+      rests on an unverified box.  Declared here rather than decided silently: a campaign whose candidate did not
+      prove its build has no release answer, and its page and export say which run was set aside and why;
     * `waiting on manual` - the only lines without an answer are the ones a person has not recorded a verdict for;
     * `complete` - nothing is live, nothing is waiting on a person, and what is left unsettled is a gap in this
       lab's coverage (`no test yet`, `needs stand-in`), which the campaign page still lists, with its reason.
@@ -238,7 +244,7 @@ def campaign_status(rows: list[dict[str, Any]], *, running: bool = False,
         return CAMPAIGN_ERROR
     if running:
         return CAMPAIGN_RUNNING
-    if side_missing or not rows:
+    if side_missing or build_unsettled or not rows:
         return CAMPAIGN_DRAFT
     unsettled = [row for row in rows if not settled(str(row.get("comparison")))]
     absences = [str(row.get("absence") or "") for row in unsettled]

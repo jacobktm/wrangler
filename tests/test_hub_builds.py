@@ -23,7 +23,7 @@ from hub import builds
 from hub import campaigns as campaign_records
 from hub import checklist as hub_checklist
 from hub.checklist import counts, paired, rows
-from hub.render import box, campaign_page, checklist_item, config_page, run
+from hub.render import box, campaign_page, checklist_item, config_page, glossary_page, run
 from hub.serve import Handler, Hub
 from hub.store import Store
 
@@ -293,7 +293,9 @@ class TestThePages:
                           "found": {"cosmic-settings": {"installed": "1.12.0~1700000000~24.04~abcdef1",
                                                         "commit": "abcdef1"}}})
         html = run(store, "10.17.90.120", "r1")
-        assert "not on the build this run was supposed to be about" in html
+        assert "ran a different build than the one this side declares" in html, \
+            "the run page's sentence is `hub.builds.build_claim`'s, the same one the campaign page and both exports " \
+            "print - this page used to keep its own wording for the same five facts"
         assert "abcdef1" in html and "33991c1" in html
         assert "B · candidate" in html
 
@@ -301,7 +303,7 @@ class TestThePages:
         self.save(store, {"side": "baseline", "verdict": "not declared", "detail": ["nothing is declared"],
                           "expected": {}, "found": {}})
         html = run(store, "10.17.90.120", "r1")
-        assert "No build is declared for this side" in html
+        assert "nothing declares a build for this side" in html
         assert "single observations" in html, "the page has to say what a one-sided run cannot prove"
 
     def test_an_older_run_says_the_build_was_never_recorded(self, store):
@@ -358,7 +360,7 @@ class TestThePages:
              "tests": [{"id": "sound.volume", "status": "passed", "evidence": []},
                        {"id": "display.brightness", "status": "failed", "evidence": []}]}), encoding="utf-8")
         html = run(store, "h", "r1")
-        assert "No build is declared for this side" in html, "the run says nothing validated it"
+        assert "nothing declares a build for this side" in html, "the run says nothing validated it"
         assert "2 item(s) have a verdict whose run never proved which build it was taken on" in html
         assert "not counted on either side of the pair" in html, \
             "the verdicts are kept and labelled as unattributed, not filed on a side and not left out"
@@ -845,6 +847,83 @@ class TestThePagesSayTheSide:
         assert "A · baseline" in html
         assert "the archive does not carry" in html, \
             "a side that cannot be obtained is a lab fact, and it belongs on the page rather than in a log"
+
+
+class TestWhatASurfaceSaysAboutARunsBuild:
+    """One wording for what a run proved about its own build, on the page and in both documents.
+
+    A build claim is not a verdict: it is what the hub can say about the machine a verdict was measured on.  That is
+    why these sentences live in `hub.builds` next to the function that produces the word, and why the criterion-5 badge
+    gate does not cover them - a page prints the word as `<code>`, a machine fact, with the sentence beside it.
+    """
+
+    @pytest.fixture
+    def store(self, tmp_path):
+        return Store(tmp_path / "store")
+
+    def campaign_with(self, store, verdict: str) -> str:
+        """A campaign whose candidate side carries this build answer, written as the record layer writes it."""
+        ident = campaign_records.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378",
+                                              suite="cosmic-settings")["id"]
+        record = store.campaign(ident)
+        brief = {"host": "10.17.90.120", "run_id": "run-a", "suite": "cosmic-settings",
+                 "started": "2026-12-31T09:00:00+0000", "version": "1.12.0~1798041764~24.04~93fdf5e",
+                 "build_verdict": "matched", "checklist_digest": "abc", "has_bundle": True, "source": "picked"}
+        record["baseline"] = brief
+        record["candidate_runs"] = [{**brief, "host": "10.17.91.235", "run_id": "run-b", "build_verdict": verdict}]
+        store.save_campaign(record)
+        return ident
+
+    def test_every_build_answer_this_hub_writes_has_a_sentence(self):
+        """No build word the checker can return is allowed to print nothing.
+
+        `compare_build` answers with one of five words; a sixth would be a bug in this pin's own list, which is why the
+        lookup falls back to a sentence rather than to an empty string.
+        """
+        written = ("matched", "mismatched", "unverifiable", "not recorded", "not declared", "")
+        assert set(written) == set(builds.BUILD_SENTENCE), \
+            "the table of sentences and the words the checker emits have to be the same set"
+        for word in written:
+            assert builds.build_claim(word).strip(), f"{word!r} would print nothing"
+        assert len({builds.build_claim(word) for word in written}) == len(written), \
+            "five different facts about a box, five different sentences: one wording for several of them loses which " \
+            "one happened"
+        assert "does not recognise" in builds.build_claim("mismatch"), \
+            "a record this code cannot read is a fact worth saying, not a silence"
+
+    def test_the_campaign_page_says_what_a_side_proved_about_its_build(self, store):
+        """The affirmative is printed too: the absence of a warning is not how a reader learns a build was verified."""
+        html = campaign_page(store, self.campaign_with(store, "matched"))
+        assert "build claim <code>matched</code>: this run proved it ran the build this side declares" in html
+
+    def test_the_campaign_page_names_the_kind_of_build_absence(self, store):
+        """Each absence is a different fact about the box, and the page says which one it is holding."""
+        for word, phrase in (("mismatched", "ran a different build"),
+                             ("unverifiable", "could not tell which build"),
+                             ("not recorded", "never answered the version question"),
+                             ("not declared", "nothing declares a build"),
+                             ("", "never recorded a build verdict")):
+            html = campaign_page(store, self.campaign_with(store, word))
+            assert f"build claim <code>{word or 'none in this record'}</code>" in html, word
+            assert phrase in html, (word, phrase)
+            assert f'class="badge b-{word}"' not in html, \
+                "a build claim is not a verdict, so it may not join the glossary's badge vocabulary either"
+
+
+    def test_the_glossary_defines_every_build_answer_a_page_can_print(self):
+        """A word three surfaces print has a definition a reader can find - kept apart from the badge vocabulary.
+
+        Criterion 9 makes the glossary the only status vocabulary on the site, and these words are deliberately not
+        part of it.  They still appear on a campaign page, a run page and in both exports, so they need a place where
+        their meaning is written down and where the difference from a verdict is said out loud.
+        """
+        page = glossary_page()
+        assert "What the hub can say about a run's build" in page
+        assert "not verdicts and never appear in a badge" in page
+        for word in builds.BUILD_SENTENCE:
+            assert f"<code>{word or 'none in this record'}</code>" in page, word
+            assert f'class="badge b-{word}"' not in page, \
+                "defined here as a machine fact, never as a status badge"
 
 
 class TestTheRunIdIsTheNewRun:

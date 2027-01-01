@@ -132,6 +132,11 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
     # difference between a status vocabulary and a set of coloured blobs.
     {"needle": "what each status word means", "routes": tuple(ROUTES), "source": "hub/theme.py"},
     {"needle": "no verdict", "routes": ("glossary",), "source": "hub/vocabulary.py"},
+    # A campaign page, a run page and both exports print a run's build answer (`matched`, `mismatched`, and three kinds
+    # of not-knowing).  Those words are not in the status vocabulary, so the glossary has to define them somewhere the
+    # reader can find, and say why they are kept out of the badges.
+    {"needle": "What the hub can say about a run's build", "routes": ("glossary",), "source": "hub/render.py"},
+    {"needle": "not verdicts and never appear in a badge", "routes": ("glossary",), "source": "hub/render.py"},
     # Coverage (the retired `/coverage` page) split in two: the decisions and the per-checkbox states are on the
     # checklist pages, and the pair matrix is the campaign comparison above.  This is the half that says an item with
     # a test and no reading is neither a pass nor a failure.
@@ -286,6 +291,11 @@ STATIC_ABSENT: list[dict[str, str]] = [
     # the URL in ROUTES would turn every claim about the campaign page into a check of the "not found" page, which is
     # a page that says almost nothing and therefore satisfies almost no claim loudly.
     {"needle": "campaign not found", "route": "campaign", "why": "the route is built from the campaign's own id"},
+    # A build answer (`matched`, `mismatched`, ...) is a fact about the box, not a status of a checkbox, so it prints as
+    # `<code>` everywhere and is defined apart from the badge vocabulary.  Badging it would let a reader weigh "the box
+    # ran the wrong build" as if it were a test result - and would silently add six words to criterion 9's vocabulary.
+    {"needle": 'class="badge b-mismatched"', "route": "glossary",
+     "why": "the build answers are defined in their own table, not folded into the status vocabulary"},
     # Section 8's redirects mean an old address still arrives, but no page may tell a reader to *use* a retired one.
     # A run page's sentence about closing a one-sided gap is an instruction, and an instruction that names a page this
     # hub retired is one nobody can follow.

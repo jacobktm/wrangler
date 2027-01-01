@@ -104,6 +104,24 @@ def _verdict_of(meta: dict[str, Any]) -> str:
     return str(meta.get("run_status") or meta.get("status") or "unknown")
 
 
+def _verdict_cell(status: Any) -> str:
+    """One recorded verdict: this site's word for it, and the harness's word when the fold had to choose.
+
+    `skipped`, `deselected` and `error` are what a bundle said; `not run` and `unknown` are what this hub means by
+    them, and criterion 5 makes the glossary the only status vocabulary on the site - so a badge printing the bundle's
+    dialect is a word a reader cannot look up.  Printing only the folded word is the other mistake: it hides that the
+    harness declined to measure, which is not the same fact as measuring a failure.  Both are therefore said, the
+    vocabulary word in the badge and the bundle's own word beside it.
+    """
+    raw = str(status or "").strip().lower()
+    if not raw:
+        return '<span class=note>no verdict recorded</span>'
+    word = words.verdict_of(status)
+    if raw == word:
+        return badge(word)
+    return f'{badge(word)}<br><span class=note>the harness said <code>{esc(raw)}</code></span>'
+
+
 def _bundle_root(host: str, run_id: str) -> str:
     return f"/bundle/{esc(host)}/{esc(run_id)}"
 
@@ -325,7 +343,10 @@ def campaign_lede(answer: dict[str, Any]) -> str:
     note = str(answer.get("status_note") or "")
     if str(answer.get("state") or "") == "error" and not note:
         note = "a side or a collection failed in a way that needs a decision"
-    return banner(head, note, ok=not answer.get("side_missing") and not answer.get("failures"))
+    # A campaign whose side never established its build is not "ok" either: the table below it is full of verdicts that
+    # are not claims about this campaign's build, and a green banner would say otherwise.
+    return banner(head, note, ok=not answer.get("side_missing") and not answer.get("failures")
+                  and not answer.get("unverified_builds"))
 
 
 def _attention_rows(store: Store, answer: dict[str, Any], rows: list[dict[str, Any]]) -> str:
@@ -426,6 +447,7 @@ def _side_facts(store: Store, side: dict[str, Any] | None, missing: bool) -> str
     the address is provenance, not identity.  A version is shown with the commit tail that package carries, since on
     this OS the version string is what ties a verdict to a build.
     """
+    from hub import builds
     from hub.store import parse_version_commit
 
     if missing or not side:
@@ -445,10 +467,19 @@ def _side_facts(store: Store, side: dict[str, Any] | None, missing: bool) -> str
     build = f'<br><span class=mono>{esc(version)}</span>' if version else \
             '<br><span class=note>package version not recorded</span>'
     if version and not commit:
-        build += ' <span class=note>(no commit in this version string, so which build it was is not proved)</span>'
-    provenance = f'<br><span class=note>{esc(host)} · build {esc(side.get("build_verdict") or "not recorded")}' \
-                 f' · checklist {esc(side.get("checklist_digest") or "not recorded")}</span>'
-    return facts_line + build + provenance
+        build += ' <span class=note>(no commit in this version string, so which commit it came from was never ' \
+                 'checked)</span>'
+    # What the hub could say about the build this run was taken on.  The word is a machine fact, so it prints as
+    # `<code>` rather than as a badge: the glossary's vocabulary is verdicts, absences, comparisons and sessions, and
+    # a build claim is none of those (criterion 5).  The sentence is the campaign export's sentence, from
+    # `hub.builds.BUILD_SENTENCE`, so the page and the document cannot describe the same run's build differently.
+    verdict = str(side.get("build_verdict") or "")
+    claim = builds.build_claim(verdict)
+    claim_line = f'<br><span class=note>build claim <code>{esc(verdict or "none in this record")}</code>: ' \
+                 f'{esc(claim)}</span>'
+    provenance = f'<br><span class=note>{esc(host)} · checklist {esc(side.get("checklist_digest") or "not recorded")}' \
+                 f'</span>'
+    return facts_line + build + claim_line + provenance
 
 
 def campaign_page(store: Store, ident: str, *, checklists: Path | None = None, against: str = "",
@@ -1147,9 +1178,30 @@ def glossary_page() -> str:
     body.append('<p class=note>An absence is never counted as an answer: a campaign\u2019s totals say how many '
                 'checkboxes have a comparison that is an answer, and the rest are listed with the reason they are '
                 'empty.</p>')
+    body.extend(_build_claim_block())
     return page("Glossary", "".join(body), current="/glossary",
                 crumbs=((None, "Glossary"),),
                 subtitle="the hub's whole status vocabulary, defined once")
+
+
+def _build_claim_block() -> list[str]:
+    """The build words, kept visibly apart from the status vocabulary - and defined, because pages print them.
+
+    A campaign page, a run page and both exports print a run's build answer (`matched`, `mismatched`, and three kinds
+    of not-knowing) as `<code>`, never as a badge: these are facts about the machine a verdict was measured on, not
+    statuses of a checkbox, and folding them into the badge vocabulary would let a reader weigh "the box ran the wrong
+    build" as if it were a test result.  They are printed here so a word a page shows always has a definition to find.
+    """
+    from hub import builds as build_rules
+
+    rows = [[f'<code>{esc(word or "none in this record")}</code>', esc(build_rules.build_claim(word))]
+            for word in build_rules.BUILD_SENTENCE]
+    return ["<h2>What the hub can say about a run's build</h2>",
+            '<p class=note>These are not verdicts and never appear in a badge.  They answer a different question: '
+            'not what the checkbox did, but whether this hub can say which build the box was running when it did.  A '
+            'verdict from a run that did not establish its build is real evidence about that box and is not evidence '
+            'about the build a campaign is about.</p>',
+            table(["build answer", "what it means"], rows)]
 
 
 # ---------------------------------------------------------------------------------
@@ -1263,8 +1315,28 @@ def _checklist_status(row: dict[str, Any]) -> tuple[str, str]:
     quote is allowed to say is screened by `_quotable_reason`.
     """
     verdict = row.get("verdict")
-    if verdict in ("passed", "failed", "unknown"):
-        return str(verdict), "the newest run that covered this checkbox recorded it from machine state"
+    if verdict:
+        # One vocabulary on the page, and the harness's own word kept where it explains the fold.  `skipped` and
+        # `deselected` are the harness recording that it ran nothing, and `error` is it recording that it could not
+        # tell, so the site's words are `not run` and `unknown` (`hub.vocabulary.verdict_of`) - the same fold the
+        # counts beside this row already use.  Before this, those words fell through to the mode branch and the page
+        # printed "no verdict recorded: a test exists, but no collected bundle in this store reported it" about a
+        # verdict the store plainly holds, next to a count that recorded it and called it a non-pass.
+        word = words.verdict_of(verdict)
+        raw = str(verdict).strip().lower()
+        if raw == "skipped":
+            return word, "the harness skipped this item in the newest run that covered it: it ran nothing, so it " \
+                         "measured nothing - a non-pass, and not a failure of the box"
+        if raw == "deselected":
+            return word, "the test that covers this item was deselected for the newest run that covered it, so " \
+                         "nothing was measured about it on that run"
+        if raw == "error":
+            return word, "the harness errored on this item in the newest run that covered it: the hub cannot tell " \
+                         "from that whether the box behaved, and an unharnessable check is not a failed check"
+        if word == words.UNKNOWN:
+            return word, f"the harness's own word for this item was {raw!r}, which this hub folds into unknown " \
+                         "rather than guessing at a result it did not record"
+        return word, "the newest run that covered this checkbox recorded it from machine state"
     hand = row.get("manual") or []
     if hand:
         newest = hand[0]
@@ -1586,7 +1658,7 @@ def checklist_item(store: Store, suite: str, number: str, *, checklists: Path | 
         for name in ids:
             for entry in store.item_index().get(name, []):
                 host, run_id = str(entry.get("host") or ""), str(entry.get("run_id") or "")
-                rows_out.append([f'<code>{esc(name)}</code>', badge(entry.get("verdict")),
+                rows_out.append([f'<code>{esc(name)}</code>', _verdict_cell(entry.get("verdict")),
                                  f'<a href="/run/{esc(host)}/{esc(run_id)}">{esc(run_id)}</a>',
                                  f'<code>{esc(host)}</code>', _when(entry.get("started")),
                                  _build_claim(entry),
@@ -1618,14 +1690,19 @@ def checklist_item(store: Store, suite: str, number: str, *, checklists: Path | 
 
 
 def _build_chip(build: Any) -> str:
-    """A run's side of the pair, in a table cell."""
+    """A run's side of the pair, in a table cell.
+
+    The build answer prints as `<code>`, not as a badge: it is a fact about the box, not a status of a checkbox, and
+    the glossary's words are the only status vocabulary the site is allowed to colour (criterion 9).
+    """
     from hub import builds
 
     if not isinstance(build, dict) or not build:
         return '<span class=note>side not recorded</span>'
     side = str(build.get("side") or "candidate")
+    verdict = str(build.get("verdict") or "")
     return (f'<span class="chip">{esc(builds.SIDE_LABEL.get(side, side))}</span>'
-            + f' {badge(build.get("verdict"))}')
+            f' <code>{esc(verdict or "not recorded")}</code>')
 
 
 def _build_cell(build: Any) -> str:
@@ -1635,7 +1712,10 @@ def _build_cell(build: Any) -> str:
     if not isinstance(build, dict) or not build:
         return '<span class=note>not recorded: this run predates the hub naming a build</span>'
     side = str(build.get("side") or "candidate")
-    return f'<b>{esc(builds.SIDE_LABEL.get(side, side))}</b> ' + badge(build.get("verdict"))
+    verdict = str(build.get("verdict") or "")
+    claim = builds.build_claim(verdict)
+    return (f'<b>{esc(builds.SIDE_LABEL.get(side, side))}</b> <code>{esc(verdict or "not recorded")}</code>'
+            f' <span class=note>{esc(claim)}</span>')
 
 
 def _build_block(store: Store, build: dict[str, Any], meta: dict[str, Any]) -> str:
@@ -1645,6 +1725,10 @@ def _build_block(store: Store, build: dict[str, Any], meta: dict[str, Any]) -> s
     regression result needs; `mismatched` means these verdicts belong to a build nobody intended; `not declared`
     means nothing validated them; `not recorded` is a collection gap; `unverifiable` is the hub admitting it
     could not ask.  None of them is rendered as a pass.
+
+    The sentence is `hub.builds.build_claim`'s, the same one the campaign page, the campaign export and a bundle's
+    own export print - this page used to keep a fifth and sixth wording for the same five facts, which is how a
+    reader ends up wondering whether the two pages mean the same thing.
     """
     from hub import builds
 
@@ -1653,13 +1737,7 @@ def _build_block(store: Store, build: dict[str, Any], meta: dict[str, Any]) -> s
                 'build, so nothing here validates which build produced these verdicts.</p>')
     verdict = str(build.get("verdict") or "")
     details = [str(line) for line in (build.get("detail") or [])]
-    head = {
-        "matched": "The box was on the build this run is a claim about",
-        "mismatched": "The box was not on the build this run was supposed to be about",
-        "not declared": "No build is declared for this side, so nothing validated this run",
-        "not recorded": "The box did not report the packages this suite is about",
-        "unverifiable": "The hub could not ask the box which build it was on",
-    }.get(verdict, "The build comparison returned something unrecognised")
+    head = builds.build_claim(verdict)
     out = [banner(head, "; ".join(details) or "(no detail recorded)", ok=verdict == "matched")]
     expected = build.get("expected") or {}
     found = build.get("found") or {}
@@ -2923,11 +3001,14 @@ def box(store: Store, host: str) -> str:
         if not entries:
             continue
         latest = entries[0]
-        if str(latest.get("verdict")) in ("failed", "unknown", "error"):
+        # `NOT_A_PASS`, not a hand-written triple: this list and the checklist page's "N items are not a pass" are the
+        # same claim about the same index, and a copy that leaves out `skipped` makes this box's list a smaller claim
+        # than the number next to it - which is what the constant's own comment warns about.
+        if str(latest.get("verdict")) in NOT_A_PASS:
             attention.append((name, latest, str(latest.get("verdict"))))
-    rows = [[dot(verdict),
+    rows = [[dot(words.verdict_of(verdict)),
              f'<a href="/run/{esc(host)}/{esc(str(latest.get("run_id") or ""))}"><code>{esc(name)}</code></a>',
-             badge(verdict), _when(latest.get("started")),
+             _verdict_cell(verdict), _when(latest.get("started")),
              f'<a href="{_bundle_root(host, str(latest.get("run_id") or ""))}/{esc(str(latest.get("folder") or ""))}/">'
              'evidence</a>'] for name, latest, verdict in attention[:40]]
     body.append(table(["", "item", "latest here", "when", "evidence"], rows, compact=True,

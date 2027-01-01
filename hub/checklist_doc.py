@@ -168,25 +168,35 @@ def load_additions(suite: str, root: Path = Path(".")) -> tuple[str, list[Line]]
     return document, parse(document)
 
 
-def reemit(document: str, states: dict[str, tuple[str, str]]) -> str:
+def reemit(document: str, states: dict[int, tuple[str, str]]) -> str:
     """The upstream document, with each checkbox's mark replaced and its evidence linked.
 
     This is the QA export the project works from: the same document, in upstream's own words and order, with the
     boxes marked as the hub has evidence for them, and a link after each line.  Upstream's structure is not
     reflowed, so the result can be pasted into a PR or a QA review and still read as the checklist.
 
-    `states` maps a slug to (checked, suffix): `checked` is `x` or a space, and `suffix` is the evidence link and
-    the state words.  A line that is not in `states` is left exactly as upstream wrote it - an unchecked box with
-    no comment - which is what a line the hub has never heard of should look like.
+    `states` maps a checkbox's **number in document order** - the same `n` `parse` assigns - to `(checked, suffix)`,
+    where `checked` is `x` or a space and `suffix` is the evidence link and the state words.  A checkbox that is not
+    in `states` is left exactly as upstream wrote it - an unchecked box with no comment - which is what a line the hub
+    has never heard of should look like.
+
+    Keyed by position rather than by text, because upstream's documents really do say the same thing twice:
+    system76-power has two `Laptop with switchable graphics:` parents and thirteen `Switching from …` lines.  Keying
+    by the slugified text made one row's state print on **every** line sharing that text, so the export disagreed with
+    its own comparison table - the one thing the two documents are supposed to make impossible.  A number is not a
+    stable identity across an upstream edit, which is why the joins elsewhere hang from the slug; inside one document,
+    in one export run, the number is the only key that cannot collide.
     """
     out: list[str] = []
+    seen = 0
     for raw in document.splitlines():
         match = CHECKBOX.match(raw)
         if not match:
             out.append(raw)
             continue
+        seen += 1
         indent, _mark, text = match.group(1), match.group(2), match.group(3).strip()
-        state = states.get(slugify(text))
+        state = states.get(seen)
         if not state:
             out.append(raw)
             continue

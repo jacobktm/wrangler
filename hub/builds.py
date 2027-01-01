@@ -40,6 +40,45 @@ SIDES = ("baseline", "candidate")
 #: How a side is written where a person reads it.
 SIDE_LABEL = {"baseline": "A · baseline", "candidate": "B · candidate"}
 
+#: What each build verdict means **to a reader holding a run**, in one wording per fact.  These are not verdicts about
+#: the product - they are what the hub can say about the machine a verdict was measured on - which is why they are
+#: sentences and not badges: the glossary's closed vocabulary is verdicts, absences, comparisons and sessions, and a
+#: build claim is none of those.  `matched` gets its own sentence rather than an empty string because the affirmative is
+#: information: a reviewer deciding whether a B verdict is about the PR at all needs to see that the run proved its
+#: build, not merely infer it from the absence of a warning.
+#:
+#: Every one of them is reachable: `compare_build` returns the first five, `""` is a run collected before this hub
+#: checked builds, and a campaign's export and the campaign page both quote this table, so the two documents cannot
+#: describe the same run's build differently.
+BUILD_SENTENCE: dict[str, str] = {
+    "matched": "this run proved it ran the build this side declares",
+    "mismatched": "this run ran a different build than the one this side declares, so its verdicts are not evidence "
+                  "about this side's build",
+    "unverifiable": "the hub could not tell which build this run was taken on, so its verdicts are not tied to a build",
+    "not recorded": "this run's box never answered the version question for the judged package, so its build was "
+                    "never checked",
+    "not declared": "nothing declares a build for this side, so nothing checked what this run was built from",
+    "": "this run never recorded a build verdict - it was collected before this hub checked builds, and its verdicts "
+        "belong to no side of a pair",
+}
+
+#: What to say about a build answer outside that table.  `compare_build` can only return the five, so this is reached
+#: by a record that was edited or written by an older hub - and saying nothing about it would be the same silence as
+#: printing no claim at all.
+BUILD_CLAIM_UNKNOWN = "the hub recorded a build answer this code does not recognise, so which build this run was " \
+                      "taken on is not established"
+
+
+def build_claim(verdict: Any) -> str:
+    """One sentence: what this hub can say about the build a run was taken on.
+
+    The campaign page, the campaign export and a bundle's own export all call this, so the same run cannot be
+    described three ways.  An unrecognised word gets a sentence rather than an empty string: the fact that the hub
+    cannot read its own record is worth saying out loud.
+    """
+    word = str(verdict or "")
+    return BUILD_SENTENCE.get(word, BUILD_CLAIM_UNKNOWN)
+
 #: The one package a suite's verdicts are a claim about.  `tests/cosmic-settings/*` is a claim about the
 #: `cosmic-settings` build; `tests/system76-power/*` is a claim about `system76-power`.
 SUITE_SUBJECT: dict[str, str] = {"cosmic-settings": "cosmic-settings", "system76-power": "system76-power"}

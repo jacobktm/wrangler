@@ -140,6 +140,25 @@ def test_a_one_sided_campaign_is_draft_rather_than_complete():
     assert words.campaign_status([{"comparison": words.PROVEN, "absence": ""}, one_sided]) == words.CAMPAIGN_DRAFT
 
 
+def test_a_side_that_never_established_its_build_leaves_the_campaign_draft():
+    """A full table of verdicts from an unverified box is not a release answer.  Declared, not assumed.
+
+    The spec says a verdict counts for a side only when that run proved its build, and it says a campaign's counts are
+    the release answer - but not what the state word should be when the newest candidate ran some *other* build.  Two
+    answers were possible: a new word for that case, or `draft`.  `draft` is chosen because the open is the same one
+    its definition already names (the sides are not resolved), and a new word would mean a reader had to learn that
+    "1 proven" sometimes rests on a box nobody checked.  The sentence saying which run was set aside, and why the
+    counts do not count, is `status_note`'s job - pinned in `tests/test_qareport.py`.
+    """
+    proven = {"comparison": words.PROVEN, "absence": ""}
+    assert words.campaign_status([proven, proven], build_unsettled=True) == words.CAMPAIGN_DRAFT, \
+        "the table can be entirely settled and the campaign still have no measured build on one side"
+    assert words.campaign_status([proven], build_unsettled=True, running=True) == words.CAMPAIGN_RUNNING, \
+        "live work is still the louder fact: a run in flight is what a reader acts on"
+    assert words.campaign_status([proven], build_unsettled=True, collect_failed=True) == words.CAMPAIGN_ERROR, \
+        "and a collection failure the hub is holding stays the loudest of all"
+
+
 def test_the_harness_result_words_fold_into_the_four_verdicts_and_never_invent_a_fifth():
     """The bundle's manifest speaks `passed`/`failed`/`skipped`/`deselected`/`error`; the site speaks verdicts.
 

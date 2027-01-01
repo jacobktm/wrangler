@@ -37,7 +37,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from hub import checklist_doc, vocabulary as words
+from hub import builds, checklist_doc, vocabulary as words
 from hub.qareport import ROOT, blob, commit_of, repository
 
 #: The mark each comparison class earns.  The **sentence** comes from the row's own reason, which
@@ -76,7 +76,11 @@ ABSENCE_SENTENCE = {
 RULE_LABEL = {
     words.CANDIDATE_ONLY: "one side only",
     words.BASELINE_ONLY: "one side only",
-    words.NO_VERDICT: "no verdict on either side",
+    # No entry for `no verdict`, and that absence is deliberate.  The class covers several different facts - neither
+    # side recorded anything, one side recorded `unknown`, a line was never selected - and `hub.vocabulary.compare`
+    # already writes each row's own sentence naming which ("baseline passed, candidate unknown").  A fixed label
+    # saying "no verdict on either side" contradicted that sentence on rows where a side had spoken, which is the
+    # export arguing with the table it was generated from.
 }
 
 
@@ -146,7 +150,14 @@ def links(row: dict[str, Any], answer: dict[str, Any], suite: str, *, base: str 
 
 
 def side_line(which: str, answer: dict[str, Any], machine: Any) -> str:
-    """One side, in the words a reviewer needs: package version, commit tail, box model, run, and how it was chosen."""
+    """One side, in the words a reviewer needs: package version, commit tail, box model, run, and how it was chosen.
+
+    The build claim is stated, not assumed.  A version string with a commit tail is only what the run *says* it
+    installed; what the hub checked that against is `build_verdict`, recorded when the run was collected.  A measured
+    candidate that failed that check used to print its version and a commit and nothing else, so a reviewer reading
+    only this document was told "B run `<id>`" and never learned the run did not prove it ran the PR's build - the one
+    fact that decides whether any B verdict in the table is about this PR at all.
+    """
     side = answer.get(which) or {}
     label = "baseline (A)" if which == "baseline" else "candidate (B)"
     if not side.get("run_id"):
@@ -155,8 +166,10 @@ def side_line(which: str, answer: dict[str, Any], machine: Any) -> str:
     version = str(side.get("version") or "")
     commit = commit_of(version)
     build = f"`{version}` (commit {commit})" if commit else \
-            (f"`{version}` (no commit tail in this version, so the build is not proved)" if version
+            (f"`{version}` (no commit tail in this version, so the commit was never checked)" if version
              else "package version not recorded")
+    claim = builds.build_claim(side.get("build_verdict"))
+    build += f" - {claim}"
     model = str(machine(str(side.get("host") or "")).get("model") or "model not reported")
     return f"| {label} | {build} | {model} | `{side.get('run_id')}` |"
 
@@ -195,6 +208,13 @@ def header(answer: dict[str, Any], manifest: dict[str, Any], *, base: str = "",
             "",
             f"Branch `{campaign.get('branch') or 'not stated'}`; opened "
             f"{campaign.get('created') or 'not stated'}.",
+            "",
+            # The state word the campaign page's banner carries, plus the sentence saying what is holding it open.
+            # Criterion 7 asks the document and the page to agree, and the case where they most need to agree is the
+            # one where the numbers below are real but are not a release answer: a side whose run never established
+            # which build it was taken on.
+            *([f"Campaign state: **{answer['state']}**" + (f" - {answer['status_note']}"
+               if answer.get("status_note") else "")] if answer.get("state") else []),
             "",
             f"Result: {counts.get(words.PROVEN, 0)} proven, {counts.get(words.REGRESSION, 0)} regression(s), "
             f"{counts.get(words.FIXED, 0)} fixed, {counts.get(words.FAILING_BOTH, 0)} failing both, "
@@ -240,7 +260,7 @@ def marked_documents(answer: dict[str, Any], suite: str, mark_states: dict[int, 
     """
     rows_by_n = {int(row["n"]): row for row in answer.get("rows") or []}
 
-    def mark_for(row_n: int, slug: str, into: dict[str, tuple[str, str]]) -> None:
+    def mark_for(row_n: int, line_n: int, into: dict[int, tuple[str, str]]) -> None:
         state = mark_states.get(row_n)
         if not state:
             return
@@ -251,21 +271,21 @@ def marked_documents(answer: dict[str, Any], suite: str, mark_states: dict[int, 
             pieces.append(f"*{rule}*")
         row_links = links(row, answer, suite, base=base) if row else []
         suffix = ("  — " + "; ".join(pieces)) if pieces else ""
-        into[slug] = (mark, suffix + (" · " + " · ".join(row_links) if row_links else ""))
+        into[line_n] = (mark, suffix + (" · " + " · ".join(row_links) if row_links else ""))
 
     document = checklist_doc.load(suite, root or ROOT)[0]
     lines = checklist_doc.parse(document)
-    states_map: dict[str, tuple[str, str]] = {}
+    states_map: dict[int, tuple[str, str]] = {}
     for line in lines:
-        mark_for(line.n, line.slug, states_map)
+        mark_for(line.n, line.n, states_map)
     out = checklist_doc.reemit(document, states_map) + "\n"
 
     additions_document, addition_lines = checklist_doc.load_additions(suite, root or ROOT)
     if addition_lines:
         offset = len(lines)
-        addition_states: dict[str, tuple[str, str]] = {}
+        addition_states: dict[int, tuple[str, str]] = {}
         for line in addition_lines:
-            mark_for(offset + line.n, line.slug, addition_states)
+            mark_for(offset + line.n, line.n, addition_states)
         out += ("\n## Additions this project makes\n\n"
                 "The lines below are **not upstream's**: they are claims this project's tests settle that "
                 f"`TESTING.md` never asks, from `docs/additions/{suite}.md`. Same marks, same rules, and their "

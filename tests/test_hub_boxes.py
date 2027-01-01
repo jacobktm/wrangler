@@ -10,6 +10,7 @@ failure left a row with a name on it rather than no row at all.
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import tempfile
 
@@ -319,6 +320,42 @@ class TestTheRegistryAndTheRuns:
         assert "The hub has never been asked to do anything on this box" in html
         assert "Only work this hub was asked for appears here" in html and "not that nothing is running" in html, \
             "the limit of the list is stated next to the list, not left for a reader to guess"
+
+
+class TestWhatABoxPageCallsANonPass:
+    """The box page's "items with a non-pass here" is the same claim the checklist pages count."""
+
+    def record(self, store, run_id: str, status: str, item_id: str = "dark.panel") -> None:
+        """One collected bundle, written the way the harness writes it."""
+        store.save_run(HOST, run_id, {"host": HOST, "run_id": run_id, "suite": "cosmic-settings",
+                                      "started": "2026-12-31T09:00:00+0000"})
+        bundle = store.run_dir(HOST, run_id) / "bundle"
+        bundle.mkdir(parents=True, exist_ok=True)
+        (bundle / "manifest.json").write_text(json.dumps(
+            {"run_id": run_id, "tests": [{"id": item_id, "status": status, "evidence": []}]}), encoding="utf-8")
+
+    def test_an_item_this_box_most_recently_skipped_is_on_the_list(self):
+        """The list was built from a hand-written triple while the count next to it uses `NOT_A_PASS`.
+
+        `NOT_A_PASS` includes `skipped` deliberately - the harness recording that it declined to measure is neither a
+        pass nor a failure, and a count that left it out would be a smaller claim than it looks.  The box's own list
+        left it out, so a machine with a skipped item showed an empty "non-pass here" table.
+        """
+        store, _key = fresh()
+        self.record(store, "run-skip", "skipped")
+        html = render.box(store, HOST)
+        assert "Items with a non-pass here" in html
+        assert "dark.panel" in html, "a skipped item is a non-pass on this page too, or the page contradicts itself"
+        assert 'class="badge b-notrun">not run<' in html and "the harness said" in html, \
+            "and the row speaks the glossary's word while quoting the bundle's"
+
+    def test_a_passing_item_is_not_on_the_list(self):
+        """The negative, so the first pin cannot pass by the list becoming everything."""
+        store, _key = fresh()
+        self.record(store, "run-pass", "passed")
+        html = render.box(store, HOST)
+        assert "dark.panel" not in html.split("Items with a non-pass here")[1], \
+            "a pass is not a non-pass, and the table has to stay a list of what to look at"
 
 
 class TestTheFormIsCheckedBeforeAnythingIsDialled:

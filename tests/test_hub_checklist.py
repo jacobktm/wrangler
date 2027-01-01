@@ -356,7 +356,56 @@ class TestAJoinFaultIsReportedOnThePageThatUsesIt:
             "an unreadable gap record is not the same as an empty one, and the page must not choose for the reader"
 
 
+    def test_a_line_the_harness_skipped_reads_as_not_run_in_the_table_too(self, tmp_path, store):
+        """The suite table and the counts under it have to speak about the same bundle the same way.
+
+        The counts already folded `skipped` into a recorded verdict and a non-pass; the row's word did not, so a page
+        said "no verdict recorded: no collected bundle reported it" three columns from "3 with a recorded verdict /
+        2 of those, not a pass".
+        """
+        record_bundle(store, "run-skip", [{"id": "dark.panel", "status": "skipped", "summary": "area not bounded",
+                                          "evidence": []}])
+        page = render.checklist_page(store, checklists=checklist_tree(tmp_path, build_manifest()),
+                                     suite="cosmic-settings")
+        assert 'class="badge b-notrun">not run<' in page, "the row speaks the glossary's word"
+        assert "the harness skipped this item in the newest run" in page, \
+            "and its note says the harness declined, which is neither a pass nor a failure of the box"
+
+
 class TestAnItemPageKeepsItsVocabularyHonest:
+    def test_a_bundles_own_word_is_folded_into_the_sites_word_and_still_quoted(self, tmp_path, store):
+        """Criterion 5 on the two tables that print one verdict per row, and the fact the fold would hide.
+
+        A bundle says `skipped`; this hub means `not run`, and the glossary is the only status vocabulary a page may
+        print in a badge.  The bundle's word is kept beside the folded one because "the harness declined to measure",
+        "the harness could not tell" and "the box failed" are three different facts, and a page that prints only the
+        vocabulary word loses which one happened.
+        """
+        record_bundle(store, "run-skip", [{"id": "dark.panel", "status": "skipped", "summary": "area not bounded",
+                                          "evidence": []}])
+        page = render.checklist_item(store, "cosmic-settings", "1",
+                                     checklists=checklist_tree(tmp_path, build_manifest()))
+        assert 'class="badge b-notrun">not run<' in page, \
+            "the badge speaks the glossary's word, the same word the counts on the suite page use"
+        assert "the harness said" in page and "<code>skipped</code>" in page, \
+            "and the bundle's own word is quoted next to it, not silently replaced"
+
+    def test_a_skipped_verdict_is_not_introduced_as_a_verdict_that_was_never_recorded(self, tmp_path, store):
+        """The sentence this page used to print about a `skipped` line was about a different fact.
+
+        The row fell through the recorded-verdict branch into the mode branch, so a store holding a skipped verdict was
+        described as having no bundle report the item at all - contradicting the counts on the same page, which
+        recorded it and called it a non-pass.
+        """
+        record_bundle(store, "run-skip", [{"id": "dark.panel", "status": "skipped", "summary": "area not bounded",
+                                          "evidence": []}])
+        page = render.checklist_item(store, "cosmic-settings", "1",
+                                     checklists=checklist_tree(tmp_path, build_manifest()))
+        assert "no collected bundle in this store reported it" not in page, \
+            "one did report it: the harness ran nothing and wrote that down"
+        assert "the harness skipped this item in the newest run" in page, \
+            "and the page says what the store actually holds, including that it is not a failure of the box"
+
     """A `/checklists/<suite>/<n>` page names the ids a verdict is joined on, and says when there are none."""
 
     def test_an_item_with_no_test_says_no_verdict_can_be_joined(self, tmp_path, store):
