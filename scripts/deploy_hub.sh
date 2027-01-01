@@ -125,10 +125,12 @@ printf '%s\n' "$FILES" > "$BACKUPS/wrangler-files-$STAMP.txt"
 # stays where it is and is reported below instead of being removed.
 rsync -a -c --files-from="$BACKUPS/wrangler-files-$STAMP.txt" "$REPO/" "$APP_DIR/"
 
-# Byte-order sorting on both sides, deliberately.  `git ls-files` lists paths in byte order; GNU `sort` follows the
-# locale's collation, which ignores punctuation, so `hub/check_names.py` and `hub-checks.py` come out in a different
-# order in each list and `comm` declared the whole comparison unsorted and the deploy died there - on the real
-# repository, not in a pin.  `LC_ALL=C` makes both sides mean the same thing by "sorted".
+# Byte-order sorting on both sides, deliberately.  Measured on the hub (LANG=en_US.UTF-8, 345 tracked files), the
+# unguarded form - both lists through plain `sort`, compared with `comm` - failed with "comm: file 1 is not in sorted
+# order" and "file 2 is not in sorted order", and the deploy died there: after the copy, before the receipt.  With both
+# lists under `LC_ALL=C` the same comparison finishes and prints the leftovers.  The exact collation behaviour differs
+# between coreutils builds (this repository's workstation does not reproduce the complaint), which is the argument for
+# fixing the order by decree rather than inheriting it from whatever locale the operator's shell happens to have.
 EXTRA="$(LC_ALL=C comm -13 <(printf '%s\n' "$FILES" | LC_ALL=C sort) <(cd "$APP_DIR" && find . -type f -not -path './REVISION' \
         -not -path './__pycache__/*' -not -path '*/__pycache__/*' | sed 's|^\./||' | LC_ALL=C sort) | head -20)"
 if [[ -n "$EXTRA" ]]; then

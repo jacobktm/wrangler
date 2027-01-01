@@ -47,9 +47,60 @@ def fake_repo(root: pathlib.Path) -> pathlib.Path:
     return repo
 
 
-def run(repo: pathlib.Path, *args: str) -> subprocess.CompletedProcess:
+def run(repo: pathlib.Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(["bash", str(repo / "scripts" / "deploy_hub.sh"), *args],
-                          cwd=str(repo), capture_output=True, text=True, timeout=300)
+                          cwd=str(repo), env=env, capture_output=True, text=True, timeout=300)
+
+
+def locales() -> list[str]:
+    try:
+        out = subprocess.run(["locale", "-a"], capture_output=True, text=True, timeout=60).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [line for line in out if line.lower().startswith("en_us")]
+
+
+def test_the_lists_are_compared_in_one_order_not_two(tmp_path):
+    """The deploy that ate its own receipt, and the part of it this workstation cannot show.
+
+    Measured on the hub (LANG=en_US.UTF-8, 345 tracked files): the comparison
+
+        comm -13 <(git ls-files | sort) <(find ... | sed ... | sort)
+
+    said "comm: file 1 is not in sorted order" and "file 2 is not in sorted order", and the deploy died after the copy
+    and before writing the receipt.  The guarded form - both lists sorted with LC_ALL=C, the order comm requires - prints
+    the leftovers and finishes.  Reproduced both ways on that machine, in that session.
+
+    Stated plainly, because it matters what this pin does and does not prove: the workstation's coreutils accepts
+    locale-collated input to `comm` without complaining, so the failure **cannot be reproduced here**, and this pin does
+    not demonstrate it.  What is pinned is that the deploy finishes and writes its receipt under a UTF-8 collation locale,
+    and that the byte-order guard is still in the script - so if a future edit "simplifies" the guard away, this pin fails
+    even on a machine too polite to complain.
+    """
+    available = locales()
+    repo = fake_repo(pathlib.Path(tmp_path))
+    (repo / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "a dot-file, the one the collation moves")
+
+    app = pathlib.Path(tmp_path) / "app"
+    (app / "notes").mkdir(parents=True)
+    (app / "notes" / "scratch.txt").write_text("kept\n", encoding="utf-8")
+
+    # The difference only exists under a locale whose collation ignores punctuation.  Where none is generated, this pin
+    # still checks the guard is in the script, rather than passing because the machine cannot show the bug.
+    locale = available[0] if available else "C.UTF-8"
+    env = dict(os.environ, LC_ALL=locale, LANG=locale)
+
+    done = run(repo, f"--app-dir={app}", f"--store={pathlib.Path(tmp_path) / 'store'}", env=env)
+    assert done.returncode == 0, f"{locale}: {done.stderr[:400]}"
+    assert "not in sorted order" not in done.stderr + done.stdout, done.stderr[:400]
+    assert (app / "REVISION").is_file(), "a collation difference must not cost the deploy its receipt"
+    assert "notes/scratch.txt" in done.stdout, "and the leftover report still works under that locale"
+
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert text.count("LC_ALL=C comm") >= 1 and text.count("LC_ALL=C sort") >= 2, \
+        "the guard is what makes the two lists comparable; without it this pin passes by accident"
 
 
 def test_a_clean_deploy_names_the_revision_it_put_in_place(tmp_path):
