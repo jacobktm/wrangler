@@ -387,6 +387,10 @@ class Store:
             row["product"] = identity.get("product") or ""
             row["os"] = identity.get("os") or ""
             row["machine_collected"] = identity.get("collected") or ""
+            # A row that came from an older store's box list rather than from a person, and where that came from.  The
+            # listing already distinguishes "configured" from "reported"; this says how a configured row got there, which
+            # matters when the row was not written by anyone (issue #5).
+            row["migrated"] = configured.get("migrated") or {}
             row["overlay"] = record.get("overlay") or ""
             row["scheme"] = record.get("scheme") or ""
             row["provisioning_collected"] = record.get("collected") or ""

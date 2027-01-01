@@ -67,12 +67,80 @@ Still planned, not migrated: naming which build a campaign's candidate is, by re
 against the box's own OS (issue #1 §5.2 and §12.1) - the measurement behind it is this file's section
 "A side can be a branch, and then the box reports the version".
 
+## How the hub is started, and how its code gets there (issue #6, recorded 2027-01-01)
+
+The service runs the repo in place, with no build step and no virtualenv:
+
+```
+Environment=GUI_TESTING_HUB_ROOT=/srv/hub-store/wrangler   # the store, on the ZFS pool
+ExecStart=/usr/bin/python3 -m hub.serve --repo /srv/hub-app/wrangler --port 8080
+Restart=on-failure
+```
+
+`GUI_TESTING_HUB_ROOT` decides which store a `Store()` opens; `--repo` decides which `checklists/` and `resources/`
+the pages read.  A hand-run instance takes the same two knobs - `GUI_TESTING_HUB_ROOT=/path/to/store python3 -m
+hub.serve --repo /path/to/checkout --port 8099` - which is how a candidate revision is run beside the live one
+without touching it.  The hub CLI is `python3 -m hub.cli <command>`; `hub` is a package with no `__main__`, so a
+page that prints `python3 -m hub identify` is printing a command that fails, and
+`tests/test_printed_commands.py` runs every command the pages and this document print to make sure none of them do.
+
+**What is not true today: nothing deploys this code.** The live hub's app directory is a plain copy, not a git
+checkout, so the running pages cannot be tied to a commit, and updating them is a manual copy plus a restart that
+needs root.  That is issue #6, and it is the reason a fix can be merged and still not be what people see.  The
+steps, when a revision is deliberately put in place:
+
+1. Land the box-registry migration first (issue #5, section above): the redesign reads `store/registry/`, an older
+   store keeps its boxes in `config.json`'s `hosts` and `provisioning/`, and deploying without the migration means
+   a hub that comes up with no boxes it can name a version for.
+2. Back up the app directory, then copy the tracked files into it (`git ls-files | rsync -a --files-from=-`), so an
+   untracked file on the server is never mistaken for part of the app.
+3. Record the revision - `git rev-parse HEAD` into the app directory, and `systemd-run`-style metadata or a comment
+   in the unit - so "which build is this hub?" has an answer.
+4. Restart as root (`systemctl restart guitesting-hub`).  The hub user can write the app directory but cannot
+   restart the service, which is why step 3's record matters more than the copy: without it, nobody can tell
+   whether a restart picked up what was copied.
+
 ## What the hub stores
 
 `store/<host>/<run_id>/` holds what `harness/report/writer.py` produces, collected over ssh:
 the bundle directory (`items/`, `manifest.json`, `resume/`, `test_report.txt`) and the
 `<run_id>.tar.xz` archive.  The manifest's `run_id/status/summary/metadata` drive every index
 page; nothing on the hub is trusted beyond what the bundle says.
+
+### Where a box lives, and what happens to a store that predates it (issue #5, wired 2027-01-01)
+
+A box is `store/registry/<address>.json`: address, user, state, when it was added, the setup steps and the failure if it
+has one.  That is the row `POST /boxes` writes and the row `POST /boxes/<address>/retry` needs - the retry takes no
+password precisely because the row already says who to dial.
+
+Stores written before this redesign kept their boxes somewhere else, and the redesign read neither place:
+`config.json`'s `hosts` map (address to a settings blob, with **no user and no state** in it) and
+`provisioning/<address>.json`.  Measured on the live hub, that meant: one of its two lab boxes vanished from the site
+(the other survived only because `Store.boxes()` also unions addresses that have `runs/` or provisioning records), no
+`user` or `state` for either, no `machine` record for either - and so no campaign could resolve a version, because
+criterion 11 reads a campaign's two versions from a box's recorded release.  The one route that could have repaired it,
+the passwordless retry, refused both machines: *"This hub has no box by that address."*
+
+`hub.boxes.migrate_boxes` is the repair, and a box row is a claim about a machine, so it is constrained to what is known:
+
+* addresses come from `config.json`'s `hosts` (either shape) and from `provisioning/`; **an address that has only ever
+  reported a run gets no row**, because `Store.boxes()` already lists it and a run is not a claim that the hub configured
+  that machine;
+* the state is **`not checked`** - a new box state, in the glossary, grey like the other absences.  `ready` would claim a
+  contact that was never made, and `unreachable` would claim an attempt that never happened;
+* the user is the hub's default, and the row carries `migrated.user` saying it was **assumed**, not read;
+* a row a person wrote is never touched or annotated - migration writes where there is nothing and reports what it kept;
+* the provenance is in the record (`migrated.at`, `migrated.from`) **and on the boxes page**, because a row nobody
+  created by asking should not read like one somebody did.
+
+It runs at startup only when the registry is empty and the older records exist - so a hub can never come up box-less -
+and as `python3 -m hub.cli migrate-boxes` for anyone who wants to see it first.  What it deliberately does not do is pretend
+the machine is understood: the row says the hub has asked it nothing since, and the next step is a retry or
+`python3 -m hub.cli identify <address>`.
+
+The older `hosts` key is left where it is rather than deleted.  Deleting it would make a rollback lose the list again,
+and reading both would put two sources of truth in one store; the registry is the only thing read from now on, and the
+migration is what makes it non-empty.
 
 ## Reports
 

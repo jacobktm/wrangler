@@ -1,7 +1,12 @@
 """Command-line pieces of the hub that are not the server.
 
-    python3 -m hub collect   <user@host> <run_id>     pull one bundle a hand-run already produced
-    python3 -m hub seed-resources                    copy the repo's assets into the store for /resources
+    python3 -m hub.cli collect          <user@host> <run_id>   pull one bundle a hand-run already produced
+    python3 -m hub.cli seed-resources                          copy the repo's assets into the store for /resources
+    python3 -m hub.cli identify         <user@host>            ask one box what machine it is
+    python3 -m hub.cli migrate-boxes                           carry an older store's box list into the registry
+
+`hub` is a package with no `__main__`, so the module has to be named: `-m hub collect` fails with "hub is a
+package and cannot be directly executed", which is what an earlier version of this docstring claimed.
 
 Both matter for the same reason: a run that lives only on a lab box is evidence nobody reviews.  `collect`
 works for runs started by `scripts/lab-run.sh` directly (the way I usually work) as well as runs the hub
@@ -16,6 +21,7 @@ import sys
 import time
 from pathlib import Path
 
+from hub import vocabulary as words
 from hub.store import MACHINE_FACTS_COMMAND, MACHINE_KEYS, Store, parse_apt_policy, version_evidence_text
 from hub.worker import SSH_OPTIONS, machine_facts, version_evidence
 
@@ -102,6 +108,8 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("seed-resources", help="copy repo assets into the store's resources")
 
+    sub.add_parser("migrate-boxes", help="give the addresses an older store knew a registry row, marked not checked")
+
     identify_parser = sub.add_parser("identify", help="ask one box what machine it is, and record the answer")
     identify_parser.add_argument("target", help="user@host")
 
@@ -124,6 +132,20 @@ def main(argv: list[str] | None = None) -> int:
             print("no version evidence parsed - the box answered something unexpected to "
                   f"{version_evidence_text()}", file=sys.stderr)
         return 0 if meta["rsync_rc"] == 0 else 1
+    if args.command == "migrate-boxes":
+        from hub import boxes as box_records
+        outcome = box_records.migrate_boxes(store)
+        print(f"registry rows written: {', '.join(outcome['written']) or '(none)'}")
+        if outcome["kept"]:
+            print(f"rows already present, left alone: {', '.join(outcome['kept'])}")
+        if not outcome["written"] and not outcome["kept"]:
+            print(outcome["reason"])
+        for host in outcome["written"]:
+            print(f"{host}: state {words.BOX_UNCHECKED}, user assumed ({box_records.DEFAULT_USER}); the hub has not "
+                  "asked this machine anything.  `python3 -m hub.cli identify <address>` or a retry from the box page "
+                  "is what makes a version resolvable for it.")
+        return 0
+
     copied = seed_resources(store, repo)
     print(f"seeded {len(copied)} resource(s) into {store.resource_dir()}: {', '.join(copied) or '(none)'}")
     return 0

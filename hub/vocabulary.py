@@ -82,9 +82,14 @@ NEEDS_ATTENTION = (REGRESSION, FAILING_BOTH)
 
 # --- box and campaign states ----------------------------------------------------------------------------
 
+#: `not checked` exists for one shape the hub can genuinely be in: it has a row for a machine - migrated from an older
+#: store, or typed in by hand - and has never since asked that machine anything.  It is not `unreachable` (the hub did
+#: not try and fail) and not `provisioning` (nobody is setting it up), and inventing either of those would be the hub
+#: reporting a contact it never made.
 BOX_UNREACHABLE, BOX_PROVISIONING, BOX_READY, BOX_BUSY, BOX_ERROR = (
     "unreachable", "provisioning", "ready", "busy", "error")
-BOX_STATES = (BOX_UNREACHABLE, BOX_PROVISIONING, BOX_READY, BOX_BUSY, BOX_ERROR)
+BOX_UNCHECKED = "not checked"
+BOX_STATES = (BOX_UNREACHABLE, BOX_PROVISIONING, BOX_READY, BOX_BUSY, BOX_ERROR, BOX_UNCHECKED)
 
 CAMPAIGN_DRAFT, CAMPAIGN_RUNNING = "draft", "running"
 CAMPAIGN_WAITING_MANUAL, CAMPAIGN_COMPLETE, CAMPAIGN_ERROR = "waiting on manual", "complete", "error"
@@ -115,7 +120,7 @@ COLOUR = {
     NOT_RUN: "notrun", NO_VERDICT: "notrun", CANDIDATE_ONLY: "notrun", BASELINE_ONLY: "notrun",
     NO_TEST_YET: "notrun", MANUAL_PENDING: "notrun", NEEDS_STAND_IN: "notrun", DESELECTED: "notrun",
     BOX_READY: "passed", BOX_UNREACHABLE: "failed", BOX_ERROR: "failed", CAMPAIGN_ERROR: "failed",
-    CAMPAIGN_COMPLETE: "passed", CAMPAIGN_DRAFT: "notrun",
+    CAMPAIGN_COMPLETE: "passed", CAMPAIGN_DRAFT: "notrun", BOX_UNCHECKED: "notrun",
     SESSION_OPEN: "unknown", SESSION_SEALED: "notrun",
 }
 
@@ -204,6 +209,7 @@ def glossary() -> list[tuple[str, str, str]]:
         ("box state", BOX_READY, "configured, reachable, able to take a run"),
         ("box state", BOX_BUSY, "a run or session holds it now"),
         ("box state", BOX_ERROR, "setup or the last contact failed in a way a person has to look at"),
+        ("box state", BOX_UNCHECKED, "this hub has a row for the machine and has asked it nothing since that row existed"),
         ("campaign state", CAMPAIGN_DRAFT, "named, with sides not yet resolved or started"),
         ("campaign state", CAMPAIGN_RUNNING, "at least one side is executing"),
         ("campaign state", CAMPAIGN_WAITING_MANUAL, "automated sides are done and manual checkboxes remain"),

@@ -270,7 +270,7 @@ def test_the_boxes_page_labels_machines_by_model_and_says_how_to_ask(tmp_path):
     store.save_machine(BOX, {"host": BOX, **FACTS, "collected": "2026-12-30T09:00:00+0000"})
     html = render.boxes(store)
     assert "<b>bonw16</b>" in html and "Bonobo WS" in html
-    assert "python3 -m hub identify" in html, "a missing machine label has a named way to fix it"
+    assert "python3 -m hub.cli identify" in html, "a missing machine label has a named way to fix it"
     assert "Add a box" in html, "and so does a box the hub has no way into yet"
     assert "/sys/class/dmi/id/product_version" in html, "and the page says where a model comes from"
 

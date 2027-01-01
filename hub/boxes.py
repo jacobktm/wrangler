@@ -345,3 +345,71 @@ def retry_box(store: Store, host: str, *, password: str = "", repo: Path | None 
         raise BoxRefused("this hub has no box by that address. Add it from the form on the Boxes page.")
     return add_box(store, host=str(record["host"]), user=str(record.get("user") or ""), password=password,
                    repo=repo, run=run, retry=True)
+
+
+#: The user the hub dials when a store never recorded one.  It is the same default `hub.worker` uses for a job with
+#: no user, and a migrated row says out loud that this value was **assumed**, not read from anywhere.
+DEFAULT_USER = "system76"
+
+
+def legacy_hosts(store: Store) -> dict[str, list[str]]:
+    """Addresses this store knows about from before the registry existed, and where each one was seen.
+
+    Measured on the live hub (issue #5): its box list is `config.json`'s `hosts` map - address to a settings blob, with
+    no user and no state - and `provisioning/<address>.json` records a machine the hub put together.  Neither is read by
+    anything in the redesign, so a store that had two boxes comes up with none, and the passwordless retry refuses both
+    because it needs a registry row to exist.
+
+    Addresses that have only ever *reported a run* are deliberately not here.  `Store.boxes()` already lists those, and
+    turning a run into a box row would claim the hub configured a machine it may only ever have collected results from.
+    """
+    seen: dict[str, list[str]] = {}
+    document = store.load_config()
+    hosts = document.get("hosts") or {}
+    if isinstance(hosts, dict):
+        for host in hosts:
+            seen.setdefault(str(host), []).append("the store's older box list in `config.json`")
+    elif isinstance(hosts, list):  # an older shape some stores were written with
+        for host in hosts:
+            seen.setdefault(str(host), []).append("the store's older box list in `config.json`")
+    for host in store.all_provisioning():
+        seen.setdefault(str(host), []).append("a provisioning record for this address")
+    return seen
+
+
+def migrate_boxes(store: Store) -> dict[str, Any]:
+    """Give every address this store already knew a registry row, without inventing a fact about it.
+
+    This is the migration issue #5 asked for, and the rule that shapes it is that a box row is a claim about a machine:
+
+    * **a row a person made is never touched.**  Migration writes where there is no row and reports what it kept; it
+      does not merge, because "the hub last saw this box as unreachable" is somebody's answer to a question.
+    * **the state is `not checked`, not `ready` and not `unreachable`.**  Nothing has been asked of this machine since
+      the row existed, and the other two words would describe a contact this hub never made.
+    * **the user is assumed, and says so.**  The old list recorded no user; `DEFAULT_USER` is what the worker would dial
+      anyway, and the row carries a note that it was not read from anywhere.
+    * **the provenance is in the record, not only in a commit message.**  `migrated` names which older records the
+      address came from, and the box page prints it, so nobody has to guess who created a row.
+
+    A hub whose registry is empty and whose store knows addresses needs this before it can do anything else: criterion
+    11 reads a campaign's two versions from a box's recorded release, and a hub with no boxes has nobody to ask.
+    """
+    known = store.all_boxes()
+    written: list[str] = []
+    kept: list[str] = []
+    for host, sources in sorted(legacy_hosts(store).items()):
+        if host in known:
+            kept.append(host)
+            continue
+        at = _now()
+        store.save_box({"host": host, "user": DEFAULT_USER, "state": words.BOX_UNCHECKED, "added": at,
+                        "steps": [], "failure": None,
+                        "migrated": {"at": at, "from": sources,
+                                     "user": "assumed: the older records for this address did not store a user"},
+                        "events": [{"at": at,
+                                    "text": "this row was migrated from " + " and ".join(sources)
+                                            + "; the hub has asked this machine nothing since"}]})
+        written.append(host)
+    return {"written": written, "kept": kept,
+            "reason": "" if written or kept
+                      else "this store has no box list from before the registry, and nothing to keep"}

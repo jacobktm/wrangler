@@ -156,6 +156,11 @@ STATIC_CLAIMS: list[dict[str, Any]] = [
     {"needle": "A count counts claims, not fragments", "routes": ("glossary",), "source": "hub/render.py",
      "note": "the fixture campaigns' checklist has no nesting, so the sub-item sentence is not on their counts lines; "
              "the checklist that does nest is pinned in tests/test_hub_vocabulary.py instead"},
+    # A box state the store can genuinely be in, added for the migration in issue #5: the hub has a row for a machine
+    # and has asked it nothing since.  Criterion 9 makes this page the only place a state word is explained, so a new
+    # state has to be defined here or it is not allowed to exist.
+    {"needle": "not checked", "routes": ("glossary",), "source": "hub/vocabulary.py",
+     "note": "the box state a migrated row carries; `tests/test_box_migration.py` pins that the glossary defines it"},
     # Coverage (the retired `/coverage` page) split in two: the decisions and the per-checkbox states are on the
     # checklist pages, and the pair matrix is the campaign comparison above.  This is the half that says an item with
     # a test and no reading is neither a pass nor a failure.

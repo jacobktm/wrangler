@@ -2410,7 +2410,7 @@ def _box_label(row: dict[str, Any]) -> str:
     link = f'<a href="/box/{esc(host)}"><code>{esc(host)}</code></a>'
     if not row.get("model"):
         return link + ('<br><span class=note>model not recorded - add this box with the form below, or ask it '
-                       'directly with <code>python3 -m hub identify &lt;address&gt;</code> on the hub</span>')
+                       'directly with <code>python3 -m hub.cli identify &lt;address&gt;</code> on the hub</span>')
     return (f'<b>{esc(row["model"])}</b> {link}'
             + (f'<br><span class=note>{esc(row["product"])} · asked {esc(_when(row.get("machine_collected")))}'
                '</span>' if row.get("product") else ''))
@@ -3283,7 +3283,7 @@ def boxes(store: Store, *, checklists: Path | None = None) -> str:
             'address is the only thing that has ever told them apart, and an address says nothing about which '
             'machine a verdict came off. A box whose firmware will not answer, or which has never been asked, shows '
             'its address and says so. To fill in a label without running a suite, add the box with the form above, '
-            'or ask it directly on the hub with <code>python3 -m hub identify &lt;address&gt;</code>.</p>',
+            'or ask it directly on the hub with <code>python3 -m hub.cli identify &lt;address&gt;</code>.</p>',
             '<p class=note>The two counts are different on purpose. Configured means somebody told the hub about '
             'the machine; reported means a run came back from it. A box in the first and not the second is idle or '
             'broken, and its state says which.</p>']
@@ -3301,6 +3301,16 @@ def _box_actions(row: dict[str, Any]) -> str:
     host = str(row["host"])
     links = [f'<a href="/box/{esc(host)}">this box</a>',
              f'<a href="/box/{esc(host)}#box-items">items recorded here</a>']
+    migrated = row.get("migrated") or {}
+    if migrated:
+        # A row nobody created by asking: it was carried over from an older store.  Said on the row, because the
+        # alternative is a person reading "configured, never reported" about a machine they added a year ago in a
+        # different version of this hub, and having no way to know the row was written by a migration.
+        links.append('<br><span class=note>this row was migrated from '
+                     + esc(" and ".join(str(where) for where in (migrated.get("from") or [])))
+                     + ' on ' + esc(str(migrated.get("at") or "an earlier date"))
+                     + '; the hub has asked this machine nothing since, so its user is assumed and its release is '
+                       'unknown until it is retried or asked directly</span>')
     if not row.get("configured"):
         return " · ".join(links) + '<br><span class=note>never added, so no state to retry - add it with the form ' \
                                    'above to give the hub a way in</span>'

@@ -155,8 +155,6 @@ def resolve_sides(store: Store, *, box: str, suite: str, branch: str, getter: An
     """
     from hub import archives
 
-    from hub import archives
-
     # The fetched lists are kept under the hub's own store, which is what makes the freshness windows in
     # `hub.archives` real: the release archive's package list is megabytes, and re-reading it for every campaign would
     # buy nothing.  A cached answer is printed with its age, and an explicit re-read bypasses the cache.

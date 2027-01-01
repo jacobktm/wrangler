@@ -903,6 +903,29 @@ def worker_loop(hub: Hub, stop: threading.Event) -> None:
             stop.wait(15)
 
 
+def migrate_store(store: Store) -> dict[str, Any]:
+    """Carry an older store's boxes into the registry when a hub comes up with none (issue #5).
+
+    A store written before the registry existed knows its boxes in `config.json`'s `hosts` and in `provisioning/`, and
+    the redesign reads neither.  Bringing such a store up without this produces a hub with no boxes: the campaign form
+    offers only "no box", no version can be resolved for any campaign (criterion 11 reads a campaign's versions from a
+    box's recorded release), and the passwordless retry refuses the very machines this hub already keyed, because that
+    route needs a registry row to exist.
+
+    Only a store whose registry is empty is touched, and `hub.boxes.migrate_boxes` writes rows that say what they are -
+    `not checked`, user assumed, provenance in the record - so this cannot overwrite anything a person decided.  The
+    same call is `python3 -m hub.cli migrate-boxes`, for anyone who wants to see it before a service start does.
+    """
+    if store.all_boxes():
+        return {"written": [], "kept": [], "reason": "this store already has registry rows"}
+    migrated = box_records.migrate_boxes(store)
+    if migrated["written"]:
+        print(f"[hub] migrated {len(migrated['written'])} box row(s) from this store's older records: "
+              f"{', '.join(migrated['written'])} - each is marked not checked and needs a retry or "
+              "`python3 -m hub.cli identify` before the hub can name a version for it", flush=True)
+    return migrated
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="the COSMIC testing hub")
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parent.parent),
@@ -917,6 +940,8 @@ def main() -> int:
     hub = Hub(Path(args.repo).expanduser(), store)
     Handler.hub = hub
     stop = threading.Event()
+    migrate_store(store)
+
     if not args.no_worker:
         # Before any claim: a job left `running` by a previous hub process would make every claim return None,
         # i.e. a hub that looks idle and refuses all work forever.  Said out loud, because the alternative is a
