@@ -15,6 +15,7 @@ import argparse
 import json
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -884,6 +885,43 @@ class Handler(BaseHTTPRequestHandler):
 
         threading.Thread(target=work, daemon=True).start()
 
+def record_crash_outcome(store: Store, job_id: str, error: BaseException) -> None:
+    """Close a job the hub itself broke in the middle of, and say which kind of breaking it was.
+
+    Measured 2027-01-02 on `job-20270102T003132Z-cosmic-settings-candidate-1.12.0-1a796a7`, whose record read:
+
+        state:    failed
+        error:    FileNotFoundError: [Errno 2] No such file or directory:
+                  '/srv/hub-store/wrangler/runs/10.17.90.120/unidentified/versions.txt'
+        note:     null
+        finished: None
+
+    That came from this queue's own `except` branch, which wrote two fields and skipped the bookkeeping
+    `record_job_outcome` does.  Three things were wrong with it.  No `finished`, so a page that sorts or ages work by
+    finish time files a dead job with live work.  No `note`, so the row has nothing to show a person.  And the reason
+    quoted the hub's file handling as if it were a fact about the lab: the sentence that *was* a fact about the lab
+    ("the driver named no new bundle") had been thrown away by the crash, and a reader of that record would go looking
+    for a fault on the box.
+
+    The type and message stay, because somebody has to debug this, but they are labelled as the hub's failure and the
+    note says in lab words what this row is not: no bundle, no verdict about the box.  The traceback is stored on the
+    job - the file is `0600` and the pages render `error` and `note`, not this - with the submitted password cut out
+    of it by the same redaction every other kept log goes through.
+    """
+    record = store.job(job_id) or {}
+    secret = str(record.get("password") or "")
+    detail = box_records.redact(f"{type(error).__name__}: {error}", secret)
+    note = ("the hub stopped part-way through this job, in its own code rather than at the box: whatever this run had "
+            "gathered was lost, so this row is not a verdict about the box and no bundle was collected")
+    earlier = box_records.redact(str(record.get("note") or ""), secret)
+    store.update_job(job_id, state="failed", error=detail, note=(f"{earlier} · " if earlier else "") + note,
+                     finished=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                     crash_traceback=box_records.redact(traceback.format_exc(), secret))
+    # The queue drops the secret in a `finally`, but this function is the one that decides a job is over, and a job
+    # that is over has no use for a passphrase - including a crash closed by something other than that loop.
+    store.drop_job_secret(job_id)
+
+
 def record_job_outcome(store: Store, job_id: str, meta: dict[str, Any]) -> None:
     """Write what a finished job actually achieved, in the state the store will show.
 
@@ -914,9 +952,11 @@ def record_job_outcome(store: Store, job_id: str, meta: dict[str, Any]) -> None:
         earlier = str(record.get("note") or "")
         reason = error or meta_note or earlier or "no bundle came back from this box, so there is nothing here to judge"
         store.update_job(job_id, state="failed", error=reason, note=meta_note or earlier or reason, finished=finished)
+        store.drop_job_secret(job_id)
         return
     store.update_job(job_id, state="done", run_id=meta.get("run_id"), finished=finished,
                      note=f"status {meta.get('run_status')}" + (f"; the run has a problem: {error}" if error else ""))
+    store.drop_job_secret(job_id)
 
 
 def worker_loop(hub: Hub, stop: threading.Event) -> None:
@@ -927,7 +967,7 @@ def worker_loop(hub: Hub, stop: threading.Event) -> None:
             try:
                 record_job_outcome(hub.store, job["id"], process_job(hub.store, hub.repo, job))
             except Exception as error:  # a failed job says so; it never disappears into a thread
-                hub.store.update_job(job["id"], state="failed", error=f"{type(error).__name__}: {error}")
+                record_crash_outcome(hub.store, job["id"], error)
             finally:
                 hub.store.drop_job_secret(job["id"])
                 hub.working = False

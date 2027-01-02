@@ -322,3 +322,128 @@ class TestTheQueueRowForAJobThatCollectedNothing:
                         job_evidence={"driver_tail": "lab-run: NO TESTS COLLECTED"})
         table = _job_rows([store.job(job_id)])
         assert "the driver&#39;s last line" not in table, table[-600:]
+
+
+class TestAJobTheHubItselfBroke:
+    """What a job record says when the hub, not the box, is what failed.
+
+    The measured case is `job-20270102T003132Z-cosmic-settings-candidate-1.12.0-1a796a7`: the queue's `except` branch
+    wrote `state` and `error` and nothing else, so the record read `note: null`, `finished: None`, and an error string
+    quoting a path under `/srv/hub-store`.  Read back a week later, that is a fault on the box.
+    """
+
+    def test_a_crash_closes_the_job_with_a_time_and_a_lab_sentence(self, tmp_path):
+        import hub.serve as serve
+
+        store = make_store(tmp_path)
+        job_id = queued(store)
+        try:
+            raise FileNotFoundError(2, "No such file or directory",
+                                    "/srv/hub-store/wrangler/runs/10.17.90.120/unidentified/versions.txt")
+        except FileNotFoundError as error:
+            serve.record_crash_outcome(store, job_id, error)
+        saved = store.job(job_id)
+        assert saved["state"] == "failed", saved
+        assert saved.get("finished"), f"a dead job with no finish time sorts in with live work: {saved}"
+        assert saved["error"].startswith("FileNotFoundError:"), saved["error"]
+        assert "not a verdict about the box" in (saved.get("note") or ""), saved.get("note")
+        assert saved.get("run_id") is None, "a crash collected nothing; it must not name a run"
+
+    def test_the_hub_message_and_the_lab_sentence_are_two_different_fields(self, tmp_path):
+        """`error` is for whoever debugs the hub; `note` is what the page shows the lab.
+
+        They used to be one field, which is why one of them was the file path.
+        """
+        import hub.serve as serve
+
+        store = make_store(tmp_path)
+        job_id = queued(store)
+        try:
+            raise RuntimeError("the queue tripped over its own paths")
+        except RuntimeError as error:
+            serve.record_crash_outcome(store, job_id, error)
+        saved = store.job(job_id)
+        assert saved["note"] != saved["error"], saved
+        assert "hub-store" not in saved["note"], saved["note"]
+
+    def test_the_traceback_is_kept_for_the_person_debugging_it(self, tmp_path):
+        import hub.serve as serve
+
+        store = make_store(tmp_path)
+        job_id = queued(store)
+        try:
+            raise RuntimeError("boom")
+        except RuntimeError as error:
+            serve.record_crash_outcome(store, job_id, error)
+        trace = str(store.job(job_id).get("crash_traceback") or "")
+        assert "Traceback" in trace and "record_crash_outcome" not in trace.split("Traceback")[0], trace[:120]
+        assert "RuntimeError: boom" in trace, trace[-200:]
+
+    def test_a_crash_that_echoes_the_password_still_never_records_it(self, tmp_path):
+        """The traceback is stored, so it goes through the same redaction as every other kept log.
+
+        A box can echo its own passphrase - a verbose ssh, a command that prints its environment - and an exception
+        message built from that output would otherwise land in a JSON file and be readable forever.
+        """
+        import hub.serve as serve
+
+        store = make_store(tmp_path)
+        secret = "not-a-real-lab-passphrase"
+        job_id = queued(store, password=secret)
+        try:
+            raise RuntimeError(f"the box refused the password {secret} on stdin")
+        except RuntimeError as error:
+            serve.record_crash_outcome(store, job_id, error)
+        blob = json.dumps(store.job(job_id))
+        assert secret not in blob, "a crash record repeated the passphrase"
+        assert "not recorded here" in blob, blob[:400]
+
+    def test_a_note_the_worker_already_wrote_is_not_lost(self, tmp_path):
+        """A crash usually happens after some work, and what was learned is the part worth keeping."""
+        import hub.serve as serve
+
+        store = make_store(tmp_path)
+        job_id = queued(store, note="installed 1.12.0~1798480931~24.04~1a796a7 on the box")
+        try:
+            raise FileNotFoundError(2, "no such directory")
+        except FileNotFoundError as error:
+            serve.record_crash_outcome(store, job_id, error)
+        note = str(store.job(job_id).get("note") or "")
+        assert "installed 1.12.0~1798480931~24.04~1a796a7" in note, note
+        assert "part-way through" in note, note
+
+    def test_the_queue_loop_itself_closes_a_crashing_job_this_way(self, tmp_path):
+        """The wiring, not just the helper: an edit that inlines the old two-field write is caught here."""
+        import threading
+
+        import hub.serve as serve
+
+        store = make_store(tmp_path)
+        job_id = queued(store, state="queued", password="not-a-real-lab-passphrase")
+
+        class StubHub:
+            def __init__(self):
+                self.store = store
+                self.repo = tmp_path
+                self.working = False
+
+        def exploding_process_job(_store, _repo, _job):
+            # Set the stop flag before raising: the loop is supposed to survive one job crashing, and a stub that
+            # never asks it to stop would sit in its 15s wait until this pin timed out.
+            stop.set()
+            raise FileNotFoundError(2, "No such file or directory",
+                                    "/srv/hub-store/wrangler/runs/10.17.90.120/unidentified/versions.txt")
+
+        stop = threading.Event()
+        original = serve.process_job
+        serve.process_job = exploding_process_job
+        try:
+            serve.worker_loop(StubHub(), stop)
+        finally:
+            serve.process_job = original
+
+        saved = store.job(job_id)
+        assert saved["state"] == "failed", saved
+        assert saved.get("finished") and "not a verdict about the box" in (saved.get("note") or ""), saved
+        assert "password" not in saved, "the loop's own secret cleanup has to survive this path"
+        assert "FileNotFoundError" in (saved.get("error") or ""), saved

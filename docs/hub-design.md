@@ -731,6 +731,16 @@ A `reprovision` job is kept out of those two rules by its `kind`, and pinned in 
 not be relabelled `failed` for having produced no bundle, and it must not lose its own sentence ("reprovisioned
 10.17.90.120: now running overlay `@base`") to a rewritten `status None`.
 
+The queue's own `except` branch - the thing that wrote that record - was wrong in the same way, and is now a function
+of its own, `record_crash_outcome`.  It used to write two fields (`state`, `error`) and skip the rest: no `finished`,
+so a dead job sorts in with live work; no `note`, so the row has nothing to say; and the reason quoted the hub's file
+handling.  It now writes a lab sentence ("the hub stopped part-way through this job… this row is not a verdict about
+the box"), keeps the type and message for whoever debugs the hub, and stores the traceback in the job's own JSON -
+`0600`, never rendered on a page - with the submitted passphrase cut out of it by the same redaction every other kept
+log goes through.  Both outcome writers now also drop the passphrase, because the decision that a job is over and the
+cleanup of its secret should not depend on the caller remembering a `finally`.  Pinned in `tests/test_job_outcome.py`,
+including the case where the exception's own message repeats the passphrase.
+
 
 ### One setting, one form
 
