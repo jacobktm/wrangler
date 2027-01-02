@@ -80,7 +80,8 @@ def values(store: pathlib.Path) -> dict[str, str]:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Grep a checkout for the names and keys this hub holds.")
-    parser.add_argument("--store", default=DEFAULT_STORE, help=f"hub settings (default {DEFAULT_STORE})")
+    parser.add_argument("--store", default=DEFAULT_STORE, help=f"the hub's settings *file*, not the store folder "
+                                                               f"(default {DEFAULT_STORE})")
     parser.add_argument("--repo", default=".", help="checkout to sweep")
     parser.add_argument("--needles-file", default="", help="values read from the hub, held in a 0600 file: this file "
                                                            "IS the secret, and is the one thing not to keep")
@@ -104,6 +105,15 @@ def main(argv: list[str]) -> int:
         if not store.exists():
             print(f"no settings at {store}: this script must run on the hub, and the store root has to be read off the "
                   "running service rather than assumed")
+            return 2
+        if store.is_dir():
+            # Named on purpose, because this was the mistake made twice on 2027-01-02: the store root is a folder of
+            # run records, and pointing the sweep at it is not an empty sweep, it is no sweep at all.
+            print(f"{store} is a folder, not the settings document.  The values this sweep asks about live in the "
+                  f"settings file inside it - the default is {DEFAULT_STORE} - and the folder beside it holds run "
+                  "records, which are this hub's own output: comparing them against itself would answer nothing.  "
+                  "Read the path off the running service "
+                  "(`systemctl show guitesting-hub -p Environment`) rather than assuming it")
             return 2
         try:
             needles = values(store)

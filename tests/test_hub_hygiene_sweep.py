@@ -133,6 +133,24 @@ class TestTheSweepSaysWhenItIsBlind:
 
 
 class TestAnUnreadSweepIsNeverClean:
+    def test_the_store_root_is_refused_by_name_not_by_an_exception(self, tmp_path):
+        """Pointing at the folder instead of the settings file is a usage mistake, and it was made twice.
+
+        Measured on the hub 2027-01-02: `--store=/srv/hub-store/wrangler` (the store root) answered
+        `could not read the hub's settings: IsADirectoryError`.  The exit code was right and the sentence was not: a
+        reader cannot tell from an exception class which path to pass, and a hygiene gate whose failure reads as
+        bad luck gets re-run until it appears to pass.
+        """
+        root = tmp_path / "store"
+        (root / "runs").mkdir(parents=True)
+        done = subprocess.run([sys.executable, str(SCRIPT), "--store", str(root),
+                               "--repo", str(tmp_path / "checkout")],
+                              capture_output=True, text=True, timeout=120)
+        assert done.returncode == 2, done.stdout
+        assert "is a folder, not the settings document" in done.stdout, done.stdout
+        assert "config.json" in done.stdout, "the sentence has to name what to point at: " + done.stdout
+        assert "0 match" not in done.stdout, "a sweep that read nothing must not print a tally: " + done.stdout
+
     def test_a_missing_needles_file_stops_the_sweep_rather_than_passing_it(self, tmp_path):
         repo = checkout(tmp_path, {"a.py": "x = 1\n"})
         done = run(tmp_path, None, repo=repo, write_file=False)
