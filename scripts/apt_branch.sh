@@ -105,14 +105,24 @@ if sudo -n true 2>/dev/null; then SUDO=(sudo -n); fi
 PW=""
 if [[ "${#SUDO[@]}" -eq 3 ]]; then read -r PW || PW=""; PW="${PW:-${GUI_TESTING_SSH_PASSWORD:-}}"; fi
 
-as_root() {  # prints the command and its output; returns the command's exit code
-  local label="$1"; shift
-  printf 'CMD %s: %s\n' "$label" "$*"
+as_root() {  # runs **its arguments** as the command, as root, printing exactly what it ran
+  # The first argument used to be a label for the printed line, which meant every call site silently lost the first
+  # word of its own command.  Measured on the 24.04 lab box, 2027-01-02, running the campaign's box-switch:
+  #
+  #   CMD apt-manage: add -y popdev:testing-cosmic-settings-pr2333
+  #   apt_branch.sh: line 112: add: command not found
+  #   ADD-REFUSED popdev:testing-cosmic-settings-pr2333 (rc=127). Nothing else was changed.
+  #
+  # `apt-get update`, the install and the remove were broken the same way, so no privileged rung of this script had
+  # ever run - the probe worked, which is why the breakage stayed hidden.  The command is printed as `CMD: <argv>`
+  # now; nothing parses that line (grep for it in hub/, scripts/ and tests/ finds no reader), and the markers that
+  # are parsed - INSTALLED, CANDIDATE, VERSION-FROM-BRANCH, the exit codes - are untouched.
+  printf 'CMD: %s\n' "$*"
   if [[ "${#SUDO[@]}" -eq 2 ]]; then
     "$@"; return $?
   fi
   if [[ -z "$PW" ]]; then
-    printf 'REFUSED %s: sudo needs a password and none arrived on stdin\n' "$label" >&2
+    printf 'REFUSED: sudo needs a password and none arrived on stdin\n' >&2
     return 13
   fi
   printf '%s\n' "$PW" | "${SUDO[@]}" "$@"

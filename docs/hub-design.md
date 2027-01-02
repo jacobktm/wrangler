@@ -591,6 +591,28 @@ build this package" (exit 15).  A box with no `apt-manage` (exit 10) or with a r
 step, because every rung here is privileged.  And a job id for a branch side says `…-branch-<name>`, never a version
 the hub guessed.
 
+Two things about this path were measured on 2027-01-02 by trying to use it, and both are the kind you only find by
+reaching the mutating half:
+
+* **A version read out of the vendor's archive index is not automatically installable on a box.**  The campaign for
+  `testing-cosmic-settings-pr2333` resolved candidate `1.12.0~1798480931~24.04~1a796a7` from the archives over https,
+  and `scripts/switch_build.sh` on the 24.04 box answered `NOT-AVAILABLE … This box's archives carry:
+  1.12.0~1798041764~24.04~93fdf5e` - rc 12, nothing installed, exactly the designed refusal.  The box had no staging
+  source configured at all (`apt_branch.sh probe`: `SOURCE none`, `PIN none`), so the build the campaign named was
+  publishable but unreachable from that machine.  Registering the branch (`apt_branch.sh add <branch>`) is what closes
+  the gap, and it is a decision the hub does not make silently: the campaign's expectation carries the version and
+  commit it read, not the branch that build came from, so today the branch has to be registered by a person or by a
+  job that declares the side by branch.  Whether a campaign should carry its branch and be allowed to register it is
+  an open question, not a settled one.
+* **`as_root` in `apt_branch.sh` ate the first word of every command it ran.**  `as_root apt-manage add -y popdev:…`
+  printed `CMD apt-manage: add -y …` and then executed `add` - `add: command not found`, rc 127 - and `apt-get update`,
+  the install and the remove were broken identically, because the helper took its first argument as a label for the
+  line it prints.  No privileged rung of the branch path had ever run end to end.  It survived because every pin of
+  this script drove `probe`, which is read-only and never calls the helper: a module whose tests exercise only the
+  half that reads is as dangerous as one with no tests, because it looks covered.  `TestThePrivilegedRungsActuallyRun
+  TheirCommands` now runs the script with `apt-manage`, `apt-get` and `sudo` replaced by recorder stubs on `PATH` and
+  asserts the argv each would receive - and fails against the old script with the box's own message.
+
 ### What has to restart, and what proves it (wired 2026-12-29)
 
 Asked to make the hub aware of *"what programs need a reboot after install to be available and which don't"*.  It

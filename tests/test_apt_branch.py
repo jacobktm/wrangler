@@ -19,7 +19,9 @@ Everything measured here was read from the lab box or from the tool installed on
 """
 from __future__ import annotations
 
+import os
 import pathlib
+import subprocess
 
 from hub import builds, config, store
 
@@ -204,3 +206,85 @@ class TestTheProbeRecordKeepsAbsencesApartFromGaps:
     def test_a_box_without_apt_manage_says_so_and_the_record_keeps_it(self):
         record = store.parse_branch_probe("CODENAME jammy\nAPT-MANAGE missing\nSOURCE none\nPIN none\n")
         assert record["apt_manage"] is None
+
+
+class TestThePrivilegedRungsActuallyRunTheirCommands:
+    """The rung that had never run: `as_root` ate the first word of every command.
+
+    Found by using it, on the 24.04 lab box, 2027-01-02, while trying to put a campaign's candidate build on the
+    machine.  `apt_branch.sh add testing-cosmic-settings-pr2333 --packages cosmic-settings` answered:
+
+        CMD apt-manage: add -y popdev:testing-cosmic-settings-pr2333
+        /home/system76/gui-testing/scripts/apt_branch.sh: line 112: add: command not found
+        ADD-REFUSED popdev:testing-cosmic-settings-pr2333 (rc=127). Nothing else was changed.
+
+    `as_root` took its first argument as a label for the line it prints and ran the rest, so `as_root apt-manage add
+    -y …` ran `add`, `as_root apt-get update` ran `update`, and the install and remove were broken the same way.  The
+    probe subcommand never calls `as_root`, which is why every pin of this script passed: the read-only half was
+    tested and the half that changes a machine was not.
+
+    These pins run the script with `apt-manage`, `apt-get` and `sudo` replaced by recorder stubs on `PATH`, so the
+    argv each real command would receive is what is asserted.  `add` and `install` cannot be driven this way - the
+    script checks for `/usr/lib/python3/dist-packages/repolib/shortcuts/popdev.py`, a distro path that does not exist
+    here - so they are covered by the last pin, which checks the helper's shape instead.
+    """
+
+    @staticmethod
+    def stubs(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+        bin_dir = root / "stub-bin"
+        bin_dir.mkdir()
+        calls = root / "calls.txt"
+        bodies = {
+            "apt-manage": 'echo "apt-manage $*" >> "$GUI_TESTING_CALLS"\n'
+                          'if [[ "$1" == "list" ]]; then echo popdev-testing-cosmic-settings-pr2333; fi\n'
+                          'exit 0\n',
+            "apt-get": 'echo "apt-get $*" >> "$GUI_TESTING_CALLS"\n'
+                       'exit 0\n',
+            # The script probes `sudo -n true` to decide whether a passphrase is needed; the stub says yes so no
+            # password path is taken, then runs the command itself so the recorder below it sees the argv.
+            "sudo": 'if [[ "$1" == "-n" && "$2" == "true" ]]; then exit 0; fi\n'
+                    'args=("$@"); [[ "${args[0]}" == "-n" ]] && args=("${args[@]:1}")\n'
+                    'exec "${args[@]}"\n',
+        }
+        for name, body in bodies.items():
+            path = bin_dir / name
+            path.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+            path.chmod(0o755)
+        return bin_dir, calls
+
+    def run(self, tmp_path, *args: str) -> tuple[subprocess.CompletedProcess, list[str]]:
+        bin_dir, calls = self.stubs(pathlib.Path(tmp_path))
+        env = dict(os.environ, PATH=os.pathsep.join([str(bin_dir), os.environ["PATH"]]),
+                   ALLOW_DEV="1", GUI_TESTING_CALLS=str(calls))
+        done = subprocess.run(["bash", str(ROOT / "scripts" / "apt_branch.sh"), *args], env=env, input="",
+                              capture_output=True, text=True, timeout=180)
+        lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+        return done, lines
+
+    def test_removing_a_branch_removes_the_source_and_then_refreshes_the_lists(self, tmp_path):
+        done, calls = self.run(tmp_path, "remove", "testing-cosmic-settings-pr2333")
+        assert "command not found" not in done.stdout + done.stderr, \
+            f"the first word of the command was eaten again: {done.stdout[-400:]}{done.stderr[-300:]}"
+        assert "apt-manage remove -y popdev-testing-cosmic-settings-pr2333" in calls, calls
+        assert "apt-get update" in calls, f"repolib took the pin file with the source; the lists still need it: {calls}"
+        assert "REMOVED popdev-testing-cosmic-settings-pr2333" in done.stdout, done.stdout[-400:]
+        assert "CMD: apt-manage remove -y popdev-testing-cosmic-settings-pr2333" in done.stdout, \
+            "the record has to show the whole command a person would run by hand"
+
+    def test_upgrading_refreshes_the_lists_before_the_upgrade(self, tmp_path):
+        done, calls = self.run(tmp_path, "upgrade")
+        assert "command not found" not in done.stdout + done.stderr, done.stderr[-300:]
+        assert "apt-get update" in calls and "apt-get full-upgrade -y" in calls, calls
+        assert calls.index("apt-get update") < calls.index("apt-get full-upgrade -y"), \
+            f"the branch is pinned above the archive, so the order is the point: {calls}"
+
+    def test_the_helper_no_treats_its_first_argument_as_a_label(self):
+        """Covers `add` and `install`, which need a distro path this machine does not have."""
+        text = (ROOT / "scripts" / "apt_branch.sh").read_text()
+        body = text.split("as_root()", 1)[1].split("\n}", 1)[0]
+        assert 'local label=' not in body and '"$1"; shift' not in body, \
+            "as_root took its first argument as a label, which silently removed the command from every call"
+        assert '"$@"' in body and '"${SUDO[@]}" "$@"' in body, body[:300]
+        for call_site in ("as_root apt-manage add", "as_root apt-get update", "as_root apt-manage remove",
+                          "as_root env DEBIAN_FRONTEND=noninteractive apt-get install"):
+            assert call_site in text, f"{call_site!r} is how a rung states the command it runs"
