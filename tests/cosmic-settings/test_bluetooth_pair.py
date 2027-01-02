@@ -190,19 +190,27 @@ def test_pairing_from_the_page_bonds_both_sides_of_the_link(settings, peer):
 
     outcome: dict = {}
 
-    def attempt(x: int, y: int) -> bool:
+    def attempt(x: int, y: int) -> tuple[bool, dict]:
+        """`harness.gui.locate`'s contract: perform the action and report `(ok, detail)`.
+
+        This used to return a bare bool, which is the mistake the locator now names as `harness_fault` instead of
+        crashing on; the item here would otherwise have ended as a gap named after this file's typo.
+        """
         peer_mac = visible["peer_mac"]
         deadline = time.monotonic() + 20
+        seen: dict = {}
         while time.monotonic() < deadline:
             props = _info(peer_mac)
-            if _yes(props, "paired"):
+            seen = {"paired": _yes(props, "paired"), "connected": _yes(props, "connected")}
+            if seen["paired"]:
                 outcome["box"] = {"paired": True}
                 both = peer_state(cfg) or {}
                 mine = (both.get("devices") or {}).get(box["mac"], {})
                 outcome["peer"] = mine
-                return True
+                return True, {"paired": True, "attempts_after_aim": seen}
             time.sleep(2)
-        return False
+        return False, {"paired": False, "last_witness": seen,
+                       "note": "the adapter never reported paired within 20s of this aim"}
 
     found = locate(frame, getattr(shot, "path", shot), PAIR_PROMPT, region=region, verify=attempt,
                    artifacts=settings.artifacts, item_id=ITEM, step="pair",
@@ -210,10 +218,11 @@ def test_pairing_from_the_page_bonds_both_sides_of_the_link(settings, peer):
     peer_after = (peer_state(cfg) or {}).get("devices", {}).get(box["mac"], {})
     settings.artifacts.record_item(
         ITEM, status="info",
-        summary=f"pair attempt outcome: located={found is not None}, box={outcome.get('box')}, "
-                f"peer-sees-box={peer_after}")
-    if found is None:
-        pytest.skip("no Pair button could be aimed on the row: locator gap, never a product claim")
+        summary=f"pair attempt outcome: aimed={bool(found.get('aim'))}, source={found.get('source')}, "
+                f"box={outcome.get('box')}, peer-sees-box={peer_after}")
+    if not found.get("aim"):
+        pytest.skip(f"no Pair button could be aimed on the row: locator gap, never a product claim "
+                    f"(locator said: {found.get('note')})")
 
     box_props = _info(visible["peer_mac"])
     assert _yes(box_props, "paired"), (

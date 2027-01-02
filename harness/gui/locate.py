@@ -333,6 +333,34 @@ def locate(
         box = candidate["box"]
         return any(box[0] < spot[2] and box[0] + box[2] > spot[0] for spot in excluded)
 
+    def run_verify(x: int, y: int) -> tuple[bool, dict[str, Any], str]:
+        """Ask the caller's `verify`, and name it out loud when the caller broke the contract.
+
+        Measured 2027-01-02, run `20270102T003052Z-27c654` on the 24.04 box: `test_display_overlap_gap`'s `attempt`
+        returned a bare bool, and the unpacking here raised `TypeError: cannot unpack non-iterable bool object` - which
+        was filed as an item failure on a candidate build.  A broken `verify` is a fault in this project's code, and
+        two things were wrong with letting it raise: the run record called it a result about the page, and the item
+        that followed it in the same test had already performed a drag whose evidence was thrown away with the
+        exception.
+
+        So a malformed answer is recorded instead of raised: the aim is not accepted, the round keeps what the caller
+        actually returned, and the returned record carries `harness_fault` so the caller can tell "this project's
+        locator is wrong" from "the control could not be aimed".  Retrying is deliberately skipped: the same broken
+        callback would answer the same way in every round, and three model calls spent to re-discover a typo is a
+        worse record, not a better one.
+        """
+        raw = verify(int(x), int(y))
+        if not isinstance(raw, (tuple, list)) or len(raw) != 2:
+            shape = (f"{type(raw).__name__}" if not isinstance(raw, (tuple, list))
+                     else f"{type(raw).__name__} of {len(raw)} item(s)")
+            fault = (f"the verify callback returned {shape}, not the (ok, detail) pair this locator is called with")
+            return False, {"reply": repr(raw)[:300], "harness_fault": fault}, fault
+        ok, detail = raw
+        if not isinstance(detail, dict):
+            # A reason that is not a mapping still gets kept; it is the detail, not the verdict.
+            detail = {"detail": str(detail)[:300]}
+        return bool(ok), detail, ""
+
     for attempt in range(max_rounds):
         candidates, sheet = region_candidates(
             frame, region, scratch_tag=f"{step}-r{attempt}")
@@ -405,10 +433,17 @@ def locate(
                         record["anchor_ocr"] = f"none of {anchors} was readable in the region"
 
         for source, candidate in ordered:
-            ok, detail = verify(int(candidate["x"]), int(candidate["y"]))
+            ok, detail, fault = run_verify(candidate["x"], candidate["y"])
             record["aim"] = [int(candidate["x"]), int(candidate["y"])]
             record["source"] = source
             record["verify"] = {"ok": ok, **detail}
+            if fault:
+                return {"aim": None, "source": source, "rounds": rounds, "model_calls": model_calls,
+                        "candidates": [{"id": item["id"], "x": item["x"], "y": item["y"]}
+                                       for item in candidates],
+                        "harness_fault": fault,
+                        "note": fault + " - this is a fault in the code that called the locator, not a statement "
+                                        "about the page or the control"}
             if ok:
                 return {"aim": record["aim"], "source": source, "rounds": rounds,
                         "model_calls": model_calls,
@@ -432,9 +467,16 @@ def locate(
             # Spend the caller's proven points before the last model call: they are free, and one of them
             # succeeding means the model never had to be asked again.
             for note, x, y in list(fallback):
-                ok, detail = verify(int(x), int(y))
+                ok, detail, fault = run_verify(x, y)
                 rounds.append({"round": attempt, "fallback": note, "aim": [int(x), int(y)],
                                "source": "fallback", "verify": {"ok": ok, **detail}})
+                if fault:
+                    return {"aim": None, "source": "fallback", "rounds": rounds, "model_calls": model_calls,
+                            "candidates": [{"id": item["id"], "x": item["x"], "y": item["y"]}
+                                           for item in candidates],
+                            "harness_fault": fault,
+                            "note": fault + " - this is a fault in the code that called the locator, not a statement "
+                                            "about the page or the control"}
                 if ok:
                     return {"aim": [int(x), int(y)], "source": f"fallback:{note}", "rounds": rounds,
                             "model_calls": model_calls,

@@ -79,6 +79,28 @@ scored by **the effect of its click near the aim**, never by IoU against a box: 
 `~/ui_detect_eval` (RESULTS.md #18), two picks that named the wrong id landed 82 px and 27 px away *on the
 same control* - a hit for clicking, a miss for IoU.
 
+**A caller that returns something else is this project's fault, and is recorded as such** (measured 2027-01-02,
+run `20270102T003052Z-27c654` on the 24.04 box, campaign candidate build).  Two test files passed a `verify` that
+returned a bare bool, and the unpacking inside `locate` raised:
+
+    tests/cosmic-settings/test_display_overlap_gap.py::test_dragging_one_tile_onto_another_does_not_stack_the_outputs
+        TypeError: cannot unpack non-iterable bool object
+
+which reached the run record as a result about the Displays page.  Both call sites are fixed, and `locate` no longer
+raises on a malformed answer: the aim is refused, the round keeps the raw reply, and the returned record carries
+`harness_fault` beside `note` so a caller can tell "this project's locator is wrong" from "the control could not be
+aimed".  It does not retry - the same broken callback answers the same way every round, and paying for three model
+calls to re-discover a typo is a worse record, not a better one.
+
+The same two files had a second mistake, which is why `harness_fault` has to be a field and not just a sentence.
+`locate` is documented never to raise and answers a failed search with `{"aim": None, "note": …}`; both files guarded
+with `if found is None:`, a condition that can never be true.  In `test_display_overlap_gap` the fall-through then
+asserted `outcome.get("after_class") != "OVERLAP"` against an **empty** outcome - a passing item with no drag in it.
+The guards now read `found.get("aim")`, and the skip message quotes the locator's own note.  Pinned in
+`tests/test_verify_contract.py` (8 pins, driven offline with segmentation and OCR replaced; 5 of them fail against the
+previous `locate.py`, and one of them fails with the box's exact `TypeError`).  What those pins cannot prove is the
+other half: that the two fixed callbacks aim correctly on a real page - that needs a desktop, and is a lab run.
+
 ### Screenshots (`harness.screenshots`)
 
 ```python

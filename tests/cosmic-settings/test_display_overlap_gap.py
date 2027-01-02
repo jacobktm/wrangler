@@ -124,13 +124,23 @@ def test_dragging_one_tile_onto_another_does_not_stack_the_outputs(settings, san
         if after["class"] != "CONTIGUOUS":
             set_positions(start)   # witness first, then restore - the next start must be clean
             outcome["restored"] = layout_report_boxes()["class"]
-        return positions() != start or after["class"] != "CONTIGUOUS"
+        return positions() != start or after["class"] != "CONTIGUOUS", {
+            "drag": record, "before": start, "after_boxes": after["outputs"],
+            "after_class": after["class"], "overlap_px": after["overlap_px"],
+            "note": ("the drag moved something or left the arrangement non-contiguous"
+                     if positions() != start or after["class"] != "CONTIGUOUS"
+                     else "the drag was refused and the arrangement stayed contiguous")}
 
     found = locate(frame, getattr(shot, "path", shot), TILE_PROMPT, region=band, verify=attempt,
                    artifacts=settings.artifacts, item_id=ITEM, step="stack-drag",
                    extra_context=TILE_CONTEXT)
-    if found is None:
-        pytest.skip("no tile could be aimed: a locator gap, never a statement about the page")
+    if not found.get("aim"):
+        # Said with the locator's own sentence, because the two gaps are different and only one of them is about
+        # the page: `locate` now reports a caller that broke its contract as `harness_fault`, and folding that into
+        # "could not be aimed" would blame the Displays page for a mistake in this file.  Measured 2027-01-02, run
+        # 20270102T003052Z-27c654: this callback returned a bare bool, and the item's recorded failure was
+        # `TypeError: cannot unpack non-iterable bool object` on a candidate build.
+        pytest.skip(f"no tile could be aimed (locator gap, never a statement about the page): {found.get('note')}")
 
     assert outcome.get("after_class") != "OVERLAP", (
         f"the Displays page accepted a tile stacked on another: {outcome}")
