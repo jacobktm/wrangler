@@ -206,6 +206,61 @@ def pick_band_reading(readings: list[dict[str, Any]]) -> dict[str, Any] | None:
     return best
 
 
+#: What a sidebar region has to hold before "the label was not readable" is the honest sentence about it.
+#:
+#: Measured 2027-01-02, run `20270102T003052Z-27c654` on the 24.04 box: two `Power & battery` items failed with
+#:
+#:     words_in_sidebar: ['Pa', '—', 'VE', '.', '.', '.']
+#:
+#: which is not a sidebar with a label this matcher missed - it is a region holding **no words at all**, the short
+#: low-confidence fragments OCR emits from icon shapes.  An icon-only (narrow) sidebar and a crop that landed beside
+#: the labels look exactly like that, and both are locator conditions; "the label is not readable" reads like a claim
+#: about the page.  A region counts as holding real text when at least one entry is both long enough to be a word and
+#: read with enough confidence to be believed - the two conditions together, because a 5-character garble at 0.31 is
+#: as much of a gap as six one-character ones, and a 2-character token at 0.9 is a real read of something short.
+MIN_LEGIBLE_WORD_LEN = 5
+MIN_LEGIBLE_CONFIDENCE = 0.6
+
+
+def sidebar_reading(words: Sequence[Any]) -> dict[str, Any]:
+    """What the sidebar region actually contained, in words - before anything concludes about the label.
+
+    Three kinds, because the remedy differs:
+
+    * `empty` - OCR found nothing in the region: the crop is wrong, or the window is not where the window list said.
+    * `no-legible-words` - it found marks, none of them a word anyone would believe: an icon-rail sidebar (the pane
+      was narrowed) or a crop that grazed the labels' edges.  Widening the window, or reading the sidebar's own
+      geometry, is the next step; re-asking the same crop is not.
+    * `legible-but-unmatched` - there is real text in there and it is not this label: the label was renamed
+      upstream, the page list is wrong, or the phrase matcher is the thing at fault.
+
+    Nothing here decides whether the control exists.  It only stops one locator condition from being recorded as
+    another.
+    """
+    entries = list(words)
+    texts = [str(getattr(entry, "word", "") or "").strip() for entry in entries]
+    confidences = [float(getattr(entry, "conf", 0.0) or 0.0) for entry in entries]
+    longest = max((len(text) for text in texts), default=0)
+    best = max(confidences, default=0.0)
+    legible = any(len(text) >= MIN_LEGIBLE_WORD_LEN and conf >= MIN_LEGIBLE_CONFIDENCE
+                  for text, conf in zip(texts, confidences))
+    if not texts:
+        kind = "empty"
+        note = ("nothing at all was readable in the sidebar region, so the crop or the window geometry is the thing "
+                "to check - this says nothing about whether the page has the label")
+    elif not legible:
+        kind = "no-legible-words"
+        note = (f"the sidebar region held {len(texts)} mark(s), none of them a word this project would believe "
+                f"(longest {longest} char(s), best confidence {round(best, 2)}), which is what an icon-only sidebar "
+                "or a crop beside the labels looks like - not evidence that the label is absent")
+    else:
+        kind = "legible-but-unmatched"
+        note = ("the region holds readable text that is not this label: a renamed label, a wrong page list, or "
+                "this matcher")
+    return {"kind": kind, "words": len(texts), "longest_word": longest,
+            "best_confidence": round(best, 3), "sample": [text for text in texts][:12], "note": note}
+
+
 class CosmicSettingsWorkflow(Workflow):
     """Drives one COSMIC Settings window and records what each step did."""
 
@@ -873,12 +928,16 @@ class CosmicSettingsWorkflow(Workflow):
             return WorkflowResult(False, item_id, str(error))
         lines = find_phrase(found, label, region=sidebar)
         if not lines:
+            reading = sidebar_reading(found)
             report = {"page": page, "label": label, "located": False,
                       "words_in_sidebar": [item.word for item in found][:40],
-                      "note": "the sidebar label was not readable; nothing was clicked"}
+                      "sidebar_region": [int(v) for v in sidebar],
+                      "sidebar_reading": reading,
+                      "note": f"the sidebar label was not readable; nothing was clicked - {reading['note']}"}
             if self.artifacts is not None:
                 self.artifacts.save_detection(item_id, "detect", report, step="navigate")
-            return WorkflowResult(False, item_id, f"sidebar label {label!r} not readable", report)
+            return WorkflowResult(False, item_id, f"sidebar label {label!r} not readable ({reading['kind']})",
+                                  report)
 
         box = lines[0]["first"].box
         aim = control_aim(box)
