@@ -719,6 +719,16 @@ can show both the release version and the version to test."*  And the correction
 
 Everything about the mechanism was read off the lab box and the tool installed on it, not from documentation:
 
+* **the box is asked before it is changed** (wired 2027-01-02, after the issue #11 audit found the call unwired).  The
+  same script has a read-only first step, `apt_branch.sh probe`, and `enable_branch` now runs it before the
+  `full-upgrade` rung that reboots the machine: is `apt-manage` installed, does that build know `popdev:`, does its
+  `add` take the terse flag, which branch sources and pins are already configured, and does the declared branch's
+  archive publish this box's release.  Three refusals come out of that answer with nothing changed on the box - no
+  `apt-manage` (rc 13, quoting `builds.branch_hint`'s lines and the box's own release), no archive for this release
+  (rc 12, "ask for this side as a version instead"), and no `apt_branch.sh` on the box at all (rc 127, a deploy fact).
+  The step list marks the probe `read_only: true`, because a page that prints "probe", "full-upgrade", "branch install"
+  alike teaches a reader that asking is a mutation;
+
 * `apt-manage` is `repolib` 2.2.2 (`python3-repolib`), and `popdev:<branch>` is its own shortcut: URI
   `http://apt.pop-os.org/staging/<branch>`, Suites = the box's codename (`resolute` on the 26.04 box), Components
   `main`, and it writes a pin file `/etc/apt/preferences.d/pop-os-staging-<branch>` with `Pin-Priority: 1002` for
