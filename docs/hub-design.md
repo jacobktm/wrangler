@@ -588,6 +588,38 @@ difference).  The controls are pinned beside the refusals: a box on the side's o
 session is *not* put in the honesty table, and the unattributed tick does not let a *mismatched* build through.
 
 
+### A campaign can rebuild its failures from its own job records (measured 2027-01-02)
+
+Wiring `record_failure` fixed the future and left the past: the hub had already run six jobs for the lab's campaign and
+every one of them ended before the deploy, so the campaign still reads `failed_runs: 0` beside four `failed` jobs, one
+`abandoned` one, and one `done` job whose `run_id` is `null` and whose note says "build switch failed".  The page's new
+failure banner, its "waiting on a retry or a decision" note and its `error` state were correct and unreachable, for the
+same reason as before - the fact was never written down.
+
+The job records are the only remaining witness, so `campaigns.missing_failures` asks them the question ("which of this
+campaign's jobs ended with no run and are not in this record?") and `backfill_failures` writes the answer, under four
+limits, each of them pinned:
+
+* a job that produced a run is **not** a failure - it has a run to join, whatever its state says;
+* a job that has not ended (`queued`, `running`) is not a failure either - that is a run still coming;
+* the test is the **run**, not the word in the state column.  That `done` job with no run under it is the shape
+  `record_job_outcome`'s predecessor produced, before this repo fixed it on 2027-01-01, and a repair that trusted
+  vocabulary rather than facts would leave the campaign waiting on a run nobody will start;
+* a failure the live path already recorded is not added twice, and the repair is safe to press twice.
+* every row it writes carries `rebuilt`, in words - "written into this campaign on this date from the job record,
+  because the hub that ran the job did not yet tell campaigns about failed collections" - printed beside the failure on
+  the campaign page, and the reason is the job's own `note` plus its own state, never an explanation of our own.
+
+It is offered, not performed: the campaign page shows the offer only while `missing_failures` is non-empty, because
+adding rows to a record is a change and a page load is a reading.  After it, that campaign reads as what it was -
+a campaign that failed five times and is waiting on a retry or a decision.
+
+Pinned in `tests/test_campaign_join.py`: 8 pins in `TestACampaignCanRebuildItsFailuresFromItsJobs`; the 6 that need the
+record layer fail with it reverted, and the two about jobs still in flight pass either way because they hold the rule
+that a run which has not finished is not a failure.  The control is the campaign with no such jobs: nothing is added,
+and its failure list stays empty - the pin that stops the rest from passing because a repair became a fabrication.
+
+
 ### A campaign holds its failed collections (measured 2027-01-02)
 
 `campaigns.record_failure` — the function that puts a failed collection into the campaign, which section 5.3 asks for

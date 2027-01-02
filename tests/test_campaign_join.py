@@ -54,6 +54,7 @@ import json
 import pytest
 
 from hub import campaigns, manual, worker
+from hub import serve
 from hub import vocabulary as words
 from hub.render import campaign_page, run as run_page
 from hub.store import Store
@@ -525,3 +526,108 @@ class TestTheCallSites:
         assert 'meta["campaign_join"] = join_campaign(' in source, source
         assert source.count("store.save_run(") == 2, \
             "the record is written before the join and again after it, so the answer is on disk either way"
+
+
+class TestACampaignCanRebuildItsFailuresFromItsJobs:
+    """The failures that happened before the hub was taught to record them.
+
+    `record_failure` gained its caller today, so every failed collection this hub already ran is missing from its
+    campaign.  Measured on the live hub at `b40f429`: the campaign's six jobs read 5 failed / 1 abandoned and its
+    `failed_runs` is still 0, because all six ended before the deploy.  The job records are the only remaining witness,
+    and a repair that reads them must not become a machine for inventing failures: these pins hold that it adds only
+    what a job says, adds it once, labels it as rebuilt, and leaves a campaign with no such jobs untouched.
+    """
+
+    def failed_jobs(self, store: Store) -> list[dict]:
+        for n, (state, note) in enumerate((("failed", "the launch reported nothing"),
+                                           ("failed", ""),
+                                           ("abandoned", "the hub restarted while this job was running"))):
+            job = {**asked(), "id": f"job-repair-{n}", "state": state}
+            if note:
+                job["note"] = note
+            store.create_job(job)
+        return store.jobs()
+
+    def test_the_campaign_asks_its_own_jobs_what_it_does_not_know(self, tmp_path):
+        store = campaign_store(tmp_path)
+        self.failed_jobs(store)
+        missing = campaigns.missing_failures(store, IDENT)
+        assert len(missing) == 3, missing
+        assert all(entry["job_id"] and entry["host"] == HOST for entry in missing), missing
+        assert any(entry["reason"] == "the launch reported nothing" for entry in missing), missing
+        assert any(entry["state"] == "abandoned" for entry in missing), missing
+
+    def test_a_job_that_produced_a_run_is_not_read_as_a_failure(self, tmp_path):
+        store = campaign_store(tmp_path)
+        self.failed_jobs(store)
+        store.create_job({**asked(), "id": "job-repair-run", "state": "failed", "run_id": RUN})
+        assert len(campaigns.missing_failures(store, IDENT)) == 3, "a failed job with a run has a run to join, not a failure"
+
+    def test_the_repair_writes_the_failure_once_and_labels_its_own_provenance(self, tmp_path):
+        store = campaign_store(tmp_path)
+        self.failed_jobs(store)
+        outcome = campaigns.backfill_failures(store, IDENT)
+        assert outcome["added"] == 3 and outcome["ok"], outcome
+        record = store.campaign(IDENT)
+        assert len(record["failed_runs"]) == 3, record["failed_runs"]
+        assert all(failure.get("rebuilt") for failure in record["failed_runs"]), \
+            "a failure the hub rebuilt from a record has to say so, next to the failure"
+        assert all("ended `" in failure["reason"] for failure in record["failed_runs"]), \
+            "the job's own state belongs in the reason, not in an invented explanation"
+        campaigns.backfill_failures(store, IDENT)
+        assert len(store.campaign(IDENT)["failed_runs"]) == 3, "the repair has to be safe to press twice"
+        assert any("rebuilt into this campaign" in event["text"] for event in record["events"]), record["events"]
+
+    def test_the_campaign_page_then_reads_as_a_campaign_with_a_failure(self, tmp_path):
+        """The point of the repair: an empty campaign and a campaign that failed three times are different facts."""
+        store = campaign_store(tmp_path)
+        self.failed_jobs(store)
+        before = campaigns.campaign_comparison(store, IDENT, MANIFEST)
+        assert not before["failures"] and before["missing_failures"], before["missing_failures"]
+        campaigns.backfill_failures(store, IDENT)
+        after = campaigns.campaign_comparison(store, IDENT, MANIFEST)
+        assert len(after["failures"]) == 3, after["failures"]
+        assert not after["missing_failures"], "offered once, and gone once done"
+        assert after["state"] == words.CAMPAIGN_ERROR, after["state"]
+        assert "waiting on a retry or a decision" in after["status_note"], after["status_note"]
+
+    def test_a_campaign_with_no_such_jobs_adds_nothing(self, tmp_path):
+        """The control: without it, the three pins above could pass because the repair added failures to everything."""
+        store = campaign_store(tmp_path)
+        assert campaigns.missing_failures(store, IDENT) == []
+        outcome = campaigns.backfill_failures(store, IDENT)
+        assert outcome["added"] == 0, outcome
+        assert store.campaign(IDENT)["failed_runs"] == [], store.campaign(IDENT)["failed_runs"]
+
+    def test_a_job_the_old_hub_called_done_with_no_run_under_it_is_still_no_run(self, tmp_path):
+        """The rule is about the run, not about the word in the state column.
+
+        `record_job_outcome`'s predecessor wrote `state="done"` whatever happened, and that is how the live campaign's
+        oldest job reads: `done`, `run_id: null`, note "build switch failed".  A repair that trusted the word would
+        leave that campaign holding a run nobody will start.
+        """
+        store = campaign_store(tmp_path)
+        store.create_job({**asked(), "id": "job-repair-old-done", "state": "done"})
+        missing = campaigns.missing_failures(store, IDENT)
+        assert len(missing) == 1 and missing[0]["state"] == "done", missing
+        outcome = campaigns.backfill_failures(store, IDENT)
+        assert outcome["added"] == 1, outcome
+        assert "ended `done`" in store.campaign(IDENT)["failed_runs"][0]["reason"], \
+            store.campaign(IDENT)["failed_runs"][0]["reason"]
+
+    def test_a_job_still_queued_is_not_read_as_a_failure(self, tmp_path):
+        """The other half of the same rule: a run that has not finished yet is not a run that is not coming."""
+        store = campaign_store(tmp_path)
+        store.create_job({**asked(), "id": "job-repair-queued", "state": "queued"})
+        store.create_job({**asked(), "id": "job-repair-running", "state": "running"})
+        assert campaigns.missing_failures(store, IDENT) == []
+
+    def test_a_failure_recorded_by_the_live_path_is_not_duplicated_by_the_repair(self, tmp_path):
+        store = campaign_store(tmp_path)
+        job = {**asked(), "id": "job-repair-live", "state": "failed"}
+        store.create_job(job)
+        serve.record_campaign_failure(store, job, "the run produced no bundle")
+        assert len(store.campaign(IDENT)["failed_runs"]) == 1, store.campaign(IDENT)["failed_runs"]
+        outcome = campaigns.backfill_failures(store, IDENT)
+        assert outcome["added"] == 0, outcome
+        assert len(store.campaign(IDENT)["failed_runs"]) == 1, "the live record wins; the repair fills holes, not rows"

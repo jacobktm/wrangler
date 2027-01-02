@@ -476,6 +476,69 @@ def record_failure(store: Store, campaign_ident: str, *, host: str, run_id: str 
     return record
 
 
+def missing_failures(store: Store, campaign_ident: str) -> list[dict[str, Any]]:
+    """Jobs this campaign asked for, which ended with no run, that the campaign does not already hold.
+
+    Asked because of a measured gap: `record_failure` had no caller until today, so the failed collections this hub
+    already ran were never written into the campaign.  The job records are the source - they say the state, the box and
+    whether a run came out of them - and this function says only what those records say.  A job that produced a run is
+    not a failure; a failure already in the campaign is not added twice.
+    """
+    record = store.campaign(campaign_ident)
+    if not record.get("id"):
+        return []
+    known = {(str(failure.get("run_id") or ""), str(failure.get("host") or ""))
+             for failure in record.get("failed_runs") or []}
+    missing = []
+    for job in store.jobs():
+        if str(job.get("campaign") or "") != campaign_ident:
+            continue
+        # A job is a failure for this purpose when it ended and no run came out of it, whatever word its state
+        # carries.  Measured at `b40f429`: the campaign's oldest job reads `done` with `run_id: null` and the note
+        # "build switch failed", because `record_job_outcome`'s predecessor wrote `done` unconditionally - a rule this
+        # repo fixed on 2027-01-01, after that record was written.  Reading only the words `failed` and `abandoned`
+        # would be reading the hub's vocabulary rather than the lab's facts, and would leave that campaign waiting on a
+        # run that is not coming.
+        if str(job.get("state") or "") not in ("failed", "abandoned", "recover failed", "done"):
+            continue
+        host, run_id = str(job.get("host") or ""), str(job.get("run_id") or "")
+        if run_id or (run_id, host) in known:
+            continue
+        if any(str(failure.get("run_id") or "") == str(job.get("id") or "")
+               for failure in record.get("failed_runs") or []):
+            continue
+        missing.append({"job_id": str(job.get("id") or ""), "host": host,
+                        "state": str(job.get("state") or ""),
+                        "reason": str(job.get("note") or "") or "the job ended with no run recorded"})
+    return missing
+
+
+def backfill_failures(store: Store, campaign_ident: str) -> dict[str, Any]:
+    """Write those missing failures into the campaign, labelled as rebuilt from the job records.
+
+    Not a silent fix-up.  Each entry carries `rebuilt`, saying that the hub recorded it later, from a job record, rather
+    than watching the collection fail - the campaign page prints that beside the failure, because a person deciding
+    whether to clear a failure should know how the hub came to know about it.  Nothing here is invented: the reason is
+    the job's own note, and a job that produced a run is not a failure at all.
+    """
+    found = missing_failures(store, campaign_ident)
+    if not found:
+        return {"ok": True, "added": 0, "campaign": store.campaign(campaign_ident)}
+    record = store.campaign(campaign_ident)
+    for job_failure in found:
+        record.setdefault("failed_runs", []).append(
+            {"host": job_failure["host"], "run_id": job_failure["job_id"],
+             "reason": f"{job_failure['reason']} (the job ended `{job_failure['state']}`)",
+             "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+             "rebuilt": "written into this campaign on this date from the job record, because the hub that ran the job "
+                        "did not yet tell campaigns about failed collections"})
+    record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                             "text": f"{len(found)} earlier failed collection(s) were rebuilt into this campaign from "
+                                     "its job records"})
+    store.save_campaign(record)
+    return {"ok": True, "added": len(found), "campaign": store.campaign(campaign_ident)}
+
+
 def clear_failure(store: Store, campaign_ident: str, *, host: str) -> dict[str, Any]:
     """End a box's open collection failures by decision, for the case where no superseding run is coming.
 
@@ -649,11 +712,13 @@ def campaign_comparison(store: Store, campaign_ident: str, manifest: dict[str, A
         note = "one side is not measured yet, so nothing on it is comparable"
     elif not result["rows"]:
         note = result["reason"]
+    found_missing = missing_failures(store, campaign_ident)
     return {**chosen, "id": campaign_ident, "suite": str((chosen.get("campaign") or {}).get("suite") or ""),
             "rows": result["rows"], "headline": result["headline"],
             "reason": result["reason"], "state": state, "baseline_missing": baseline_missing,
             "side_missing": side_missing, "status_note": note, "against": substituted,
-            "unverified_builds": unverified, "against_missing": missing_against}
+            "unverified_builds": unverified, "against_missing": missing_against,
+            "missing_failures": found_missing}
 
 
 def builds_sides() -> tuple[str, ...]:

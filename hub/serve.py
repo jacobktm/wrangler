@@ -286,6 +286,8 @@ class Handler(BaseHTTPRequestHandler):
             self._campaign_reread(parts[1])
         elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "clear-failure":
             self._campaign_clear_failure(parts[1], fields)
+        elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "backfill-failures":
+            self._campaign_backfill_failures(parts[1])
         elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "manual":
             self._session_start(parts[1], fields)
         elif len(parts) == 3 and parts[0] == "sessions" and parts[2] == "record":
@@ -695,6 +697,32 @@ class Handler(BaseHTTPRequestHandler):
             return
         campaigns.clear_failure(self.hub.store, campaign_ident, host=host)
         self._redirect(f"/campaigns/{campaign_ident}")
+
+    def _campaign_backfill_failures(self, campaign_ident: str) -> None:
+        """Write this campaign's own earlier failed jobs into its record, where section 5.3 says they belong.
+
+        Deliberately a person's action rather than something a page load does: it adds rows to a record.  What it can
+        say is bounded by the job records, and every row it writes is labelled as rebuilt, with the job's own note as
+        its reason - the hub did not watch these collections fail, and a later reader is entitled to know that.
+        """
+        outcome = campaigns.backfill_failures(self.hub.store, campaign_ident)
+        record = self.hub.store.campaign(campaign_ident)
+        if not record.get("id"):
+            self._send(404, render.page("campaign not found",
+                                        '<div class=banner>No campaign with that id. <a href="/campaigns">Campaigns</a> '
+                                        "lists what this hub holds.</div>").encode())
+            return
+        self._send(200, render.campaign_page(
+            self.hub.store, campaign_ident, checklists=self.hub.repo / "checklists",
+            notice=(f"{outcome['added']} failed collection(s) were rebuilt into this campaign"
+                    if outcome["added"] else "Nothing was rebuilt",
+                    "Each row carries the job record it came from, the job's own words as its reason, and the sentence "
+                    "'written from the job record, not watched happening'.  The campaign's state may now read as a "
+                    "failure to decide about rather than as an untouched campaign."
+                    if outcome["added"] else
+                    "This campaign has no job record that ended with no run and is missing from its own failure list. "
+                    "A job that produced a run is not a failure, and a failure already recorded is not added twice."))
+            .encode())
 
     def _campaign_baseline(self, campaign_ident: str, fields: dict[str, str]) -> None:
         """Pick which run a campaign is measured against, or say why that run cannot be the baseline.

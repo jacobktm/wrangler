@@ -628,7 +628,9 @@ def campaign_page(store: Store, ident: str, *, checklists: Path | None = None, a
                            ))
         body.append(table(["box", "reason", "when", "the decision half"],
                           [[esc(str(failure.get("host") or "")), esc(str(failure.get("reason") or "")),
-                            _when(failure.get("at")),
+                            _when(failure.get("at"))
+                            + (f'<br><span class=note>{esc(str(failure["rebuilt"]))}</span>'
+                               if failure.get("rebuilt") else ""),
                             '<form method=post action="/campaigns/'
                             f'{esc(str(answer.get("id") or ""))}/clear-failure">'
                             f'<input type=hidden name=host value="{esc(str(failure.get("host") or ""))}">'
@@ -642,6 +644,17 @@ def campaign_page(store: Store, ident: str, *, checklists: Path | None = None, a
         body.append('<p class=note>Clearing a failure is a decision, not a result: it says this campaign is not going '
                     'to be held open for a run that is not coming. It does not say the box passed, and the failure '
                     'stays in the activity log below with its reason and the date it was ended.</p>')
+    if answer.get("missing_failures"):
+        # The hub ran jobs for this campaign that ended with no run, and this record does not know about them, because
+        # they happened before the hub was taught to tell campaigns about failed collections.  Offered, not done while
+        # rendering: writing rows into a record is a change, and a page load is a reading.
+        body.append(f'<form method=post action="/campaigns/{esc(str(answer.get("id") or ""))}/backfill-failures">'
+                    f'<button type=submit>Write the {len(answer["missing_failures"])} failed job(s) this hub already '
+                    "ran into this campaign</button>"
+                    "<p class=note>These are this campaign's own job records that ended with no run and were never "
+                    "written here, because the hub that ran them did not yet tell campaigns about failed collections. "
+                    "Each one is labelled as rebuilt from a job record, and its reason is the job's own words - "
+                    "nothing is invented.</p></form>")
 
     headline = answer.get("headline") or {}
     for title, rows in (("Regressions", headline.get("regressions") or []),
