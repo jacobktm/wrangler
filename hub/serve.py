@@ -283,6 +283,8 @@ class Handler(BaseHTTPRequestHandler):
             self._campaign_baseline(parts[1], fields)
         elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "re-read":
             self._campaign_reread(parts[1])
+        elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "clear-failure":
+            self._campaign_clear_failure(parts[1], fields)
         elif len(parts) == 3 and parts[0] == "campaigns" and parts[2] == "manual":
             self._session_start(parts[1], fields)
         elif len(parts) == 3 and parts[0] == "sessions" and parts[2] == "record":
@@ -668,6 +670,31 @@ class Handler(BaseHTTPRequestHandler):
             self.hub.store, campaign_ident, checklists=self.hub.repo / "checklists",
             notice=(title, "; ".join(lines) or str(outcome.get("reason") or ""))).encode())
 
+    def _campaign_clear_failure(self, campaign_ident: str, fields: dict[str, str]) -> None:
+        """End one box's open collection failure on this campaign, as the decision the campaign note promises.
+
+        Kept small on purpose: it changes one field of the campaign record and says, in the campaign's own event log,
+        that a person ended it rather than a run.  It is not a verdict and does not touch the runs, the boxes or the
+        comparison, which is why it redirects instead of rendering a notice - there is no refusal here to explain
+        beyond "no such campaign", and that page says so itself.
+        """
+        host = (fields.get("host") or "").strip()
+        record = self.hub.store.campaign(campaign_ident)
+        if not record.get("id"):
+            self._send(404, render.page("campaign not found",
+                                        '<div class=banner>No campaign with that id. <a href="/campaigns">Campaigns</a> '
+                                        "lists what this hub holds.</div>").encode())
+            return
+        if not host:
+            self._send(400, render.campaign_page(
+                self.hub.store, campaign_ident, checklists=self.hub.repo / "checklists",
+                notice=("Nothing was cleared", "the form arrived without a box, and guessing which box a collection "
+                        "failure belongs to would end the wrong one"))
+                .encode())
+            return
+        campaigns.clear_failure(self.hub.store, campaign_ident, host=host)
+        self._redirect(f"/campaigns/{campaign_ident}")
+
     def _campaign_baseline(self, campaign_ident: str, fields: dict[str, str]) -> None:
         """Pick which run a campaign is measured against, or say why that run cannot be the baseline.
 
@@ -917,9 +944,39 @@ def record_crash_outcome(store: Store, job_id: str, error: BaseException) -> Non
     store.update_job(job_id, state="failed", error=detail, note=(f"{earlier} · " if earlier else "") + note,
                      finished=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                      crash_traceback=box_records.redact(traceback.format_exc(), secret))
+    # A hub-side crash is the campaign's problem too: the run it is waiting for is not coming, and the campaign page
+    # is where a person would learn that.  Said in the campaign's words, with the hub's sentence as the reason.
+    record_campaign_failure(store, record, note)
     # The queue drops the secret in a `finally`, but this function is the one that decides a job is over, and a job
     # that is over has no use for a passphrase - including a crash closed by something other than that loop.
     store.drop_job_secret(job_id)
+
+
+def record_campaign_failure(store: Store, job: dict[str, Any], reason: str) -> dict[str, Any]:
+    """Tell the campaign that waited for this run that the run is not coming.
+
+    Section 5.3 asks for a failed collection to belong to the campaign, not to a job table someone has to go and
+    triage elsewhere, and `campaigns.record_failure` was written for it - but nothing called it, so a campaign whose
+    jobs all failed read as merely empty.  Measured 2027-01-02 on the live hub: six jobs for
+    `testing-cosmic-settings-pr2333`, four of them failed, and `failed_runs: 0`, so the campaign page's
+    "N run(s) failed to collect; the campaign is waiting on a retry or a decision" sentence could never appear and
+    `campaigns.campaign_comparison` never set its `error` state.  An empty campaign and a campaign that has been
+    failing six times are different facts, and the page was showing the first one.
+
+    The campaign's own refusal is kept when it has one (a campaign record that does not exist here answers nothing).
+    """
+    from hub import campaigns
+
+    ident = str(job.get("campaign") or "")
+    if not ident:
+        return {"recorded": False, "reason": "this job was not asked for by a campaign"}
+    record = store.campaign(ident)
+    if not record.get("id"):
+        return {"recorded": False, "campaign": ident, "reason": "no campaign record here to hold the failure"}
+    outcome = campaigns.record_failure(store, ident, host=str(job.get("host") or ""),
+                                       run_id=str(job.get("run_id") or ""), reason=reason)
+    return {"recorded": True, "campaign": ident,
+            "failures": len((outcome or {}).get("failed_runs") or [])}
 
 
 def record_job_outcome(store: Store, job_id: str, meta: dict[str, Any]) -> None:
@@ -952,6 +1009,9 @@ def record_job_outcome(store: Store, job_id: str, meta: dict[str, Any]) -> None:
         earlier = str(record.get("note") or "")
         reason = error or meta_note or earlier or "no bundle came back from this box, so there is nothing here to judge"
         store.update_job(job_id, state="failed", error=reason, note=meta_note or earlier or reason, finished=finished)
+        # The campaign that asked for this run is the place a person looks, so it is told: an empty campaign and a
+        # campaign whose runs keep failing are different facts.
+        record_campaign_failure(store, record, reason)
         store.drop_job_secret(job_id)
         return
     store.update_job(job_id, state="done", run_id=meta.get("run_id"), finished=finished,

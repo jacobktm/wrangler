@@ -509,10 +509,10 @@ fix joined first and no pin noticed: the fixture had already saved the record, s
 record the collect path never builds.  Same blind spot as the missing caller, one level down, and worth writing down -
 a fixture that sets up the state a path is supposed to produce hides exactly the defect that path has.
 
-Pinned in `tests/test_campaign_join.py`: 26 pins.  Seventeen of them came with the join and its ordering (the
+Pinned in `tests/test_campaign_join.py`: 32 pins in that family now.  Seventeen came with the join and its ordering (the
 `tests/test_hub_config.py` precedent for the four that can only be driven by reading the call sites, since the rest need
-a box); nine came with the recovered-run rule below.  Each group fails against the tree before its own change, and the
-refusals carry controls so they cannot pass for the wrong reason.
+a box); nine came with the recovered-run rule below; six came with the failed-collection rule after that.  Each group
+fails against the tree before its own change, and the refusals carry controls so they cannot pass for the wrong reason.
 
 ### What a recovered run can and cannot claim about its build
 
@@ -539,6 +539,37 @@ The asymmetry is deliberate and pinned: a recovered run **does** join the campai
 real evidence about that box, and criterion 10 keeps earlier runs visible) while it **cannot** become the baseline.
 Nine pins in `tests/test_campaign_join.py` hold that, including the controls — a run whose build was answered *before*
 it ran is accepted as a baseline and leaves the campaign settled — so the refusals cannot quietly become vacuous.
+
+
+### A campaign holds its failed collections (measured 2027-01-02)
+
+`campaigns.record_failure` — the function that puts a failed collection into the campaign, which section 5.3 asks for
+("a failed collection used to be a row in a job table the reviewer had to go and triage somewhere else") — had no
+caller in the product either.  Measured on the live hub: six jobs for `testing-cosmic-settings-pr2333`, four of them
+`failed`, and `failed_runs: 0`.  So three things that all read that field were unreachable at once: the campaign page's
+"N run(s) on this campaign failed to collect" banner, its "waiting on a retry or a decision" note, and the `error`
+state the campaigns home sorts to the top.  **A campaign that had been failing six times rendered exactly like a
+campaign nobody had ever started a run for.**
+
+`serve.record_campaign_failure` is now called from both places that decide a job is over without a bundle: the
+normal outcome writer's no-bundle branch, and the worker's own `except` path — a crash in the hub's code is also a run
+that is not coming, and the campaign is where a person would learn that.  A job belonging to no campaign records
+nothing there, which is correct: that absence lives on the job.
+
+The **decision** half of "waiting on a retry or a decision" had no control at all.  `clear_failure` existed with no
+caller, so a campaign whose box has been retired — where no superseding run will ever arrive — was held in `error`
+forever, and `error` is the state the campaigns home puts first.  The campaign page's failure table now has a
+"Clear this failure" action posting to `/campaigns/<id>/clear-failure`, and the campaign's event log records that a
+person ended it rather than a run, because that difference is the whole claim being made.  Clearing says nothing about
+the box: it is not a verdict, and the page says so beside the button.
+
+Three list-building and event-writing duplicates in that area are now one function, `supersede_failures`, which names
+what ended the failure ("a later run on that box" / "a decision on this page, not by a later run").  They had drifted:
+one copy wrote the superseding event, the other did not.
+
+Pinned in `tests/test_campaign_join.py`: 32 pins, of which 6 hold this and 5 fail with the wiring reverted.  The sixth
+(job with no campaign → no campaign failure, job still `failed`) passes either way **on purpose**: it is the control
+that keeps the other five from passing because a refusal became unconditional.
 
 
 ### Closing a gap: the hub may move the box, when the submitter says so

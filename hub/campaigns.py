@@ -363,10 +363,7 @@ def add_candidate(store: Store, campaign_ident: str, *, host: str, run_id: str) 
     record["candidate_runs"].sort(key=lambda run: str(run.get("started") or ""))
     #: A run that arrived ends the campaign's error state for that box: the retry worked, and holding the failure
     #: open after it did would teach a reader to ignore the state.
-    if any(failure.get("host") == host for failure in record.get("failed_runs") or []):
-        record["failed_runs"] = [failure for failure in record["failed_runs"] if failure.get("host") != host]
-        record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                 "text": f"a run on {host} arrived, so its collection failure is superseded"})
+    supersede_failures(record, host, by="a later run on that box")
     record["started"] = record.get("started") or str(brief.get("started") or "") or \
         time.strftime("%Y-%m-%dT%H:%M:%S%z")
     record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -446,6 +443,21 @@ def request_baseline(store: Store, campaign_ident: str) -> dict[str, Any]:
     return record
 
 
+def supersede_failures(record: dict[str, Any], host: str, *, by: str) -> bool:
+    """Drop one box's open collection failures from a campaign record, and say what ended them.
+
+    Shared by `add_candidate` (a run arriving is the proof that a retry worked), `clear_failure` (a person's decision,
+    for the case where no run will ever arrive - a retired box, a suite that will not run there) and any future route
+    that ends one.  Before this the same list comprehension appeared twice, and only one of them recorded the event.
+    """
+    if not [failure for failure in record.get("failed_runs") or [] if failure.get("host") == host]:
+        return False
+    record["failed_runs"] = [failure for failure in record.get("failed_runs") or [] if failure.get("host") != host]
+    record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                             "text": f"the collection failure on {host} was ended by {by}"})
+    return True
+
+
 def record_failure(store: Store, campaign_ident: str, *, host: str, run_id: str = "",
                    reason: str = "") -> dict[str, Any]:
     """A run that failed to collect is a campaign event, with the reason and the box it happened on.
@@ -465,13 +477,16 @@ def record_failure(store: Store, campaign_ident: str, *, host: str, run_id: str 
 
 
 def clear_failure(store: Store, campaign_ident: str, *, host: str) -> dict[str, Any]:
-    """Drop a box's open collection failure, which is what "retried and it worked" means in the record."""
+    """End a box's open collection failures by decision, for the case where no superseding run is coming.
+
+    The campaign page's note says the campaign is "waiting on a retry or a decision", and the retry half was wired:
+    `add_candidate` ends the failures when a run arrives.  The decision half was not - nothing called this, so a
+    campaign whose box has been retired, or whose suite will not run there at all, sits in `error` forever, and
+    `error` is the state the campaigns home sorts to the top.  A person needs a way to say "this is not getting
+    fixed, stop holding the campaign open for it", and the record should show that it was a choice, with a date.
+    """
     record = store.campaign(campaign_ident)
-    remaining = [failure for failure in record.get("failed_runs") or [] if failure.get("host") != host]
-    if len(remaining) != len(record.get("failed_runs") or []):
-        record["events"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                 "text": f"the collection failure on {host} was superseded by a later run"})
-    record["failed_runs"] = remaining
+    supersede_failures(record, host, by="a decision on this page, not by a later run")
     store.save_campaign(record)
     return record
 

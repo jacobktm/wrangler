@@ -626,9 +626,22 @@ def campaign_page(store: Store, ident: str, *, checklists: Path | None = None, a
                            "The hub lost the evidence, which is the hub's problem and not a result about the software. "
                            "Start the run again from the campaign's actions; the failure clears when a run arrives.",
                            ))
-        body.append(table(["box", "reason", "when"],
+        body.append(table(["box", "reason", "when", "the decision half"],
                           [[esc(str(failure.get("host") or "")), esc(str(failure.get("reason") or "")),
-                            _when(failure.get("at"))] for failure in answer["failures"]]))
+                            _when(failure.get("at")),
+                            '<form method=post action="/campaigns/'
+                            f'{esc(str(answer.get("id") or ""))}/clear-failure">'
+                            f'<input type=hidden name=host value="{esc(str(failure.get("host") or ""))}">'
+                            '<button type=submit>Clear this failure</button></form>']
+                           for failure in answer["failures"]]))
+        # "waiting on a retry or a decision" has to mean both halves.  The retry is a link; the decision needs one too,
+        # because a box that will never produce the superseding run - retired, re-imaged, or a suite that does not run
+        # on it - would otherwise hold the campaign in `error` for good, and `error` is what the campaigns home sorts
+        # first.  Clearing is not a verdict about the box: the failure stays in the campaign's activity log, with the
+        # date it was ended.
+        body.append('<p class=note>Clearing a failure is a decision, not a result: it says this campaign is not going '
+                    'to be held open for a run that is not coming. It does not say the box passed, and the failure '
+                    'stays in the activity log below with its reason and the date it was ended.</p>')
 
     headline = answer.get("headline") or {}
     for title, rows in (("Regressions", headline.get("regressions") or []),

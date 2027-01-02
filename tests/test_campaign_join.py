@@ -51,8 +51,11 @@ from __future__ import annotations
 import inspect
 import json
 
+import pytest
+
 from hub import campaigns, manual, worker
-from hub.render import run as run_page
+from hub import vocabulary as words
+from hub.render import campaign_page, run as run_page
 from hub.store import Store
 
 IDENT = "pop-os_cosmic-settings-testing-cosmic-settings-pr2333"
@@ -63,6 +66,13 @@ JOB = "job-20270102T002406Z-cosmic-settings-candidate-1.12.0-1a796a7"
 #: build answer a recovered run is judged against is a version string, not a description.
 BASELINE_VERSION = "1.12.0~1798041764~24.04~93fdf5e"
 CANDIDATE_VERSION = "1.12.0~1798480931~24.04~1a796a7"
+
+#: A checklist for the comparison calls to be built against: one checkbox is enough to make a row, and a row is what
+#: the campaign's state and counts are computed from.
+MANIFEST = {"items": [
+    {"n": 1, "slug": "power", "checkbox": "Power profiles change.", "section": "Power", "subsection": "",
+     "upstream": True, "items": ["power.mode"], "observed": [], "mode": "automated", "depth": 0, "parent": ""},
+]}
 
 
 def campaign_store(tmp_path) -> Store:
@@ -202,6 +212,103 @@ class TestTheRunSaysWhatHappened:
         assert "1 candidate run(s)" in page, page[-800:]
 
 
+class TestACampaignHoldsItsFailedCollections:
+    """Section 5.3: a run that failed to collect belongs to the campaign that was waiting for it.
+
+    `campaigns.record_failure` was written for that, and nothing called it.  Measured 2027-01-02 on the live hub,
+    campaign `pop-os_cosmic-settings-testing-cosmic-settings-pr2333`: six jobs, four of them `failed`, and
+    `failed_runs: 0`.  So the campaign page's banner ("N run(s) on this campaign failed to collect"), its
+    "waiting on a retry or a decision" note and its `error` state were all unreachable, and a campaign that had been
+    failing six times looked exactly like a campaign nobody had ever started a run for.
+    """
+
+    def campaign_job(self, tmp_path, **job_overrides) -> tuple[Store, dict]:
+        store = campaign_store(tmp_path)
+        job = {**asked(), **job_overrides}
+        store.create_job(job)
+        return store, job
+
+    def test_a_job_with_no_bundle_is_a_failure_the_campaign_can_see(self, tmp_path):
+        from hub import serve
+
+        store, job = self.campaign_job(tmp_path)
+        serve.record_job_outcome(store, job["id"], {"run_id": None, "error": "the box refused the install"})
+        record = store.campaign(IDENT)
+        assert len(record["failed_runs"]) == 1, record
+        assert record["failed_runs"][0]["host"] == HOST, record
+        assert "refused the install" in record["failed_runs"][0]["reason"], record
+        assert any("failed to collect" in event["text"] for event in record["events"]), record["events"][-2:]
+
+    def test_the_campaign_stops_reading_as_untouched(self, tmp_path):
+        """The state is the point: an empty campaign and a failing campaign are different facts."""
+        from hub import serve
+
+        store, job = self.campaign_job(tmp_path)
+        before = campaigns.campaign_comparison(store, IDENT, MANIFEST)
+        assert before["state"] != words.CAMPAIGN_ERROR, before
+        assert before["status_note"] != "", before
+        serve.record_job_outcome(store, job["id"], {"run_id": None, "error": "the box refused the install"})
+        answer = campaigns.campaign_comparison(store, IDENT, MANIFEST)
+        assert answer["failures"] and answer["state"] == words.CAMPAIGN_ERROR, answer["status_note"]
+        assert "waiting on a retry or a decision" in answer["status_note"], answer["status_note"]
+
+    def test_a_hub_side_crash_is_a_failure_the_campaign_can_see_too(self, tmp_path):
+        """The worker's own `except` path: the run is not coming, and the campaign is the place to say so."""
+        from hub import serve
+
+        store, job = self.campaign_job(tmp_path)
+        with pytest.raises(RuntimeError):
+            raise RuntimeError("the hub's collect raised")
+        serve.record_crash_outcome(store, job["id"], RuntimeError("the hub's collect raised"))
+        record = store.campaign(IDENT)
+        assert len(record["failed_runs"]) == 1, record
+        assert "stopped part-way through" in record["failed_runs"][0]["reason"], record["failed_runs"][0]
+
+    def test_a_run_that_arrives_supersedes_the_failure(self, tmp_path):
+        """The retry path, and the event that says the failure was superseded - one sentence, one place."""
+        from hub import serve
+
+        store, job = self.campaign_job(tmp_path)
+        serve.record_job_outcome(store, job["id"], {"run_id": None, "error": "the box refused the install"})
+        assert len(store.campaign(IDENT)["failed_runs"]) == 1
+        with_bundle(store)
+        worker.store_run_and_join(store, asked(), {"run_id": RUN, "host": HOST, "suite": "cosmic-settings",
+                                                  "started": "2027-01-02T00:30:52+0000",
+                                                  "checklist": {"digest": "4d2f"}})
+        record = store.campaign(IDENT)
+        assert record["failed_runs"] == [], record
+        assert any("ended by a later run on that box" in event["text"] for event in record["events"]), record["events"][-2:]
+
+    def test_a_job_nobody_asked_for_records_nothing(self, tmp_path):
+        """No campaign, no campaign failure: the absence is recorded on the job, which is where it belongs."""
+        from hub import serve
+
+        store = campaign_store(tmp_path)
+        job = {**asked(campaign=""), "id": "job-no-campaign-1"}
+        store.create_job(job)
+        serve.record_job_outcome(store, job["id"], {"run_id": None, "error": "the box was busy"})
+        assert store.campaign(IDENT)["failed_runs"] == [], store.campaign(IDENT)
+        assert store.job(job["id"])["state"] == "failed", store.job(job["id"])
+
+    def test_the_clear_is_a_decision_a_person_can_actually_make(self, tmp_path):
+        """The `or a decision` half of the note needs a control, or the campaign is stuck in error forever.
+
+        A box that is retired will never produce the superseding run, so without this the campaign's `error` state -
+        which is the state the campaigns home sorts first - is permanent.
+        """
+        from hub import serve
+
+        store, job = self.campaign_job(tmp_path)
+        serve.record_job_outcome(store, job["id"], {"run_id": None, "error": "the box was retired"})
+        assert campaigns.campaign_comparison(store, IDENT, MANIFEST)["state"] == words.CAMPAIGN_ERROR
+        page = campaign_page(store, IDENT)
+        assert "clear-failure" in page, page[-900:]
+        outcome = campaigns.clear_failure(store, IDENT, host=HOST)
+        assert outcome["failed_runs"] == [], outcome
+        assert any("ended by a decision on this page" in event["text"] for event in outcome["events"]), outcome["events"][-2:]
+        assert campaigns.campaign_comparison(store, IDENT, MANIFEST)["state"] != words.CAMPAIGN_ERROR
+
+
 class TestTheOrderTheRunIsSaved:
     """The run has to be *in the store* before the campaign can be told about it.
 
@@ -339,11 +446,6 @@ class TestTheCampaignTreatsAPostRunAnswerAsUnsettled:
     look settled when the only thing proving its build was read hours later.
     """
 
-    MANIFEST = {"items": [
-        {"n": 1, "slug": "power", "checkbox": "Power profiles change.", "section": "Power", "subsection": "",
-         "upstream": True, "items": ["power.mode"], "observed": [], "mode": "automated", "depth": 0, "parent": ""},
-    ]}
-
     def recovered_candidate(self, store: Store) -> None:
         with_bundle(store)
         claim = worker.recovered_build(asked(), store, evidence=("policy answer",
@@ -357,7 +459,7 @@ class TestTheCampaignTreatsAPostRunAnswerAsUnsettled:
     def test_the_side_is_listed_as_not_established(self, tmp_path):
         store = campaign_store(tmp_path)
         self.recovered_candidate(store)
-        answer = campaigns.campaign_comparison(store, IDENT, self.MANIFEST)
+        answer = campaigns.campaign_comparison(store, IDENT, MANIFEST)
         listed = answer["unverified_builds"]
         assert [item["side"] for item in listed] == ["candidate"], listed
         assert "read after the run" in listed[0]["verdict"], listed[0]
@@ -378,7 +480,7 @@ class TestTheCampaignTreatsAPostRunAnswerAsUnsettled:
                                                                              "candidate": CANDIDATE_VERSION,
                                                                              "commit": "1a796a7"}}))})
         worker.join_campaign(store, asked(), {"run_id": RUN})
-        answer = campaigns.campaign_comparison(store, IDENT, self.MANIFEST)
+        answer = campaigns.campaign_comparison(store, IDENT, MANIFEST)
         assert answer["unverified_builds"] == [], answer["status_note"]
 
     def test_the_document_carries_the_qualifier_too(self, tmp_path):
@@ -387,8 +489,8 @@ class TestTheCampaignTreatsAPostRunAnswerAsUnsettled:
 
         store = campaign_store(tmp_path)
         self.recovered_candidate(store)
-        answer = campaigns.campaign_comparison(store, IDENT, self.MANIFEST)
-        text = campaign_export.export(answer, self.MANIFEST, base="http://hub")
+        answer = campaigns.campaign_comparison(store, IDENT, MANIFEST)
+        text = campaign_export.export(answer, MANIFEST, base="http://hub")
         assert "read after the run, when the bundle was recovered" in text, \
             [line for line in text.splitlines() if "candidate (B)" in line]
 
