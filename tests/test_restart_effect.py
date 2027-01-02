@@ -295,3 +295,73 @@ WITNESS-OK the box's own answer agrees with what was installed
         for line in text.splitlines():
             if "IN-EFFECT" in line and "printf" in line:
                 assert "started=%s" in line, f"{line.strip()}: the conclusion without the number it came from"
+
+
+class TestWhatADeclarationCanAndCannotChange:
+    """`class_for` takes an `overrides` mapping, and the exact reach of that mapping is pinned here.
+
+    The reason these pins exist is a docstring that promised more than the code did: it said "a declared override that
+    contradicts a measurement is kept", while the lookup order gives a measurement and then a family pattern priority
+    over a declaration.  The order is the right one - a declaration that could turn "this loads at boot, reboot" into
+    "launch" produces a run that measures the old binary and files its verdicts under the new one - so the pins hold
+    the order and the docstring was brought back in line with it.
+
+    What these pins deliberately do **not** claim: that anyone can declare a class today.  Nothing in this project's
+    settings, stored config or pages supplies `overrides`, and `restart_after_install` calls `plan()` with none,
+    which the fourth pin below checks from the worker's own record.
+    """
+
+    def test_a_declaration_cannot_overrule_a_class_this_project_measured(self):
+        entry = restarts.class_for("cosmic-settings", {"cosmic-settings": "reboot"})
+        assert entry["class"] == "launch", entry
+        assert entry["source"] == "measured by this project", entry
+
+    def test_a_declaration_replaces_the_safe_assumption_for_a_package_nobody_measured(self):
+        """The one thing a declaration may do: stand in for the guess, and say it did."""
+        entry = restarts.class_for("ferris-touch-driver", {"ferris-touch-driver": "launch"})
+        assert entry["class"] == "launch" and entry["source"] == "declared", entry
+        planned = restarts.plan(["ferris-touch-driver"], {"ferris-touch-driver": "launch"})
+        assert planned["restart"] == "launch", planned
+        assert planned["unknown"] == [], \
+            "a class someone declared is not the same as an assumption nobody checked: " + str(planned["unknown"])
+
+    def test_a_declaration_that_is_not_a_restart_class_changes_nothing_and_stays_flagged(self):
+        """A word outside the classes is not folded into one; the safe assumption and its flag stay."""
+        entry = restarts.class_for("ferris-touch-driver", {"ferris-touch-driver": "probably-fine"})
+        assert entry["class"] == "reboot" and entry.get("measured") is False, entry
+        planned = restarts.plan(["ferris-touch-driver"], {"ferris-touch-driver": "probably-fine"})
+        assert planned["unknown"] == ["ferris-touch-driver"], planned
+
+    def test_a_real_run_carries_the_assumption_rather_than_a_declaration(self, tmp_path):
+        """The worker's own record proves the seam has no supplier: an unmeasured package arrives as an assumption.
+
+        Driven with the reboot, ssh and session steps stubbed, so nothing is asked of a machine: the point is the plan
+        the hub wrote for a run, which is what a page later reports as the reason a box was rebooted.
+        """
+        from hub import worker
+        from hub.store import Store
+
+        def fake_reboot(_host, _user, **_kwargs):
+            return {"ok": True, "note": "rebooted"}
+
+        def fake_ssh_back(_host, _user, **_kwargs):
+            return {"ok": True, "note": "ssh answered", "attempts": 1}
+
+        def no_session(_host, _user, **_kwargs):
+            return {"ok": False, "rc": 1, "tail": "WAIT-TIMEOUT: no COSMIC session for system76"}
+
+        original = (worker.reboot_box, worker.wait_for_ssh, worker.wait_for_session)
+        worker.reboot_box, worker.wait_for_ssh, worker.wait_for_session = fake_reboot, fake_ssh_back, no_session
+        try:
+            record = worker.restart_after_install(Store(str(tmp_path / "store")), {"id": "job-a"},
+                                                 host="10.17.90.120", user="system76",
+                                                 packages=("ferris-touch-driver",),
+                                                 installed_epoch=1798480931)
+        finally:
+            (worker.reboot_box, worker.wait_for_ssh, worker.wait_for_session) = original
+
+        entry = record["plan"]["packages"][0]
+        assert record["plan"]["restart"] == "reboot", record["plan"]
+        assert entry["source"] == "safe assumption", \
+            f"a run was planned from a declaration nobody was allowed to make: {entry}"
+        assert record["plan"]["unknown"] == ["ferris-touch-driver"], record["plan"]

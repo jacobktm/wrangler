@@ -107,9 +107,17 @@ UNKNOWN_NOTE = "no measurement for this package in this project, so the hub assu
 def class_for(package: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     """How a new build of `package` becomes the running code, with the reason and what proves it.
 
-    Order: this project's measurement, then a family pattern, then a person's override, then the safe assumption.
-    A declared override that contradicts a measurement is kept - a lab may know something the table does not - but
-    the record says who said it.
+    Order: this project's measurement, then a family pattern, then a person's override, then the safe assumption.  A
+    declaration is therefore consulted **only where nothing has been measured**: a package this project has read off
+    the box (`MEASURED`) or matched to a family pattern keeps the measured class, and an override that contradicts a
+    measurement is ignored rather than obeyed.  That ordering is deliberate - a declaration is the weaker kind of
+    knowledge, and a control that could quietly downgrade "this loads at boot, reboot" to "launch" would make a run
+    that measures the old binary and files it under the new one.
+
+    There is also no supplier for `overrides` yet, in this project or in the hub: nothing on the Settings page or in
+    the stored config declares a class, and `restart_after_install` calls `plan()` with none on purpose (see the note
+    there).  The parameter is the seam that a labelled, job-recorded declaration would use if a lab ever needs one;
+    it is not a setting anyone can reach today, and no pin should claim that declared classes are in effect.
     """
     name = str(package or "").strip()
     known = MEASURED.get(name)
