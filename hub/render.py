@@ -2870,6 +2870,20 @@ def run(store: Store, host: str, run_id: str) -> str:
                          f'<a href="/box/{esc(host)}">this box&#39;s page</a>.')
         body.append(banner("This bundle is incomplete in this store", " ".join(parts)))
 
+    # Whether this run reached the campaign that asked for it.  A run can be collected perfectly and still join
+    # nothing - the suite can disagree with the campaign's, the bundle can be missing here - and a campaign page
+    # that then shows no candidate is read as "nothing ran", which is the opposite of what happened.
+    join = meta.get("campaign_join") if isinstance(meta.get("campaign_join"), dict) else None
+    if join:
+        if join.get("joined"):
+            body.append(f'<p class=note>This run joined <a href="/campaigns/{esc(str(join.get("campaign") or ""))}">'
+                        f'{esc(str(join.get("campaign") or ""))}</a> as its candidate '
+                        f'({join.get("candidates")} candidate run(s) in that campaign now).</p>')
+        else:
+            body.append(f'<p class=note>This run did not join a campaign: '
+                        f'{esc(str(join.get("reason") or "no reason was recorded"))}'
+                        + (f' - next: {esc(str(join.get("next")))}' if join.get("next") else "") + '</p>')
+
     # ---- what was asked, and under what conditions
     link = meta.get("link") if isinstance(meta.get("link"), dict) else {}
     dut = meta.get("dut_config") if isinstance(meta.get("dut_config"), dict) else {}

@@ -481,6 +481,34 @@ An unmeasured side names the build it is waiting for, on the page and in the exp
 missing, the version says what would count.  A side the archives could not answer promises nothing, and says which of
 the four failures left it that way.
 
+### A collected run joins the campaign that asked for it (measured 2027-01-02)
+
+The campaign for `testing-cosmic-settings-pr2333` had six jobs against the 24.04 box and `candidate_runs: 0`.  That
+was not the lab failing to produce a run: the hub's own collect path writes `meta["campaign"]` on the run and never
+hands the run to the campaign.  `hub.campaigns.add_candidate` - the function that appends to `candidate_runs`, which
+**is** the campaign's candidate side - had no caller, while its sibling `choose_baseline` was wired to two routes.
+The consequence reached three criteria at once, because all three read that side: `compare_runs` could only answer
+"both sides need a bundle with a manifest" (criterion 5), a newer candidate could never supersede the one that found
+the regression (criterion 10), and `manual.recordable` refused a hand verdict with "this campaign has no run on that
+side yet" - which is how the manual-session workflow came to look "code-only, never exercised" for two weeks.  Each
+of those criteria had been pinned against a campaign populated by hand in the fixture, which is exactly the kind of
+pin that cannot notice a missing caller.
+
+`worker.join_campaign` is now called from the collect tail and from the recovery path, and its answer is stored on
+the run as `campaign_join`, which the run page prints - a run that joined nothing has to be able to say why.  The
+baseline is deliberately **not** auto-filled: which run is the baseline is a person's choice on the campaign page, and
+`choose_baseline` refuses runs measured against a different checklist revision for exactly that reason, so having the
+hub take "whichever run arrived first with `side=baseline`" would make that choice for them.  A candidate run of the
+wrong suite, or one whose bundle never arrived here, is refused by the campaign's own sentence, unrewritten.
+
+Pinned in `tests/test_campaign_join.py`: 13 pins, all failing without the change.  Ten drive the real functions
+(`join_campaign`, `campaigns.sides`, `compare_runs`, `manual.recordable`, `render.run`) against a store built from the
+live campaign's own shape; three pin the call sites by reading `process_job` and `recover_run`, following the
+precedent in `tests/test_hub_config.py` for seams that need a box.  Those three prove the call exists; they do not
+prove a run joins on a live box, and the campaign page will not show a candidate until the next campaign run is
+collected.
+
+
 ### Closing a gap: the hub may move the box, when the submitter says so
 
 An item with a verdict on one side only needs a run on the other build, which usually means installing a

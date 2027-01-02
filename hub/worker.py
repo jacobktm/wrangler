@@ -1501,6 +1501,7 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     if follow:
         meta["follow_up_job"] = follow["id"]  # stored, not just returned: a pair should read as a pair on the run
     if run_id:
+        meta["campaign_join"] = join_campaign(store, job, meta)
         store.save_run(host, run_id, meta)
         store.save_run_text(host, run_id, "versions.txt", raw)
     else:
@@ -1513,6 +1514,46 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
             "versions_raw": meta["versions_raw"], "machine": meta["machine"], "error": meta.get("error", ""),
             "link": meta["link"]})
     return meta
+
+
+def join_campaign(store: Store, job: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
+    """Put a collected run into the campaign that asked for it, and record what that did.
+
+    A campaign's candidate side *is* its newest collected run: `campaigns.sides` returns it, and the comparison
+    table, the campaign page's candidate column and the manual-session gate all read that side.  Nothing called
+    `campaigns.add_candidate` - the function was written, `choose_baseline` was wired to two routes, and the
+    candidate half stayed empty.  Measured 2027-01-02: the campaign for `testing-cosmic-settings-pr2333` had six
+    jobs and `candidate_runs: 0`, and the eleven runs already in that box's store all carry `campaign: None`, so the
+    collect path that records which campaign asked never handed the run to the campaign.  `compare_runs` can only
+    answer "both sides need a bundle with a manifest", and `manual.recordable` can only answer "this campaign has no
+    run on that side yet" - which is how the manual-session feature came to look untested rather than unreachable.
+
+    The baseline is deliberately not filled here.  Which run is the baseline is a person's choice on the campaign
+    page - `choose_baseline` refuses a run measured against a different checklist revision for exactly that reason -
+    and having the hub take "whichever run arrived first with `side=baseline`" would make that choice for them.
+
+    The answer goes into the run's meta as `campaign_join`, so the run page says whether it joined and, if not, why:
+    a run that arrived and joined nothing is otherwise indistinguishable from a run that was never asked for.
+    """
+    from hub import campaigns
+
+    ident = str(job.get("campaign") or "")
+    side = str(job.get("build") or "")
+    run_id = str(meta.get("run_id") or "")
+    if not ident:
+        return {"joined": False, "reason": "this run was not asked for by a campaign"}
+    if not run_id:
+        return {"joined": False, "reason": "there is no bundle here to join it to"}
+    if side == "baseline":
+        return {"joined": False,
+                "reason": "a baseline run is chosen on the campaign page; the hub does not pick which run is the "
+                          "baseline",
+                "next": f"/campaigns/{ident}"}
+    outcome = campaigns.add_candidate(store, ident, host=str(job.get("host") or ""), run_id=run_id)
+    if not outcome.get("ok"):
+        return {"joined": False, "campaign": ident, "reason": str(outcome.get("reason") or "")}
+    return {"joined": True, "campaign": ident, "side": "candidate", "run_id": run_id,
+            "candidates": len((outcome.get("campaign") or {}).get("candidate_runs") or [])}
 
 
 def recover_run(store: Store, job: dict[str, Any], *, repo: Path | None = None) -> dict[str, Any]:
@@ -1585,6 +1626,7 @@ def recover_run(store: Store, job: dict[str, Any], *, repo: Path | None = None) 
     if job.get("campaign"):
         meta["campaign"] = str(job["campaign"])
         meta["campaign_side"] = str(job.get("build") or "")
+    meta["campaign_join"] = join_campaign(store, job, meta)
     store.save_run(job["host"], run_id, meta)
     store.update_job(job["id"], state="recovered", run_id=run_id,
                      note=f"collected after the worker died: bundle {run_id} from the box's pointer")

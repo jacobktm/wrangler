@@ -1,0 +1,199 @@
+"""A collected run has to join the campaign that asked for it.
+
+Measured 2027-01-02 on the live hub, campaign `pop-os_cosmic-settings-testing-cosmic-settings-pr2333`:
+
+```
+candidate_runs   0
+baseline         {'source': 'requested'}      # a placeholder, not a run
+requested_runs   6
+job-20270101T214843Z…  done        run_id=None
+job-20270101T220722Z…  failed      run_id=None
+job-20270102T000631Z…  failed      run_id=None
+job-20270102T001734Z…  failed      run_id=None
+job-20270102T002406Z…  abandoned   run_id=None
+job-20270102T003132Z…  failed      run_id=None
+```
+
+So the campaign has never had a candidate side, and two separate defects keep it that way.  One is the `done` job with
+no bundle, which is the queue's own bookkeeping and is fixed and pinned in `tests/test_job_outcome.py`.  The other is
+this file's subject: `hub.campaigns.add_candidate` - the function that appends a run to `candidate_runs`, which *is*
+the campaign's candidate side - has no caller anywhere in the hub.  Its sibling `choose_baseline` is wired to two
+routes, so the baseline half can be filled by hand while the candidate half stays empty no matter how many runs are
+collected.  The store's 11 older runs on that box all carry `campaign=None`, and the collect path that writes
+`meta["campaign"]` never passes the run to the campaign.
+
+Criteria 5 (compare two runs per checkbox), 10 (a newer candidate supersedes the one that found the regression) and
+the manual-session gate all read that side, and each was pinned only against a campaign hand-populated in the fixture,
+which is why none of them noticed.  The join now happens in the collect path and in the recovery path.  The baseline is
+deliberately not auto-filled: which run is the baseline is a person's choice on the campaign page - `choose_baseline`
+rejects runs measured against a different checklist revision precisely because that choice has to be deliberate.
+
+The three wiring pins at the bottom drive the two call sites by reading their source, following the precedent in
+`tests/test_hub_config.py`.  They prove the call is there; they do not prove a run joins on a live box, which is what
+the next campaign run has to show.
+"""
+from __future__ import annotations
+
+import inspect
+import json
+
+from hub import campaigns, manual, worker
+from hub.render import run as run_page
+from hub.store import Store
+
+IDENT = "pop-os_cosmic-settings-testing-cosmic-settings-pr2333"
+HOST = "10.17.90.120"
+RUN = "20270102T003052Z-27c654"
+JOB = "job-20270102T002406Z-cosmic-settings-candidate-1.12.0-1a796a7"
+
+
+def campaign_store(tmp_path) -> Store:
+    """A campaign as the hub stores one after the confirm step: expectation resolved, no runs yet."""
+    store = Store(str(tmp_path / "store"))
+    store.save_campaign({
+        "id": IDENT, "suite": "cosmic-settings", "package": "cosmic-settings", "created": "2027-01-01T21:31:34+0000",
+        "baseline": None, "candidate_runs": [], "failed_runs": [], "events": [],
+        "expectation": {"box": HOST, "suite": "cosmic-settings", "branch": "testing-cosmic-settings-pr2333",
+                        "baseline": {"ok": True, "version": "1.12.0~1798041764~24.04~93fdf5e", "commit": "93fdf5e",
+                                     "archive": "release"},
+                        "candidate": {"ok": True, "version": "1.12.0~1798480931~24.04~1a796a7", "commit": "1a796a7",
+                                      "archive": "staging", "branch": "testing-cosmic-settings-pr2333"}}})
+    return store
+
+
+def with_bundle(store: Store, run_id: str = RUN, suite: str = "cosmic-settings") -> str:
+    """A run record plus the bundle that makes it a run rather than a launch."""
+    store.save_run(HOST, run_id, {"run_id": run_id, "host": HOST, "suite": suite,
+                                  "started": "2027-01-02T00:30:52+0000",
+                                  "checklist": {"digest": "4d2f"}, "run_status": "finished"})
+    bundle = store.run_dir(HOST, run_id) / "bundle"
+    bundle.mkdir(parents=True, exist_ok=True)
+    (bundle / "manifest.json").write_text(json.dumps(
+        {"status": "finished", "metadata": {"suite": suite}, "items": [], "summary": {}}), encoding="utf-8")
+    return run_id
+
+
+def asked(*, build: str = "candidate", campaign: str = IDENT) -> dict:
+    return {"id": JOB, "host": HOST, "user": "system76", "suite": "cosmic-settings", "build": build,
+            "campaign": campaign}
+
+
+class TestACollectedRunJoinsItsCampaign:
+    def test_the_candidate_side_is_the_run_that_arrived(self, tmp_path):
+        store = campaign_store(tmp_path)
+        with_bundle(store)
+        outcome = worker.join_campaign(store, asked(), {"run_id": RUN})
+        assert outcome["joined"] is True, outcome
+        assert [run["run_id"] for run in store.campaign(IDENT)["candidate_runs"]] == [RUN], outcome
+        assert campaigns.sides(store, IDENT)["candidate"]["run_id"] == RUN, "the side a page reads is the point"
+
+    def test_the_comparison_gate_opens_once_the_side_exists(self, tmp_path):
+        """Criterion 5's refusal, before and after: it is the same call either way."""
+        store = campaign_store(tmp_path)
+        with_bundle(store)
+        before = campaigns.compare_runs(store, store.campaign(IDENT)["baseline"],
+                                        campaigns.sides(store, IDENT)["candidate"], {})
+        assert before["rows"] == [] and "both sides need a bundle" in before["reason"], before
+        worker.join_campaign(store, asked(), {"run_id": RUN})
+        candidate = campaigns.sides(store, IDENT)["candidate"]
+        assert candidate and candidate["has_bundle"], candidate
+
+    def test_a_hand_verdict_stops_being_refused(self, tmp_path):
+        """The manual-session gate, in both directions, because this is what blocked that feature.
+
+        `manual.recordable` refuses a session on a side with no measured run, and it was right to: a verdict filed
+        against a run the hub cannot read joins nothing.  What was wrong was that no side ever had a run.
+        """
+        store = campaign_store(tmp_path)
+        with_bundle(store)
+        refused = manual.recordable(store, IDENT, "candidate")
+        assert refused["ok"] is False and "no run on that side" in refused["reason"], refused
+        worker.join_campaign(store, asked(), {"run_id": RUN})
+        allowed = manual.recordable(store, IDENT, "candidate")
+        assert allowed["ok"] is True, allowed
+
+    def test_a_newer_candidate_supersedes_without_losing_the_one_that_found_it(self, tmp_path):
+        """Criterion 10: the branch is the same, the commit changes, the campaign keeps both runs."""
+        store = campaign_store(tmp_path)
+        older, newer = "20270102T003052Z-27c654", "20270102T014400Z-88ab12"
+        with_bundle(store, older)
+        with_bundle(store, newer)
+        worker.join_campaign(store, asked(), {"run_id": older})
+        worker.join_campaign(store, asked(), {"run_id": newer})
+        sides = campaigns.sides(store, IDENT)
+        assert sides["candidate"]["run_id"] == newer, sides
+        assert [run["run_id"] for run in sides["history"]] == [older], sides
+
+
+class TestWhatDoesNotJoin:
+    def test_the_baseline_is_a_choice_and_not_whichever_run_arrived_first(self, tmp_path):
+        store = campaign_store(tmp_path)
+        with_bundle(store)
+        outcome = worker.join_campaign(store, asked(build="baseline"), {"run_id": RUN})
+        assert outcome["joined"] is False, outcome
+        assert "chosen on the campaign page" in outcome["reason"], outcome
+        assert outcome.get("next", "").startswith("/campaigns/"), outcome
+        assert store.campaign(IDENT)["candidate_runs"] == [], "a baseline run must not land in the candidate column"
+
+    def test_a_run_nobody_asked_for_says_so(self, tmp_path):
+        store = campaign_store(tmp_path)
+        with_bundle(store)
+        outcome = worker.join_campaign(store, asked(campaign=""), {"run_id": RUN})
+        assert outcome["joined"] is False and "not asked for by a campaign" in outcome["reason"], outcome
+
+    def test_a_run_with_no_bundle_here_is_not_joined(self, tmp_path):
+        store = campaign_store(tmp_path)
+        outcome = worker.join_campaign(store, asked(), {"run_id": ""})
+        assert outcome["joined"] is False and "no bundle" in outcome["reason"], outcome
+
+    def test_a_run_of_another_suite_carries_the_campaigns_own_refusal(self, tmp_path):
+        """The reason is not rewritten on the way past: the campaign's sentence is the one worth reading."""
+        store = campaign_store(tmp_path)
+        with_bundle(store, suite="system76-power")
+        outcome = worker.join_campaign(store, asked(), {"run_id": RUN})
+        assert outcome["joined"] is False, outcome
+        assert "system76-power" in outcome["reason"] and "cosmic-settings" in outcome["reason"], outcome
+
+
+class TestTheRunSaysWhatHappened:
+    def test_the_run_page_shows_the_refusal_with_its_reason(self, tmp_path):
+        store = campaign_store(tmp_path)
+        with_bundle(store)
+        meta_join = worker.join_campaign(store, asked(build="baseline"), {"run_id": RUN})
+        store.save_run(HOST, RUN, {**(store.read_meta(HOST, RUN)), "campaign_join": meta_join})
+        page = run_page(store, HOST, RUN)
+        assert "did not join a campaign" in page, page[-800:]
+        assert "chosen on the campaign page" in page, page[-800:]
+
+    def test_the_run_page_shows_a_join_by_name(self, tmp_path):
+        store = campaign_store(tmp_path)
+        with_bundle(store)
+        meta_join = worker.join_campaign(store, asked(), {"run_id": RUN})
+        store.save_run(HOST, RUN, {**(store.read_meta(HOST, RUN)), "campaign_join": meta_join})
+        page = run_page(store, HOST, RUN)
+        assert f"joined <a href=\"/campaigns/{IDENT}\">" in page, page[-800:]
+        assert "1 candidate run(s)" in page, page[-800:]
+
+
+class TestTheCallSites:
+    """The wiring, pinned by reading the source, as `tests/test_hub_config.py` does for other unreachable seams.
+
+    These two functions need ssh, a box and a driver to run, so the call inside them cannot be driven offline.  What
+    is pinned here is that the call exists in both paths - the collect and the recovery - because the original defect
+    was a function with no caller, and a helper alone would not have prevented its return.
+    """
+
+    def test_the_collect_path_joins(self):
+        source = inspect.getsource(worker.process_job)
+        assert "join_campaign(store, job, meta)" in source, "the collect path stopped joining its campaign"
+
+    def test_the_recovery_path_joins_too(self):
+        source = inspect.getsource(worker.recover_run)
+        assert "join_campaign(store, job, meta)" in source, \
+            "a run pulled back from a box after the worker died would arrive in its store and join nothing"
+
+    def test_the_join_is_recorded_on_the_run_not_only_returned(self):
+        """Both paths must *store* the answer: a run that joined nothing has to be able to say why."""
+        source = inspect.getsource(worker.process_job) + inspect.getsource(worker.recover_run)
+        assert source.count('meta["campaign_join"] = join_campaign(') == 2, \
+            "the join has to be saved beside the run, not only returned to a caller that discards it"
