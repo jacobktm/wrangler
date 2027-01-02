@@ -1555,6 +1555,32 @@ def join_campaign(store: Store, job: dict[str, Any], meta: dict[str, Any]) -> di
             "candidates": len((outcome.get("campaign") or {}).get("candidate_runs") or [])}
 
 
+def recovered_build(job: dict[str, Any], store: Store, *, options: list[str] | None = None,
+                    evidence: tuple[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The build claim for a run collected after the worker died, judged from the evidence the recovery pulled.
+
+    The normal path asks the box what it is running *before* the suite starts, so the verdict is a preflight.  A
+    recovered run has no preflight: the run is over and the box is asked afterwards.  That difference is recorded here
+    rather than smoothed over - `measured` says `after the run`, and the sentence says what that can and cannot
+    support.  It can support "this box reports this version now, and the same package answers with the candidate
+    pinned higher"; it cannot support "the suite ran on that version", because nothing in the bundle says so.  A run
+    whose build answer was gathered after the fact therefore must not become one side of a comparison on the strength
+    of this verdict alone, and `campaigns.choose_baseline` reads the same field.
+
+    The expectation is the job's own - a campaign's resolved version when it has one - so the recovered run is judged
+    against the sentence the campaign showed before it ran, not against a Settings declaration that may have changed
+    since.
+    """
+    answer = build_check(store, str(job.get("host") or ""), str(job.get("suite") or ""),
+                         str(job.get("build") or ""), user=str(job.get("user") or "system76"),
+                         options=options, expected=dict(job.get("expected") or {}),
+                         expected_from=str(job.get("expected_from") or ""), evidence=evidence)
+    answer["measured"] = "after the run, when the bundle was recovered"
+    answer["note"] = (str(answer.get("note") or "") + " | this build answer was read after the run finished: it says "
+                                                     "what the box reports now, not what the suite ran on").strip()
+    return answer
+
+
 def store_run_and_join(store: Store, job: dict[str, Any], meta: dict[str, Any]):
     """Save the run's record, let it join the campaign that asked for it, then save it again with that answer.
 
@@ -1632,6 +1658,11 @@ def recover_run(store: Store, job: dict[str, Any], *, repo: Path | None = None) 
             "versions_command": version_evidence_text(packages) if packages else version_evidence_text(),
             "run_status": (manifest or {}).get("status", "unknown"),
             "summary": (manifest or {}).get("summary") or {}}
+    # The build claim, judged from the answer this recovery already pulled.  A recovered run used to arrive with
+    # version evidence and no verdict, so the campaign page could see which version the run was *asked* to be about
+    # and not whether the box agreed.
+    if job.get("suite"):
+        meta["build"] = recovered_build(job, store, options=options, evidence=(raw, parsed))
     # The two facts a recovered run used to arrive without.  The checklist revision is what makes its verdicts a
     # claim against a document rather than a rumour, and the campaign tie is what makes the run visible to the page
     # that asked for it.  Neither is invented when unknown: `_checklist_record` says when there is no checklists

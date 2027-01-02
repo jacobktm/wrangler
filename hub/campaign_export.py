@@ -180,6 +180,11 @@ def side_line(which: str, answer: dict[str, Any], machine: Any,
              else "package version not recorded")
     claim = builds.build_claim(side.get("build_verdict"))
     build += f" - {claim}"
+    # The same qualifier the campaign page prints: when the build answer was read is part of what it is worth, and a
+    # document that dropped it would present a recovered run's post-run answer as the run's own preflight.
+    measured = str(side.get("build_measured") or "")
+    if measured:
+        build += f" (read {measured})"
     model = str(machine(str(side.get("host") or "")).get("model") or "model not reported")
     return f"| {label} | {build} | {model} | `{side.get('run_id')}` |"
 

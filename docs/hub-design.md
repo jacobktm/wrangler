@@ -509,12 +509,36 @@ fix joined first and no pin noticed: the fixture had already saved the record, s
 record the collect path never builds.  Same blind spot as the missing caller, one level down, and worth writing down -
 a fixture that sets up the state a path is supposed to produce hides exactly the defect that path has.
 
-Pinned in `tests/test_campaign_join.py`: 17 pins, all failing without the change.  Thirteen drive the real functions
-(`join_campaign`, `store_run_and_join`, `campaigns.sides`, `compare_runs`, `manual.recordable`, `render.run`) against a
-store built from the live campaign's own shape; four pin the call sites by reading `process_job` and `recover_run`,
-following the precedent in `tests/test_hub_config.py` for seams that need a box.  Those four prove the call exists and
-that it is not premature; they do not prove a run joins on a live box, and the campaign page will not show a candidate
-until the next campaign run is collected.
+Pinned in `tests/test_campaign_join.py`: 26 pins.  Seventeen of them came with the join and its ordering (the
+`tests/test_hub_config.py` precedent for the four that can only be driven by reading the call sites, since the rest need
+a box); nine came with the recovered-run rule below.  Each group fails against the tree before its own change, and the
+refusals carry controls so they cannot pass for the wrong reason.
+
+### What a recovered run can and cannot claim about its build
+
+`recover_run` pulls a bundle the dead worker's suite finished writing.  Until now the recovered record carried version
+output and no verdict, so the campaign page could see which build the run was *asked* to be about and not what the box
+answered.  It now runs the same comparison the normal collect runs, from the `apt-cache policy` answer the recovery
+itself pulled (`worker.recovered_build`), and it also records the checklist revision — without which the campaign
+refuses the run as a baseline, correctly, and the run is only history.
+
+The difference is kept visible rather than smoothed over.  A normal run's build answer is a **preflight**: the box was
+asked before the suite started, so `matched` supports "these verdicts were measured on this build".  A recovered run's
+answer is read when the bundle is pulled, which can be hours later and after any number of installs, so the same word
+supports only "this box reports this version now".  Three places say so, in one shared wording:
+
+* the run page prints "This build answer was read after the run, when the bundle was recovered… it does not say what
+  this run was measured on";
+* the campaign page and the campaign export print the side's build claim with "(read after the run, when the bundle was
+  recovered)";
+* `choose_baseline` **refuses** such a run — an unqualified `matched` cannot make a side of a comparison, because the
+  one thing a side has to establish is which build it was measured on — and `campaign_comparison` lists that side in
+  `unverified_builds`, so the campaign's state says its counts are not a release answer.
+
+The asymmetry is deliberate and pinned: a recovered run **does** join the campaign as a candidate (its verdicts are
+real evidence about that box, and criterion 10 keeps earlier runs visible) while it **cannot** become the baseline.
+Nine pins in `tests/test_campaign_join.py` hold that, including the controls — a run whose build was answered *before*
+it ran is accepted as a baseline and leaves the campaign settled — so the refusals cannot quietly become vacuous.
 
 
 ### Closing a gap: the hub may move the box, when the submitter says so

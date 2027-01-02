@@ -336,6 +336,7 @@ def run_brief(store: Store, host: str, run_id: str) -> dict[str, Any]:
     version = str((found.get(suite) or {}).get("installed") or "") if isinstance(found.get(suite), dict) else ""
     return {"host": host, "run_id": run_id, "suite": suite, "started": meta.get("started") or "",
             "version": version, "build_verdict": str(build.get("verdict") or ""),
+            "build_measured": str(build.get("measured") or ""),
             "checklist_digest": str((meta.get("checklist") or {}).get("digest") or ""),
             "has_bundle": bool(store.read_manifest(host, run_id))}
 
@@ -395,6 +396,14 @@ def choose_baseline(store: Store, campaign_ident: str, *, host: str, run_id: str
         return {"ok": False, "campaign": record,
                 "reason": f"that run never proved which build it ran on ({brief['build_verdict']}), so its verdicts "
                           "belong to no side of a comparison"}
+    if brief.get("build_measured", "").startswith("after the run"):
+        # A recovered bundle's build answer is read when the bundle is pulled, which can be hours after the suite ran
+        # and after any number of installs.  It is honest evidence about the box, and it is not evidence about what
+        # the suite ran on, which is the one thing a side of a comparison has to establish.
+        return {"ok": False, "campaign": record,
+                "reason": "that run's build answer was read after the run finished, when its bundle was recovered, so "
+                          "nothing proves which build the suite ran on: it can be read as history, and starting a run "
+                          "from this campaign is what makes it a side"}
     if current_digest and not brief["checklist_digest"]:
         return {"ok": False, "campaign": record,
                 "reason": "that run never recorded which revision of the checklist it answered, so the hub cannot "
@@ -588,9 +597,13 @@ def campaign_comparison(store: Store, campaign_ident: str, manifest: dict[str, A
     for side in build_rules.SIDES:
         run = chosen.get(side) or {}
         verdict = str(run.get("build_verdict") or "")
-        if run.get("run_id") and verdict != "matched":
-            unverified.append({"side": side, "run_id": str(run["run_id"]), "verdict": verdict,
-                               "claim": build_rules.build_claim(verdict)})
+        measured_after = str(run.get("build_measured") or "").startswith("after the run")
+        if run.get("run_id") and (verdict != "matched" or measured_after):
+            unverified.append({"side": side, "run_id": str(run["run_id"]),
+                               "verdict": verdict if not measured_after else "matched, read after the run",
+                               "claim": build_rules.build_claim(verdict) if not measured_after else
+                                        "the version this box reports now, read when the bundle was recovered, which "
+                                        "does not say what the suite ran on"})
     failures = chosen["failures"]
     state = words.campaign_status(result["rows"], running=running, side_missing=side_missing,
                                   collect_failed=bool(failures), build_unsettled=bool(unverified))
@@ -605,7 +618,8 @@ def campaign_comparison(store: Store, campaign_ident: str, manifest: dict[str, A
         note = "one side is not measured yet, so nothing on it is comparable"
     elif not result["rows"]:
         note = result["reason"]
-    return {**chosen, "id": campaign_ident, "rows": result["rows"], "headline": result["headline"],
+    return {**chosen, "id": campaign_ident, "suite": str((chosen.get("campaign") or {}).get("suite") or ""),
+            "rows": result["rows"], "headline": result["headline"],
             "reason": result["reason"], "state": state, "baseline_missing": baseline_missing,
             "side_missing": side_missing, "status_note": note, "against": substituted,
             "unverified_builds": unverified, "against_missing": missing_against}

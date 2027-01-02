@@ -28,7 +28,7 @@ which is why none of them noticed.  The join now happens in the collect path and
 deliberately not auto-filled: which run is the baseline is a person's choice on the campaign page - `choose_baseline`
 rejects runs measured against a different checklist revision precisely because that choice has to be deliberate.
 
-The three wiring pins at the bottom drive the two call sites by reading their source, following the precedent in
+The wiring pins at the bottom drive the two call sites by reading their source, following the precedent in
 `tests/test_hub_config.py`.  They prove the call is there; they do not prove a run joins on a live box, which is what
 the next campaign run has to show.
 
@@ -38,6 +38,13 @@ no suite".  The pins above did not catch it - their fixture saved the run record
 describing a record the collect path never builds.  `TestTheOrderTheRunIsSaved` pins the ordering now, and the lesson
 is in the fixture: a setup that produces the state a path is supposed to produce hides exactly the defect that path
 has.
+
+A third thing, found by asking what a *recovered* run may claim.  Its build answer is read when the bundle is pulled,
+not before the suite ran, so `matched` there means "this box reports this version now" and nothing more.  The class
+`TestARecoveredRunsBuildClaim` pins the marking and the refusal that follows from it, and
+`TestTheCampaignTreatsAPostRunAnswerAsUnsettled` pins that the campaign says its counts are not a release answer on
+that strength.  Each has its control - the same versions, answered before the run, are accepted - because a refusal
+with no control is a refusal that can pass for any reason at all.
 """
 from __future__ import annotations
 
@@ -52,6 +59,10 @@ IDENT = "pop-os_cosmic-settings-testing-cosmic-settings-pr2333"
 HOST = "10.17.90.120"
 RUN = "20270102T003052Z-27c654"
 JOB = "job-20270102T002406Z-cosmic-settings-candidate-1.12.0-1a796a7"
+#: Both versions as the archives resolved them for this campaign (measured in the live campaign record), because the
+#: build answer a recovered run is judged against is a version string, not a description.
+BASELINE_VERSION = "1.12.0~1798041764~24.04~93fdf5e"
+CANDIDATE_VERSION = "1.12.0~1798480931~24.04~1a796a7"
 
 
 def campaign_store(tmp_path) -> Store:
@@ -61,9 +72,9 @@ def campaign_store(tmp_path) -> Store:
         "id": IDENT, "suite": "cosmic-settings", "package": "cosmic-settings", "created": "2027-01-01T21:31:34+0000",
         "baseline": None, "candidate_runs": [], "failed_runs": [], "events": [],
         "expectation": {"box": HOST, "suite": "cosmic-settings", "branch": "testing-cosmic-settings-pr2333",
-                        "baseline": {"ok": True, "version": "1.12.0~1798041764~24.04~93fdf5e", "commit": "93fdf5e",
+                        "baseline": {"ok": True, "version": BASELINE_VERSION, "commit": "93fdf5e",
                                      "archive": "release"},
-                        "candidate": {"ok": True, "version": "1.12.0~1798480931~24.04~1a796a7", "commit": "1a796a7",
+                        "candidate": {"ok": True, "version": CANDIDATE_VERSION, "commit": "1a796a7",
                                       "archive": "staging", "branch": "testing-cosmic-settings-pr2333"}}})
     return store
 
@@ -81,8 +92,17 @@ def with_bundle(store: Store, run_id: str = RUN, suite: str = "cosmic-settings")
 
 
 def asked(*, build: str = "candidate", campaign: str = IDENT) -> dict:
+    """The job as the live hub stores it, fields for fields.
+
+    `expected` and `expected_from` are not decoration: they are what the abandoned campaign job carried
+    (`expected={'version': '1.12.0~1798480931~24.04~1a796a7', 'commit': '1a796a7'}`, `expected_from=archives`), and a
+    job without them is a different animal - the build check falls back to the Settings declaration and answers
+    `not declared`.  A fixture that left them out would test a job this campaign never started.
+    """
+    version = CANDIDATE_VERSION if build == "candidate" else BASELINE_VERSION
+    commit = "1a796a7" if build == "candidate" else "93fdf5e"
     return {"id": JOB, "host": HOST, "user": "system76", "suite": "cosmic-settings", "build": build,
-            "campaign": campaign}
+            "campaign": campaign, "expected": {"version": version, "commit": commit}, "expected_from": "archives"}
 
 
 class TestACollectedRunJoinsItsCampaign:
@@ -229,6 +249,148 @@ class TestTheOrderTheRunIsSaved:
         brief = store.campaign(IDENT)["candidate_runs"][0]
         assert brief["checklist_digest"] == "4d2f", brief
         assert brief["suite"] == "cosmic-settings" and brief["has_bundle"], brief
+
+
+class TestARecoveredRunsBuildClaim:
+    """A recovered bundle's build answer is a different kind of evidence, and has to look different.
+
+    The normal path asks the box what it is running *before* the suite starts, so `matched` means the verdicts on this
+    run were measured on the build the campaign is about.  A recovered run's answer is read when the bundle is pulled -
+    hours later, and after any number of installs - so the same word would mean something weaker.  Both halves are
+    pinned: the marking, and the refusal that follows from it, with the control that shows the refusal is not vacuous.
+    """
+
+    def candidate_answer(self) -> dict:
+        """The box's own `apt-cache policy` answer, as the recovery parses it, naming the candidate it was asked for."""
+        return {"cosmic-settings": {"installed": CANDIDATE_VERSION, "candidate": CANDIDATE_VERSION,
+                                    "commit": "1a796a7"}}
+
+    def test_the_claim_says_when_it_was_read(self, tmp_path):
+        store = campaign_store(tmp_path)
+        claim = worker.recovered_build(asked(), store, evidence=("policy answer", self.candidate_answer()))
+        assert claim["verdict"] == "matched", claim
+        assert claim["measured"] == "after the run, when the bundle was recovered", claim
+        assert "not what the suite ran on" in claim["note"], claim
+
+    def test_the_campaign_record_carries_that_qualifier(self, tmp_path):
+        store = campaign_store(tmp_path)
+        with_bundle(store)
+        store.save_run(HOST, RUN, {**(store.read_meta(HOST, RUN)), "build": worker.recovered_build(
+            asked(), store, evidence=("policy answer", self.candidate_answer()))})
+        assert campaigns.run_brief(store, HOST, RUN)["build_measured"].startswith("after the run"), \
+            store.read_meta(HOST, RUN)["build"]
+
+    def test_a_recovered_run_is_refused_as_the_baseline_even_when_the_versions_agree(self, tmp_path):
+        """The point of the marking: `matched` from a post-run read cannot make a side of a comparison."""
+        store = campaign_store(tmp_path)
+        with_bundle(store)
+        store.save_run(HOST, RUN, {**(store.read_meta(HOST, RUN)), "build": worker.recovered_build(
+            asked(), store, evidence=("policy answer", self.candidate_answer()))})
+        outcome = campaigns.choose_baseline(store, IDENT, host=HOST, run_id=RUN)
+        assert outcome["ok"] is False, outcome
+        assert "read after the run finished" in outcome["reason"] and "starting a run" in outcome["reason"], outcome
+        assert store.campaign(IDENT).get("baseline") is None, "the refusal has to leave the side empty"
+
+    def test_a_run_whose_build_was_answered_before_it_ran_is_accepted(self, tmp_path):
+        """The control: without the marker the same versions are accepted, so the refusal above is not vacuous."""
+        store = campaign_store(tmp_path)
+        with_bundle(store)
+        store.save_run(HOST, RUN, {**(store.read_meta(HOST, RUN)),
+                                   "build": worker.build_check(store, HOST, "cosmic-settings", "candidate",
+                                                               expected={"version": CANDIDATE_VERSION,
+                                                                         "commit": "1a796a7"},
+                                                               expected_from="archives",
+                                                               evidence=("policy answer", self.candidate_answer()))})
+        assert campaigns.run_brief(store, HOST, RUN)["build_verdict"] == "matched", store.read_meta(HOST, RUN)["build"]
+        outcome = campaigns.choose_baseline(store, IDENT, host=HOST, run_id=RUN)
+        assert outcome["ok"] is True, outcome
+
+    def test_a_recovered_run_still_joins_as_a_candidate(self, tmp_path):
+        """The asymmetry on purpose: history is useful, a side of a comparison is a claim about a build.
+
+        `join_campaign` accepts the recovered run - its verdicts are real evidence about that box and the campaign page
+        shows it - while `choose_baseline` refuses it, because the baseline is the thing every comparison is measured
+        against.  If that asymmetry ever becomes a single rule, one of these two pins fails.
+        """
+        store = campaign_store(tmp_path)
+        with_bundle(store)
+        store.save_run(HOST, RUN, {**(store.read_meta(HOST, RUN)), "build": worker.recovered_build(
+            asked(), store, evidence=("policy answer", self.candidate_answer()))})
+        assert worker.join_campaign(store, asked(), {"run_id": RUN})["joined"] is True
+        assert campaigns.choose_baseline(store, IDENT, host=HOST, run_id=RUN)["ok"] is False
+
+
+    def test_the_run_page_prints_the_qualifier(self, tmp_path):
+        """The page a person lands on first, not only the campaign table."""
+        store = campaign_store(tmp_path)
+        with_bundle(store)
+        store.save_run(HOST, RUN, {**(store.read_meta(HOST, RUN)), "build": worker.recovered_build(
+            asked(), store, evidence=("policy answer", self.candidate_answer()))})
+        page = run_page(store, HOST, RUN)
+        assert "This build answer was read after the run, when the bundle was recovered" in page, page[-900:]
+        assert "cannot be picked as one side of a comparison" in page, page[-900:]
+
+
+class TestTheCampaignTreatsAPostRunAnswerAsUnsettled:
+    """The campaign's counts may not be read as a release answer on the strength of a post-run build answer.
+
+    The run's verdicts stay on the table - they are real evidence about that box - but the campaign has to say that its
+    candidate side is not established as this campaign's build.  Without this, a recovered run would make a campaign
+    look settled when the only thing proving its build was read hours later.
+    """
+
+    MANIFEST = {"items": [
+        {"n": 1, "slug": "power", "checkbox": "Power profiles change.", "section": "Power", "subsection": "",
+         "upstream": True, "items": ["power.mode"], "observed": [], "mode": "automated", "depth": 0, "parent": ""},
+    ]}
+
+    def recovered_candidate(self, store: Store) -> None:
+        with_bundle(store)
+        claim = worker.recovered_build(asked(), store, evidence=("policy answer",
+                                                                {"cosmic-settings": {
+                                                                    "installed": CANDIDATE_VERSION,
+                                                                    "candidate": CANDIDATE_VERSION,
+                                                                    "commit": "1a796a7"}}))
+        store.save_run(HOST, RUN, {**(store.read_meta(HOST, RUN)), "build": claim})
+        worker.join_campaign(store, asked(), {"run_id": RUN})
+
+    def test_the_side_is_listed_as_not_established(self, tmp_path):
+        store = campaign_store(tmp_path)
+        self.recovered_candidate(store)
+        answer = campaigns.campaign_comparison(store, IDENT, self.MANIFEST)
+        listed = answer["unverified_builds"]
+        assert [item["side"] for item in listed] == ["candidate"], listed
+        assert "read after the run" in listed[0]["verdict"], listed[0]
+        assert "not a release answer" in answer["status_note"], answer["status_note"]
+
+    def test_the_same_run_answered_before_it_ran_leaves_the_side_settled(self, tmp_path):
+        """The control inside the campaign: it is the post-run reading that unsettles it, not recovery itself."""
+        store = campaign_store(tmp_path)
+        with_bundle(store)
+        store.save_run(HOST, RUN, {**(store.read_meta(HOST, RUN)),
+                                   "build": worker.build_check(store, HOST, "cosmic-settings", "candidate",
+                                                               expected={"version": CANDIDATE_VERSION,
+                                                                         "commit": "1a796a7"},
+                                                               expected_from="archives",
+                                                               evidence=("policy answer",
+                                                                         {"cosmic-settings": {
+                                                                             "installed": CANDIDATE_VERSION,
+                                                                             "candidate": CANDIDATE_VERSION,
+                                                                             "commit": "1a796a7"}}))})
+        worker.join_campaign(store, asked(), {"run_id": RUN})
+        answer = campaigns.campaign_comparison(store, IDENT, self.MANIFEST)
+        assert answer["unverified_builds"] == [], answer["status_note"]
+
+    def test_the_document_carries_the_qualifier_too(self, tmp_path):
+        """Page and document cannot describe the same side's build differently - the rule the export shares."""
+        from hub import campaign_export
+
+        store = campaign_store(tmp_path)
+        self.recovered_candidate(store)
+        answer = campaigns.campaign_comparison(store, IDENT, self.MANIFEST)
+        text = campaign_export.export(answer, self.MANIFEST, base="http://hub")
+        assert "read after the run, when the bundle was recovered" in text, \
+            [line for line in text.splitlines() if "candidate (B)" in line]
 
 
 class TestTheCallSites:

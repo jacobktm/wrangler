@@ -487,6 +487,12 @@ def _side_facts(store: Store, side: dict[str, Any] | None, missing: bool, *, whi
     claim = builds.build_claim(verdict)
     claim_line = f'<br><span class=note>build claim <code>{esc(verdict or "none in this record")}</code>: ' \
                  f'{esc(claim)}</span>'
+    # When the build answer was read is part of what it is worth.  A recovered bundle's answer comes from the box at
+    # recovery time, which may be hours and several installs after the suite ran, and a reader comparing two sides has
+    # to be able to see that difference rather than take both claims as the same kind of evidence.
+    measured = str(side.get("build_measured") or "")
+    if measured:
+        claim_line += f' <span class=note>(read {esc(measured)})</span>'
     provenance = f'<br><span class=note>{esc(host)} · checklist {esc(side.get("checklist_digest") or "not recorded")}' \
                  f'</span>'
     return facts_line + build + claim_line + provenance
@@ -1900,6 +1906,14 @@ def _build_block(store: Store, build: dict[str, Any], meta: dict[str, Any]) -> s
     details = [str(line) for line in (build.get("detail") or [])]
     head = builds.build_claim(verdict)
     out = [banner(head, "; ".join(details) or "(no detail recorded)", ok=verdict == "matched")]
+    # When this answer was read.  A run collected after its worker died gets its build answer from the box at recovery
+    # time, and `matched` then says the box still reports that build - not that the suite ran on it.  Printing the
+    # word alone would put the two kinds of evidence in the same words.
+    measured = str(build.get("measured") or "")
+    if measured:
+        out.append(f'<p class=note>This build answer was read {esc(measured)}.  It says what this box reports now; it '
+                   'does not say what this run was measured on, and a run whose only build answer was read afterwards '
+                   'cannot be picked as one side of a comparison.</p>')
     expected = build.get("expected") or {}
     found = build.get("found") or {}
     subject = str(build.get("subject") or builds.subject_for(str(meta.get("suite") or "")))
