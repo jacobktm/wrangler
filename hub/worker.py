@@ -848,6 +848,56 @@ def enable_branch(store: Store, job: dict[str, Any], *, host: str, user: str, su
         store.update_job(job["id"], branch_steps=steps)
         return entry
 
+    def ask(label: str, command: str, *, timeout: int = 240) -> dict[str, Any]:
+        """One read-only ssh, recorded like the privileged rungs below.
+
+        Split from `step` because the two mean different things to a reader: `step` changed the box, `ask` did not, and
+        a page that lists them alike teaches a person that a probe is a mutation.
+        """
+        done = run_command(["ssh", *(options or ssh_options()), f"{user}@{host}", command],
+                           env=env, timeout=timeout)
+        entry = {"step": label, "command": command, "rc": done["rc"], "read_only": True,
+                 "tail": done["output"][-1500:]}
+        steps.append(entry)
+        store.update_job(job["id"], branch_steps=steps)
+        return entry
+
+    #: Asked first, before anything is upgraded or rebooted, because the questions are free and the consequences of
+    #: not asking were measured.  `branch_probe` existed with no caller (issue #11) while this function went straight
+    #: to `apt_branch.sh full-upgrade` - which reboots the box - and only reached `apt-manage add` two rungs later, so
+    #: a box that has no `apt-manage`, or an archive that does not publish this box's release, was discovered after
+    #: the machine had already been changed.  The probe is what lets the hub answer issue #9's question in the box's
+    #: own words instead of guessing from the hub's package lists.
+    probe = branch_probe(store, host, suite, side, env=env, options=options)
+    ask("probe", str(probe["command"]))
+    store.update_job(job["id"], branch_probe=probe)
+    if probe.get("unreadable"):
+        return {"ok": False, "rc": 127, "steps": steps, "probe": probe,
+                "note": probe["unreadable"]}
+    if "apt_manage" in probe and probe["apt_manage"] is None:
+        # The box *said* `APT-MANAGE missing`.  Note the membership test: the parser leaves the key out when the box
+        # never answered, and its own docstring refuses to read a blank as a "no" - a probe that failed halfway and a
+        # box without the tool are different facts, and only one of them is a reason to stop here.  The install rung
+        # already answers rc 10 for this same box ("this box has no apt-manage"), so the knowledge was never missing;
+        # what was missing was asking before the upgrade rebooted the machine.
+        # "this machine has no way to hold a branch source", with the lines that would change that quoted from
+        # `builds.branch_hint` so the next step is a copy-paste rather than a guess.
+        return {"ok": False, "rc": 13, "steps": steps, "probe": probe,
+                "note": f"{host} has no apt-manage (the probe asked, and the box answered), so the branch "
+                        f"`{branch}` cannot be added here; this box reports release "
+                        f"{probe.get('codename') or 'unknown'}. What it would take instead: "
+                        f"{'; '.join(builds.branch_hint(subject, branch, codename=str(probe.get('codename') or '')))}"}
+    if probe.get("branch_absent"):
+        # Named by the box, not inferred: `apt_branch.sh probe` prints `BRANCH-ABSENT <branch>` when the staging
+        # archive for that branch does not publish this box's release.  The install rung already knows this case - it
+        # answers rc 14, "the branch is not published for this box's release" - and by then the box has been upgraded
+        # and rebooted and the source file is left configured on it.  Asking first is the difference between a refusal
+        # that changed nothing and one that has to explain a half-changed machine.
+        return {"ok": False, "rc": 12, "steps": steps, "probe": probe,
+                "note": f"the box reports no staging archive publishing branch `{branch}` for its release "
+                        f"({probe.get('codename') or 'codename not reported'}), so there is nothing to install here. "
+                        "Ask for this side as a version instead, or pick a branch that publishes this release"}
+
     if not password:
         # Every rung here is privileged, and the box's own scripts read the password from stdin rather than the
         # command line.  Asking for it in the job rather than failing five steps deep is the difference between a
