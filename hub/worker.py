@@ -1501,8 +1501,7 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     if follow:
         meta["follow_up_job"] = follow["id"]  # stored, not just returned: a pair should read as a pair on the run
     if run_id:
-        meta["campaign_join"] = join_campaign(store, job, meta)
-        store.save_run(host, run_id, meta)
+        store_run_and_join(store, job, meta)
         store.save_run_text(host, run_id, "versions.txt", raw)
     else:
         # A launch that produced no bundle is evidence about **this job**, not a run: minting a run directory for it
@@ -1554,6 +1553,24 @@ def join_campaign(store: Store, job: dict[str, Any], meta: dict[str, Any]) -> di
         return {"joined": False, "campaign": ident, "reason": str(outcome.get("reason") or "")}
     return {"joined": True, "campaign": ident, "side": "candidate", "run_id": run_id,
             "candidates": len((outcome.get("campaign") or {}).get("candidate_runs") or [])}
+
+
+def store_run_and_join(store: Store, job: dict[str, Any], meta: dict[str, Any]):
+    """Save the run's record, let it join the campaign that asked for it, then save it again with that answer.
+
+    The order is the entire function.  `campaigns.add_candidate` asks the **store** what the run is (`run_brief` reads
+    `meta.json`), so a run that has not been saved yet reads as testing no suite at all and is refused with
+    "that run tested no suite, and this campaign is about cosmic-settings" - a sentence that is not true of it.
+
+    That was the first version of this fix, and every pin in `tests/test_campaign_join.py` passed: the fixture saved
+    the run record before calling the join, so the pins were answering about a record the path never builds.  It is
+    the same blind spot as the missing caller this change is about, one level down, and it is why the pins below drive
+    the ordering rather than only the rule.
+    """
+    directory = store.save_run(str(job.get("host") or ""), str(meta.get("run_id") or ""), meta)
+    meta["campaign_join"] = join_campaign(store, job, meta)
+    store.save_run(str(job.get("host") or ""), str(meta.get("run_id") or ""), meta)
+    return directory
 
 
 def recover_run(store: Store, job: dict[str, Any], *, repo: Path | None = None) -> dict[str, Any]:
@@ -1626,8 +1643,7 @@ def recover_run(store: Store, job: dict[str, Any], *, repo: Path | None = None) 
     if job.get("campaign"):
         meta["campaign"] = str(job["campaign"])
         meta["campaign_side"] = str(job.get("build") or "")
-    meta["campaign_join"] = join_campaign(store, job, meta)
-    store.save_run(job["host"], run_id, meta)
+    store_run_and_join(store, job, meta)
     store.update_job(job["id"], state="recovered", run_id=run_id,
                      note=f"collected after the worker died: bundle {run_id} from the box's pointer")
     return {"ok": True, "run_id": run_id,

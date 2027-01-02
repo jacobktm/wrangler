@@ -501,12 +501,20 @@ baseline is deliberately **not** auto-filled: which run is the baseline is a per
 hub take "whichever run arrived first with `side=baseline`" would make that choice for them.  A candidate run of the
 wrong suite, or one whose bundle never arrived here, is refused by the campaign's own sentence, unrewritten.
 
-Pinned in `tests/test_campaign_join.py`: 13 pins, all failing without the change.  Ten drive the real functions
-(`join_campaign`, `campaigns.sides`, `compare_runs`, `manual.recordable`, `render.run`) against a store built from the
-live campaign's own shape; three pin the call sites by reading `process_job` and `recover_run`, following the
-precedent in `tests/test_hub_config.py` for seams that need a box.  Those three prove the call exists; they do not
-prove a run joins on a live box, and the campaign page will not show a candidate until the next campaign run is
-collected.
+The **order** matters more than the call: `campaigns.add_candidate` asks the store what the run is (`run_brief` reads
+`meta.json`), so a join attempted before the record is saved is refused with "that run tested no suite, and this
+campaign is about cosmic-settings" - a sentence that is false of the run in front of it.  `worker.store_run_and_join`
+saves the record, joins, and saves again with the answer.  That ordering is pinned, because the first version of this
+fix joined first and no pin noticed: the fixture had already saved the record, so those pins were answering about a
+record the collect path never builds.  Same blind spot as the missing caller, one level down, and worth writing down -
+a fixture that sets up the state a path is supposed to produce hides exactly the defect that path has.
+
+Pinned in `tests/test_campaign_join.py`: 17 pins, all failing without the change.  Thirteen drive the real functions
+(`join_campaign`, `store_run_and_join`, `campaigns.sides`, `compare_runs`, `manual.recordable`, `render.run`) against a
+store built from the live campaign's own shape; four pin the call sites by reading `process_job` and `recover_run`,
+following the precedent in `tests/test_hub_config.py` for seams that need a box.  Those four prove the call exists and
+that it is not premature; they do not prove a run joins on a live box, and the campaign page will not show a candidate
+until the next campaign run is collected.
 
 
 ### Closing a gap: the hub may move the box, when the submitter says so

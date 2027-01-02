@@ -31,6 +31,13 @@ rejects runs measured against a different checklist revision precisely because t
 The three wiring pins at the bottom drive the two call sites by reading their source, following the precedent in
 `tests/test_hub_config.py`.  They prove the call is there; they do not prove a run joins on a live box, which is what
 the next campaign run has to show.
+
+A second defect, found in this change's own first version: the join was called **before** `store.save_run`, and
+`campaigns.add_candidate` asks the store what the run is, so a live run would have been refused with "that run tested
+no suite".  The pins above did not catch it - their fixture saved the run record before calling the join, so they were
+describing a record the collect path never builds.  `TestTheOrderTheRunIsSaved` pins the ordering now, and the lesson
+is in the fixture: a setup that produces the state a path is supposed to produce hides exactly the defect that path
+has.
 """
 from __future__ import annotations
 
@@ -175,6 +182,55 @@ class TestTheRunSaysWhatHappened:
         assert "1 candidate run(s)" in page, page[-800:]
 
 
+class TestTheOrderTheRunIsSaved:
+    """The run has to be *in the store* before the campaign can be told about it.
+
+    `campaigns.add_candidate` asks the store what the run is - `run_brief` reads `meta.json` - so a join attempted
+    before the record exists is refused with a sentence about the run's suite that is not true of it.  The first
+    version of this fix joined first, and none of the pins above noticed: their fixture had saved the record before
+    calling the join, so they were answering about a record the collect path never builds.  That is the same class of
+    blind spot as the missing caller this change is about, one level down, which is why these pins drive the ordering
+    and not only the rule.
+    """
+
+    def bundle_only(self, store: Store) -> None:
+        """The state the collect tail is really in: the bundle is on disk, the record is not."""
+        bundle = store.run_dir(HOST, RUN) / "bundle"
+        bundle.mkdir(parents=True, exist_ok=True)
+        (bundle / "manifest.json").write_text(json.dumps(
+            {"status": "finished", "metadata": {"suite": "cosmic-settings"}, "items": [], "summary": {}}),
+            encoding="utf-8")
+
+    def test_a_run_that_is_not_in_the_store_yet_cannot_be_added_to_a_campaign(self, tmp_path):
+        store = campaign_store(tmp_path)
+        self.bundle_only(store)
+        outcome = worker.join_campaign(store, asked(), {"run_id": RUN})
+        assert outcome["joined"] is False, outcome
+        assert "no suite" in outcome["reason"], \
+            "the refusal a premature join produces, quoted so the ordering pin below means something"
+
+    def test_saving_then_joining_uses_the_same_bundle_and_succeeds(self, tmp_path):
+        store = campaign_store(tmp_path)
+        self.bundle_only(store)
+        meta = {"run_id": RUN, "host": HOST, "suite": "cosmic-settings",
+                "started": "2027-01-02T00:30:52+0000", "checklist": {"digest": "4d2f"}, "run_status": "finished"}
+        worker.store_run_and_join(store, asked(), meta)
+        assert [run["run_id"] for run in store.campaign(IDENT)["candidate_runs"]] == [RUN], meta["campaign_join"]
+        assert meta["campaign_join"]["joined"] is True, meta["campaign_join"]
+        assert store.read_meta(HOST, RUN)["campaign_join"]["joined"] is True, "the answer has to be on disk"
+
+    def test_the_revision_the_campaign_records_is_the_one_on_the_run(self, tmp_path):
+        """The join is what makes a run a claim about a checklist, so the digest has to travel through it."""
+        store = campaign_store(tmp_path)
+        self.bundle_only(store)
+        worker.store_run_and_join(store, asked(), {"run_id": RUN, "host": HOST, "suite": "cosmic-settings",
+                                                   "started": "2027-01-02T00:30:52+0000",
+                                                   "checklist": {"digest": "4d2f"}})
+        brief = store.campaign(IDENT)["candidate_runs"][0]
+        assert brief["checklist_digest"] == "4d2f", brief
+        assert brief["suite"] == "cosmic-settings" and brief["has_bundle"], brief
+
+
 class TestTheCallSites:
     """The wiring, pinned by reading the source, as `tests/test_hub_config.py` does for other unreachable seams.
 
@@ -185,15 +241,23 @@ class TestTheCallSites:
 
     def test_the_collect_path_joins(self):
         source = inspect.getsource(worker.process_job)
-        assert "join_campaign(store, job, meta)" in source, "the collect path stopped joining its campaign"
+        assert "store_run_and_join(store, job, meta)" in source, "the collect path stopped joining its campaign"
 
     def test_the_recovery_path_joins_too(self):
         source = inspect.getsource(worker.recover_run)
-        assert "join_campaign(store, job, meta)" in source, \
+        assert "store_run_and_join(store, job, meta)" in source, \
             "a run pulled back from a box after the worker died would arrive in its store and join nothing"
+
+    def test_neither_path_joins_before_the_record_exists(self):
+        """The ordering bug, pinned at the call sites: calling `join_campaign` there means calling it too early."""
+        for name in ("process_job", "recover_run"):
+            source = inspect.getsource(getattr(worker, name))
+            assert "join_campaign(store, job, meta)" not in source, \
+                f"{name} calls join_campaign directly; the run has to be saved first - see store_run_and_join"
 
     def test_the_join_is_recorded_on_the_run_not_only_returned(self):
         """Both paths must *store* the answer: a run that joined nothing has to be able to say why."""
-        source = inspect.getsource(worker.process_job) + inspect.getsource(worker.recover_run)
-        assert source.count('meta["campaign_join"] = join_campaign(') == 2, \
-            "the join has to be saved beside the run, not only returned to a caller that discards it"
+        source = inspect.getsource(worker.store_run_and_join)
+        assert 'meta["campaign_join"] = join_campaign(' in source, source
+        assert source.count("store.save_run(") == 2, \
+            "the record is written before the join and again after it, so the answer is on disk either way"
