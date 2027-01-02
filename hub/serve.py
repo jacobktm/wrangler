@@ -898,10 +898,22 @@ def record_job_outcome(store: Store, job_id: str, meta: dict[str, Any]) -> None:
       beside it, so "done" never reads as "clean".
     """
     error = str(meta.get("error") or "")
+    record = store.job(job_id) or {}
     finished = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    if error and not meta.get("run_id"):
-        earlier = str((store.job(job_id) or {}).get("note") or "")
-        store.update_job(job_id, state="failed", error=error, note=earlier or error, finished=finished)
+    if str(record.get("kind") or "") == "reprovision":
+        # A reprovision job writes its own ending - state, the verbs it ran, what changed on the box, and the
+        # sentence beside it - because its outcome is an overlay answer rather than a collected run.  Rewriting it
+        # here would replace that sentence with `status None`.
+        return
+    if not meta.get("run_id"):
+        # The rule from 2027-01-01, widened the same evening: it used to need an `error` string to call a job with no
+        # bundle a refusal, and a run that gathered no bundle simply had none, so the queue wrote `state="done"` over
+        # a job that had collected nothing.  No bundle is the refusal; the error, the sentence `process_job` returned
+        # with the meta, the note already on the job record, or this sentence is the reason.
+        meta_note = str(meta.get("note") or "")
+        earlier = str(record.get("note") or "")
+        reason = error or meta_note or earlier or "no bundle came back from this box, so there is nothing here to judge"
+        store.update_job(job_id, state="failed", error=reason, note=meta_note or earlier or reason, finished=finished)
         return
     store.update_job(job_id, state="done", run_id=meta.get("run_id"), finished=finished,
                      note=f"status {meta.get('run_status')}" + (f"; the run has a problem: {error}" if error else ""))

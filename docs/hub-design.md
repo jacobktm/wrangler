@@ -703,6 +703,35 @@ echoed word containing `\'` silently turned the next four lines into a string, t
 keys vanished; a hub page would have printed their absence as a fact about the box.
 
 
+### A run that named no bundle is a refusal, and it keeps what it learned (measured 2027-01-02)
+
+The campaign job that finally put the candidate build on the 24.04 box failed twice over, and the second failure was
+the hub's own doing.  The driver ran and named no new bundle, so `run_id` came back empty; the collect tail went
+straight on to write `versions.txt`, into a run directory that only `save_run` creates, and under a fallback name
+(`unidentified`) that was not the one the record itself would use (the job id).  `Path.write_text` raised
+`FileNotFoundError`, the exception left `process_job` before anything had been stored, and what that run had gathered -
+the deploy step, the driver's streaming output, the box's version answers, its machine facts - was discarded with it.
+The job's recorded reason became:
+
+    FileNotFoundError: [Errno 2] No such file or directory: '…/runs/10.17.90.120/unidentified/versions.txt'
+
+which describes the hub's file handling and not the lab, while the sentence a person could act on - *the driver named
+no new bundle* - had been written one line earlier in `process_job` and was thrown away along with everything else.
+Two rules that already existed did not cover this shape: the queue calls a job `failed` when it has an `error` **and**
+no run, and a job that gathered nothing usually has no `error` at all, so it would have been written `done`.
+
+Three rules hold the shape now.  `Store.save_run_text` writes a run's verbatim files inside the directory that holds
+its record, making that directory when needed, and a run's record and its files share one fallback identity rather than
+two.  A run-kind job with no bundle is `failed` whether or not anyone wrote an `error` string, and the reason shown is
+the worker's own sentence from the meta it returned.  What a bundle-less job did learn stays on the **job** - a run is
+a bundle, and a history that counts a launch-that-never-happened as a run miscounts the lab - and the queue row prints
+the driver's last line beside the recover control, because the state word alone answers nothing.
+
+A `reprovision` job is kept out of those two rules by its `kind`, and pinned in both directions: a finished plan must
+not be relabelled `failed` for having produced no bundle, and it must not lose its own sentence ("reprovisioned
+10.17.90.120: now running overlay `@base`") to a rewritten `status None`.
+
+
 ### One setting, one form
 
 `apply_fields` treats a present-and-blank submission as **remove this setting** - that is how a person turns a

@@ -47,7 +47,7 @@ def collect(store: Store, target: str, run_id: str, *, log_name: str | None = No
     suite = str((manifest.get("metadata") or {}).get("suite") or "")
     packages = builds.collect_packages(suite)
     raw, parsed = version_evidence(host, user, packages=packages)
-    (store.run_dir(host, run_id) / "versions.txt").write_text(raw, encoding="utf-8")
+    store.save_run_text(host, run_id, "versions.txt", raw)
     identity_raw, identity = machine_facts(host, user)
     store.save_machine(host, {"host": host, **identity, "command": MACHINE_FACTS_COMMAND,
                               "collected": time.strftime("%Y-%m-%dT%H:%M:%S%z")})

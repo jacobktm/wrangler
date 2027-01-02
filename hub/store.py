@@ -98,6 +98,22 @@ class Store:
         _write_json(directory / "meta.json", meta)
         return directory
 
+    def save_run_text(self, host: str, run_id: str, filename: str, text: str) -> Path:
+        """A verbatim text file **inside** the directory a run's record lives in, made if it is not there yet.
+
+        Measured 2027-01-02 on a campaign job whose driver named no new bundle: the worker wrote `versions.txt` with
+        `Path.write_text` before anything had made the run directory, the call raised `FileNotFoundError`, the
+        exception left `process_job`, and everything that run had gathered - the deploy step, the driver's streaming
+        output, the box's version answers, its machine facts - was thrown away.  The job's error became
+        `FileNotFoundError: [Errno 2] No such file or directory: '…/runs/10.17.90.120/unidentified/versions.txt'`,
+        which describes the hub's file handling and not the lab.
+        """
+        directory = self.run_dir(host, run_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / filename
+        path.write_text(text, encoding="utf-8")
+        return path
+
     def read_meta(self, host: str, run_id: str) -> dict[str, Any]:
         return _read_json(self.run_dir(host, run_id) / "meta.json")
 

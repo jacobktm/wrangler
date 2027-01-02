@@ -15,6 +15,7 @@ test, and the install is aimed at an address that has no box behind it, the way 
 """
 from __future__ import annotations
 
+import json
 import re
 
 from hub.serve import record_job_outcome
@@ -210,3 +211,114 @@ def test_the_two_sources_are_actually_different_in_this_fixture(tmp_path):
     """Keeps the pin above from passing because both sides happen to agree."""
     declared = DECLARED["defaults"]["targets"]["cosmic-settings"]["candidate"]["version"]
     assert declared != FROM_ARCHIVES["version"], "the fixture stopped testing anything"
+
+
+class TestAJobThatCollectedNothingIsNotFinished:
+    """A run with no bundle is a refusal, whether or not anyone wrote down that it was one.
+
+    Measured 2027-01-02, on the campaign job that had just succeeded in putting a candidate build on the 24.04 box
+    (`job-20270102T003132Z-cosmic-settings-candidate-1.12.0-1a796a7`).  Two defects met in its record:
+
+    * the run directory is made by `save_run`, and `versions.txt` was written with `Path.write_text` into
+      `run_dir(host, run_id or "unidentified")` **before** that call, with a fallback name that differed from the
+      record's own (`run_id or job["id"]`).  The driver named no new bundle, so the directory did not exist, the write
+      raised `FileNotFoundError`, and the exception left `process_job` - taking with it the deploy step, the driver's
+      streaming output, the box's version answers and its machine facts;
+    * what the queue then stored was `error: "FileNotFoundError: [Errno 2] No such file or directory:
+      '/srv/hub-store/wrangler/runs/10.17.90.120/unidentified/versions.txt'"`, which describes the hub's file
+      handling rather than the lab.  The sentence a person could act on - *the driver named no new bundle* - was
+      already written one line earlier in `process_job`, and was thrown away with everything else.
+
+    The rule these pins hold: no bundle means no `done`, and the reason in the record is a sentence about the box.
+    """
+
+    def test_no_bundle_is_a_refusal_even_when_nobody_said_so(self, tmp_path):
+        store = make_store(tmp_path)
+        job_id = queued(store, note="")
+        record_job_outcome(store, job_id, {"run_status": "unknown"})
+        saved = store.job(job_id)
+        assert saved["state"] == "failed", \
+            f"a job that gathered nothing cannot read as finished: {saved['state']}"
+        assert "no bundle" in (saved.get("error") or ""), saved
+
+    def test_the_lab_sentence_survives_where_a_python_message_used_to_lands(self, tmp_path):
+        """The exact shape `process_job` leaves for a driver that named no new bundle."""
+        store = make_store(tmp_path)
+        job_id = queued(store)
+        sentence = ("the driver named no NEW bundle: a selection that matches nothing, or a launch that never "
+                    "started, must not collect the bundle the pointer already held")
+        record_job_outcome(store, job_id, {"run_status": "unknown", "error": "the driver named no new bundle",
+                                           "note": sentence})
+        saved = store.job(job_id)
+        assert saved["state"] == "failed" and saved.get("run_id") is None, saved
+        assert saved.get("note") == sentence, saved
+        assert "FileNotFoundError" not in json.dumps(saved), \
+            "the record must not quote the hub's own file handling as the reason a run stopped"
+
+    def test_a_reprovision_job_keeps_the_ending_it_wrote_for_itself(self, tmp_path):
+        """A reprovision outcome is an overlay answer, not a collected run: it must not be relabelled here.
+
+        Both directions are pinned because the guard that protects it - `kind` - is a single field: if it goes, a
+        successful plan either becomes `failed` for having no bundle, or loses its sentence to `status None`.
+        """
+        store = make_store(tmp_path)
+        job_id = queued(store, kind="reprovision", plan="freshen",
+                        note="reprovisioned 10.17.90.120: now running overlay @base")
+        store.update_job(job_id, state="done")
+        record_job_outcome(store, job_id, {"ok": True, "host": "10.17.90.120", "overlay": "@base"})
+        saved = store.job(job_id)
+        assert saved["state"] == "done", f"a job that did what the plan asked is not a refusal: {saved}"
+        assert "now running overlay @base" in (saved.get("note") or ""), saved
+        assert "status None" not in json.dumps(saved), saved
+
+
+class TestRunFilesLandInTheDirectoryThatHoldsTheirRun:
+    """`versions.txt` belongs inside the run's own directory, and that directory has to exist."""
+
+    def test_writing_a_run_text_file_makes_the_run_directory_rather_than_assuming_it(self, tmp_path):
+        store = make_store(tmp_path)
+        path = store.save_run_text("10.17.90.120", "20270102T003132Z-27c654", "versions.txt",
+                                   "cosmic-settings:\n  Installed: 1.12.0~1798480931~24.04~1a796a7\n")
+        assert path == store.run_dir("10.17.90.120", "20270102T003132Z-27c654") / "versions.txt"
+        assert path.exists() and "1a796a7" in path.read_text(encoding="utf-8")
+
+    def test_the_text_and_the_record_of_a_run_share_one_name(self, tmp_path):
+        """The crash also misfiled: the file went under `unidentified`, the record under the job id."""
+        store = make_store(tmp_path)
+        run_key = "job-20270102T003132Z-cosmic-settings-candidate-1.12.0-1a796a7"
+        store.save_run("10.17.90.120", run_key, {"run_id": None, "host": "10.17.90.120"})
+        store.save_run_text("10.17.90.120", run_key, "versions.txt", "cosmic-settings:\n")
+        directory = store.run_dir("10.17.90.120", run_key)
+        assert (directory / "meta.json").exists() and (directory / "versions.txt").exists(), \
+            [str(p.relative_to(store.root)) for p in sorted(store.root.rglob("*"))]
+        assert not (store.root / "runs" / "10-17-90-120" / "unidentified").exists(), \
+            "a second, near-empty run directory named for a gap is not a run"
+class TestTheQueueRowForAJobThatCollectedNothing:
+    """What a refusal looks like in the table a person reads, not only in the store.
+
+    The row already offers the recover control when a job named a run this store never received.  What it did not do
+    was report anything the job had actually gathered, so a person looking at a refusal saw the state word and a form
+    button, while the driver's own sentence about why nothing launched stayed in the log.
+    """
+
+    def test_the_row_for_a_bundle_less_job_says_what_came_back(self, tmp_path):
+        from hub.render import _job_rows
+
+        store = make_store(tmp_path)
+        job_id = queued(store, state="failed", run_name="hub-1798849446-10-17-90-120",
+                        error="the driver named no new bundle",
+                        job_evidence={"steps": [], "driver_tail": "collecting\u2026\nlab-run: NO TESTS COLLECTED",
+                                      "versions": {}, "versions_raw": "", "machine": {}, "link": {}})
+        table = _job_rows([store.job(job_id)])
+        assert "NO TESTS COLLECTED" in table, table[-600:]
+        assert "ask the box what this job launched" in table, "the recovery control has to survive this addition"
+
+    def test_a_row_for_a_run_that_was_collected_does_not_carry_the_driver_line(self, tmp_path):
+        """The added line belongs to a job with no bundle; a collected run says enough by its own link."""
+        from hub.render import _job_rows
+
+        store = make_store(tmp_path)
+        job_id = queued(store, state="done", run_id="20270102T003052Z-27c654",
+                        job_evidence={"driver_tail": "lab-run: NO TESTS COLLECTED"})
+        table = _job_rows([store.job(job_id)])
+        assert "the driver&#39;s last line" not in table, table[-600:]

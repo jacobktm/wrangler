@@ -3389,6 +3389,15 @@ def _job_rows(jobs: list[dict[str, Any]]) -> str:
                     f'<button type=submit>ask the box what this job launched</button></form>')
         else:
             link = '<span class=note>no bundle yet</span>'
+        if isinstance(job.get("job_evidence"), dict) and not run_id:
+            # A job that collected no bundle still asked the box things - the driver ran, `apt-cache policy` was read,
+            # the machine described itself - and those answers are stored on the job, so the row says what came back
+            # instead of leaving the reader with the state word.  The driver's last line is the lab's own sentence
+            # about why nothing launched.
+            said = next((line.strip() for line in reversed(str(job["job_evidence"].get("driver_tail") or "")
+                                                           .splitlines()) if line.strip()), "")
+            link += ('<br><span class=note>the driver&#39;s last line: '
+                     f'{esc(said[:160]) if said else "nothing at all was printed"}</span>')
         if job.get("kind") == "reprovision":
             # A machine change produces no bundle, so this cell reports the change instead: the subvolume id the
             # box reported before and after.  A reprovision that "succeeded" with the same subvolume id freshened

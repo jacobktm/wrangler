@@ -1413,12 +1413,18 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
     run_id = new_run_id(driver["output"], pointer_before)
     meta["run_id"] = run_id
     meta["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    if run_id is None and pointer_before:
+    if run_id is None:
+        # Said as a lab fact, because it is one: nothing was launched, or the suite died before it wrote a bundle.
+        # This is also what keeps the queue from calling the job `done` - `record_job_outcome` treats a run with no
+        # bundle as a refusal, and the sentence below is the reason it shows.
+        meta["error"] = "the driver named no new bundle"
         meta["note"] = ("the driver named no NEW bundle: a selection that matches nothing, or a launch that "
                         "never started, must not collect the bundle the pointer already held - measured "
                         "2026-12-29, job-20261229T072509Z with a bare `touchpad` selection: lab-run said "
                         "`NO TESTS COLLECTED`, and the old pointer's id appeared in its own output and was "
-                        "mistaken for a run")
+                        "mistaken for a run") if pointer_before else (
+            "the box's `last-run` pointer was empty and the driver named no bundle either, so nothing launched: "
+            "the suite never started, or it died before writing a bundle")
 
     if run_id:
         dest = store.run_dir(host, run_id) / "bundle"
@@ -1485,14 +1491,27 @@ def process_job(store: Store, repo: Path, job: dict[str, Any]) -> dict[str, Any]
         "subvolid": (machine.get("root") or {}).get("subvolid"),
         "tool": (machine.get("cli") or {}).get("version"), "collected": machine.get("collected"),
         **({"_unreadable": machine["_unreadable"]} if machine.get("_unreadable") else {})}
-    (store.run_dir(host, run_id or "unidentified") / "versions.txt").write_text(raw, encoding="utf-8")
-
-    # A job id already begins with `job-`, so wrapping it in another `job-` produced an identifier that read as a
-    # mistake (`job-job-20261229T…`); the id is kept as it is, because it is what the job page links to.
-    store.save_run(host, run_id or job["id"], meta)
+    # One identity for a run and the files filed under it.  This line used to write `versions.txt` under
+    # `run_id or "unidentified"` and the record under `run_id or job["id"]`, with `Path.write_text` into a directory
+    # that only `save_run` creates: on a run whose driver named no new bundle the write raised FileNotFoundError, the
+    # exception left `process_job` before anything was stored, and the deploy step, the driver's output, the box's
+    # version answers and its machine facts were all discarded.  Measured 2027-01-02, the campaign job that had just
+    # put a candidate build on the box: its recorded reason became a Python message about a path.
     follow = queue_follow_up(store, job, meta)
     if follow:
-        meta["follow_up_job"] = follow["id"]
+        meta["follow_up_job"] = follow["id"]  # stored, not just returned: a pair should read as a pair on the run
+    if run_id:
+        store.save_run(host, run_id, meta)
+        store.save_run_text(host, run_id, "versions.txt", raw)
+    else:
+        # A launch that produced no bundle is evidence about **this job**, not a run: minting a run directory for it
+        # would put a bundle-less row in a history a reader counts in runs.  What the box did answer - its version
+        # lists, its machine facts, and the driver's own words - is kept where the job page can show them.
+        # (Before this, the same facts were written to a half-made run directory and then lost to the crash above.)
+        store.update_job(job["id"], job_evidence={
+            "steps": meta["steps"], "driver_tail": meta.get("driver_tail", ""), "versions": meta["versions"],
+            "versions_raw": meta["versions_raw"], "machine": meta["machine"], "error": meta.get("error", ""),
+            "link": meta["link"]})
     return meta
 
 
