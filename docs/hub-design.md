@@ -541,6 +541,53 @@ Nine pins in `tests/test_campaign_join.py` hold that, including the controls —
 it ran is accepted as a baseline and leaves the campaign settled — so the refusals cannot quietly become vacuous.
 
 
+### A manual session is opened on a build, not on a hope (measured 2027-01-02)
+
+Section 5.4.3 asks hand verdicts to carry "package-version attribution identical to automated verdicts".  The
+attribution *looked* identical - a session is stored under its run, and inherits that run's host, run id, package
+version and checklist digest - and it was not.  An automated verdict's build answer is **read from the box before the
+suite is armed**, which is what makes it a claim about that build; `campaign_comparison` then refuses to treat a side
+as a release answer when that answer is missing (`build_unsettled`).  A manual session had no such reading step: it
+inherited a build answer that a job had established at some earlier moment.
+
+The two are not the same moment.  Between a run and a session a lab box gets a box-switch, a re-image, or a hand
+`apt-get install` - all of them ordinary in this lab, and all of them recorded as jobs on other campaigns.  A session
+opened after one of those files its verdicts under a build the box was never on, in the comparison table, in the
+export, and in the counts, with nothing anywhere saying so.
+
+So `sessions.start` now asks the box what it is running, at the moment the session opens, and compares that with the
+version the side's run measured:
+
+* no box answer at all is a refusal, not a blank field - a caller that forgot to ask would otherwise open sessions
+  that look attributed (`the box's current build was never read`);
+* a box on another build is refused in words naming **both** versions and the run that measured the other one, with
+  the two moves that would work beside it: put the box back on the side you are checking, or start a run and a session
+  for the build the box is actually on;
+* a side whose run never recorded a version is refused by that name, because it is a hole in this hub's own record,
+  not a box that will not answer;
+* a box that will not answer can be chosen past with an explicit tick on the campaign page - the person at the box
+  sometimes needs the verdicts filed now - and then the session is *not attributed*: `build_read: false` on the
+  session, a line in its own event log, a banner on the session page naming the version that was never confirmed, and
+  the campaign's honesty table (`unverified_builds`) carrying the session by id with the sentence "recorded without
+  this hub reading the build the box was on", which puts the campaign in the same state as a run that never proved its
+  build: `draft`, whose docstring reason is the same open - the side is not resolved.
+
+`worker.session_build` is the reading step: one `apt-cache policy` for the packages this suite is a claim about,
+read-only, no root, the same command a run's build block is made of, and the same rule as `parse_branch_probe` - a key
+the box did not answer is not read as a "no", because a probe that failed halfway and a box without the package are
+different facts.
+
+**What is not claimed here.** The gate's shape is pinned offline with fixture box answers, and no live campaign in this
+lab currently has a measured side - the live campaign's baseline still reads `source: requested` and its candidate side
+is empty - so the gate has never yet refused a real session, and no real box has yet answered it.  That measurement
+happens when a side gets a run and someone opens a session on it.
+
+Pinned in `tests/test_session_build_gate.py`: 19 pins; all 19 fail against the tree before this change (14 of them
+because `sessions.start` did not accept a box answer at all, which is the capability being absent, not a wording
+difference).  The controls are pinned beside the refusals: a box on the side's own build still opens, an attributed
+session is *not* put in the honesty table, and the unattributed tick does not let a *mismatched* build through.
+
+
 ### A campaign holds its failed collections (measured 2027-01-02)
 
 `campaigns.record_failure` — the function that puts a failed collection into the campaign, which section 5.3 asks for

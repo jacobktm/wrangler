@@ -34,6 +34,11 @@ HOST_B = "10.17.90.120"
 CURRENT_DIGEST = "e384a4b3a81e"
 HAND_KEY = "touchpad.click_behaviour"
 
+#: The two builds this fixture's runs measured, and the build its boxes answer with.  They match on purpose: a session
+#: is only meant to open on a box that is on the build the side measured.
+BASELINE_BUILD = "1.12.0~aaaaaaa"
+CANDIDATE_BUILD = "1.12.0~bbbbbbb"
+
 #: One automated line, one line only a person can settle, and one line nobody settles.  `manual_ids` is the join key
 #: the checklist's own decisions file declares - the same convention `hub.checklist.coverage` joins the item index
 #: with, and the reason a hand verdict reaches its checkbox at all.
@@ -46,6 +51,27 @@ MANIFEST = {"suite": SUITE, "items": [
     {"n": 3, "slug": "gpu", "checkbox": "Second GPU hotplugs.", "section": "Graphics", "subsection": "",
      "upstream": True, "items": [], "observed": [], "mode": "not-automated", "depth": 0, "parent": ""},
 ]}
+
+
+def box_on(side: str) -> dict:
+    """What a box says it is running, in the shape `worker.session_build` answers.
+
+    `sessions.start` refuses a session whose box was never asked (section 5.4.3's attribution has to be read, not
+    inherited), so every session in these pins is opened on a box that answered with the version this fixture's run
+    measured.  `tests/test_session_build_gate.py` pins the refusals, including a box on some other build.
+    """
+    return {"command": "apt-cache policy cosmic-settings", "subject": SUITE,
+            "installed": {"baseline": BASELINE_BUILD, "candidate": CANDIDATE_BUILD}[side], "offered": []}
+
+
+def answer_for(version: str) -> dict:
+    """A box answer naming a particular version, for pins that measure a side on a build of their own."""
+    return {"command": "apt-cache policy cosmic-settings", "subject": SUITE, "installed": version, "offered": []}
+
+
+def open_session(store: Store, **kwargs) -> dict:
+    """`sessions.start` with this fixture's box answer supplied, which is what the hub's route does."""
+    return sessions.start(store, live_build=box_on(kwargs["side"]), **kwargs)
 
 
 def add_run(store: Store, run_id: str, verdicts: dict[str, str], *, version: str, side: str,
@@ -67,8 +93,8 @@ def add_run(store: Store, run_id: str, verdicts: dict[str, str], *, version: str
 def pair(store: Store) -> dict:
     """A campaign with a baseline run and one candidate run, both measured against this checklist."""
     camp = campaigns.new_campaign(store, repo=REPO_NAME, branch=BRANCH, suite=SUITE)
-    add_run(store, "run-base", {"network.wifi": "passed"}, version="1.12.0~aaaaaaa", side="baseline")
-    add_run(store, "run-cand", {"network.wifi": "passed"}, version="1.12.0~bbbbbbb", side="candidate",
+    add_run(store, "run-base", {"network.wifi": "passed"}, version=BASELINE_BUILD, side="baseline")
+    add_run(store, "run-cand", {"network.wifi": "passed"}, version=CANDIDATE_BUILD, side="candidate",
             host=HOST_B, started="2026-12-31T11:00:00+0000")
     assert campaigns.choose_baseline(store, camp["id"], host=HOST, run_id="run-base")["ok"]
     assert campaigns.add_candidate(store, camp["id"], host=HOST_B, run_id="run-cand")["ok"]
@@ -82,7 +108,7 @@ def row_of(answer: dict, row_n: int) -> dict:
 def complete(store: Store, campaign_ident: str, side: str, verdict: str = words.PASSED,
              note: str = "clicked, it followed the setting") -> dict:
     """Start a session for one side, record one line in it, and seal it.  The criterion-4 flow, in one call."""
-    started = sessions.start(store, campaign_ident=campaign_ident, side=side, manifest=MANIFEST)
+    started = open_session(store, campaign_ident=campaign_ident, side=side, manifest=MANIFEST)
     assert started["ok"], started
     session_id = started["session"]["id"]
     recorded = sessions.record(store, session_id, {f"verdict:{HAND_KEY}": verdict, f"note:{HAND_KEY}": note})
@@ -154,7 +180,7 @@ class TestAnOpenSessionIsNotAnAnswer:
     def test_a_recorded_verdict_in_an_open_session_moves_nothing(self, tmp_path):
         store = Store(tmp_path / "store")
         camp = pair(store)
-        started = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
+        started = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
         sessions.record(store, started["session"]["id"], {f"verdict:{HAND_KEY}": words.PASSED})
 
         answer = campaigns.campaign_comparison(store, camp["id"], MANIFEST)
@@ -165,7 +191,7 @@ class TestAnOpenSessionIsNotAnAnswer:
     def test_sealing_is_one_action_and_a_second_says_so(self, tmp_path):
         store = Store(tmp_path / "store")
         camp = pair(store)
-        started = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
+        started = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
         session_id = started["session"]["id"]
         assert sessions.seal(store, session_id)["ok"]
         again = sessions.seal(store, session_id)
@@ -175,7 +201,7 @@ class TestAnOpenSessionIsNotAnAnswer:
         """No third state: an ended session with no verdicts keeps asking, it does not settle anything."""
         store = Store(tmp_path / "store")
         camp = pair(store)
-        started = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
+        started = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
         assert sessions.seal(store, started["session"]["id"])["ok"]
         answer = campaigns.campaign_comparison(store, camp["id"], MANIFEST)
         assert row_of(answer, 2)["absence"] == words.MANUAL_PENDING
@@ -216,7 +242,7 @@ class TestTheVerdictBelongsToTheRun:
         store = Store(tmp_path / "store")
         camp = pair(store)
         keyless = {"items": [dict(item, manual_ids=[]) for item in MANIFEST["items"]]}
-        refused = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=keyless)
+        refused = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=keyless)
         assert not refused["ok"] and "no line carries a hand join key" in refused["reason"], refused
         _recordable, keyless_lines = sessions.lines(keyless)
         assert [line["n"] for line in keyless_lines] == [2], "and the page can say which lines those are"
@@ -224,11 +250,11 @@ class TestTheVerdictBelongsToTheRun:
     def test_two_open_sessions_on_one_side_are_refused_naming_the_one_that_is_open(self, tmp_path):
         store = Store(tmp_path / "store")
         camp = pair(store)
-        first = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
-        second = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
+        first = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
+        second = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
         assert not second["ok"], "two open sessions would leave the comparison not knowing which is the side's answer"
         assert first["session"]["id"] in second["reason"], second["reason"]
-        assert sessions.start(store, campaign_ident=camp["id"], side="candidate",
+        assert open_session(store, campaign_ident=camp["id"], side="candidate",
                              manifest=MANIFEST)["ok"], "the other side is a different question"
 
 
@@ -238,7 +264,7 @@ class TestWhatAPersonMayRecord:
     def test_a_word_that_is_not_a_verdict_is_refused_and_named(self, tmp_path):
         store = Store(tmp_path / "store")
         camp = pair(store)
-        started = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
+        started = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
         for word in ("not_run", "maybe", "cannot tell"):
             outcome = sessions.record(store, started["session"]["id"], {f"verdict:{HAND_KEY}": word})
             assert not outcome["ok"] and word in outcome["notice"], (word, outcome)
@@ -247,7 +273,7 @@ class TestWhatAPersonMayRecord:
     def test_a_note_without_a_verdict_is_kept_as_a_note(self, tmp_path):
         store = Store(tmp_path / "store")
         camp = pair(store)
-        started = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
+        started = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
         outcome = sessions.record(store, started["session"]["id"], {f"note:{HAND_KEY}": "could not find the switch"})
         assert "note only" in outcome["notice"], outcome
         assert sessions.verdicts(store, HOST, "run-base") == {}, "a note settles nothing"
@@ -255,7 +281,7 @@ class TestWhatAPersonMayRecord:
     def test_a_line_this_session_was_not_opened_for_is_named_not_stored(self, tmp_path):
         store = Store(tmp_path / "store")
         camp = pair(store)
-        started = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
+        started = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
         outcome = sessions.record(store, started["session"]["id"], {"verdict:touchpad.other": words.PASSED})
         assert not outcome["ok"] and "not opened for that line" in outcome["notice"], outcome
         assert outcome["refused"], "the receipt lists what it threw away"
@@ -263,7 +289,7 @@ class TestWhatAPersonMayRecord:
     def test_a_submission_with_no_rows_records_nothing_and_says_so(self, tmp_path):
         store = Store(tmp_path / "store")
         camp = pair(store)
-        started = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
+        started = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
         outcome = sessions.record(store, started["session"]["id"], {"operator": "me"})
         assert not outcome["ok"] and "carried no line rows" in outcome["notice"], outcome
 
@@ -280,13 +306,13 @@ class TestWhatAPersonMayRecord:
         """Two sessions on one side is ordinary - lines checked on Monday and Tuesday - and the later one wins."""
         store = Store(tmp_path / "store")
         camp = pair(store)
-        first = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
+        first = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
         sessions.record(store, first["session"]["id"], {f"verdict:{HAND_KEY}": words.PASSED})
         sessions.seal(store, first["session"]["id"])
         older = store.find_session(first["session"]["id"])
         older["started"] = "2026-01-01T00:00:00+0000"
         store.save_session(older)
-        second = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
+        second = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
         sessions.record(store, second["session"]["id"], {f"verdict:{HAND_KEY}": words.FAILED,
                                                          f"note:{HAND_KEY}": "checked again on the fixed build"})
         sessions.seal(store, second["session"]["id"])
@@ -302,10 +328,16 @@ class TestADisagreementIsShown:
         store = Store(tmp_path / "store")
         camp = pair(store)
         both = {"items": [dict(MANIFEST["items"][1], items=["touchpad.click_auto"], manual_ids=[HAND_KEY])]}
+        run_both_build = "1.12.0~ddddddd"
         add_run(store, "run-both", {"network.wifi": "passed", "touchpad.click_auto": "failed"},
-                version="1.12.0~ddddddd", side="candidate", host=HOST_B, started="2026-12-31T12:00:00+0000")
+                version=run_both_build, side="candidate", host=HOST_B, started="2026-12-31T12:00:00+0000")
         assert campaigns.add_candidate(store, camp["id"], host=HOST_B, run_id="run-both")["ok"]
-        started = sessions.start(store, campaign_ident=camp["id"], side="candidate", manifest=both)
+        # The candidate side has moved to `run-both`, so the box answer has to be that run's build: this pin is about
+        # two verdicts on one line, not about a session opened on a box that has moved to a third build (the hub
+        # refuses that, and `tests/test_session_build_gate.py` pins the refusal and its wording).
+        started = sessions.start(store, campaign_ident=camp["id"], side="candidate", manifest=both,
+                                 live_build=answer_for(run_both_build))
+        assert started["ok"], started
         sessions.record(store, started["session"]["id"], {f"verdict:{HAND_KEY}": words.PASSED})
         sessions.seal(store, started["session"]["id"])
 
@@ -321,7 +353,7 @@ class TestCapture:
     def test_a_capture_that_worked_is_kept_beside_the_session_and_linked_from_the_verdict(self, tmp_path):
         store = Store(tmp_path / "store")
         camp = pair(store)
-        started = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
+        started = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
         session_id = started["session"]["id"]
         outcome = sessions.capture(store, session_id, HAND_KEY, command="libinput debug-events",
                                    outcome={"rc": 0, "output": "event8 - BUTTON_DOWN\nevent8 - BUTTON_UP\n"})
@@ -338,7 +370,7 @@ class TestCapture:
     def test_a_capture_that_failed_is_written_down_and_changes_no_verdict(self, tmp_path):
         store = Store(tmp_path / "store")
         camp = pair(store)
-        started = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
+        started = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
         session_id = started["session"]["id"]
         outcome = sessions.capture(store, session_id, HAND_KEY, command="libinput debug-events",
                                    outcome={"rc": 1, "output": "sudo: a password is required"})
@@ -367,7 +399,7 @@ class TestCapture:
 
         store = Store(tmp_path / "store")
         camp = pair(store)
-        started = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST,
+        started = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST,
                                  runner=fake, target="tester@10.17.91.235")
         assert started["ok"], started
         assert len(asked) == 1 and "libinput debug-events" in asked[0], asked
@@ -386,7 +418,7 @@ class TestCapture:
 
         store = Store(tmp_path / "store")
         camp = pair(store)
-        started = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST,
+        started = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST,
                                  runner=fake, target="tester@10.17.91.235")
         session_id = started["session"]["id"]
         sessions.record(store, session_id, {f"verdict:{HAND_KEY}": words.PASSED})
@@ -405,7 +437,7 @@ class TestCapture:
         """
         store = Store(tmp_path / "store")
         camp = pair(store)
-        started = sessions.start(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
+        started = open_session(store, campaign_ident=camp["id"], side="baseline", manifest=MANIFEST)
         session_id = started["session"]["id"]
         entry = store.find_session(session_id)["captures"][0]
         assert not entry["started"] and "does not know how to reach" in \

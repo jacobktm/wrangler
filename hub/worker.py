@@ -579,6 +579,49 @@ def build_check(store: Store, host: str, suite: str, side: str, *, user: str = "
     return result
 
 
+def session_build(store: Store, host: str, suite: str, *, user: str = "system76",
+                  options: list[str] | None = None,
+                  evidence: tuple[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """What this box says it is running **now**, for the moment a hand verdict is about to be filed.
+
+    A run's build answer is established by the job: read before the suite is armed, so its verdicts are known to belong
+    to that build.  A manual session has no such step - it is a person at a keyboard, and the box may be on any build
+    by the time the session opens, including one the campaign never asked for.  Section 5.4.3 asks hand verdicts to
+    carry "package-version attribution identical to automated verdicts", and identical means the build is read from
+    the box, not copied from the campaign's note about a run that finished days ago.
+
+    This asks `apt-cache policy` for the packages this suite is a claim about and returns the subject package's own
+    answer.  Nothing here decides whether that answer is acceptable: the comparison needs the side the session is
+    being opened on, which is a campaign fact (`hub.manual` holds it), and keeping this function free of that decision
+    is what lets a route, a pin or a repair run ask it the same way.
+
+    `evidence` is the sibling of `Hub.run_command`, same as `build_check`: a pin hands this function the answer a box
+    would have given rather than dialling a lab machine from the workstation.
+    """
+    from hub import builds
+
+    packages = builds.packages_for(suite)
+    subject = builds.subject_for(suite)
+    command = version_evidence_text(packages)
+    if evidence is None:
+        raw, parsed = version_evidence(host, user, packages=packages, options=options)
+    else:
+        raw, parsed = evidence
+    block = parsed.get(subject) if isinstance(parsed.get(subject), dict) else {}
+    installed = str(block.get("installed") or "")
+    answer = {"command": command, "subject": subject, "installed": installed,
+              "offered": sorted({str(row.get("version")) for row in block.get("versions") or []
+                                 if row.get("version")}),
+              "raw": raw[:2000]}
+    if not parsed:
+        answer["unreadable"] = ("the box gave no apt-cache policy answer, so this hub cannot say what build it is "
+                                "running")
+    elif not installed or installed == "none":
+        answer["unreadable"] = (f"the box reports `{subject}` is not installed, so this hub cannot say what build "
+                                "it is running")
+    return answer
+
+
 def reboot_box(host: str, user: str, *, env: dict[str, str] | None = None,
                options: list[str] | None = None) -> dict[str, Any]:
     """Reboot through the box's own ladder, and expect the connection to die.

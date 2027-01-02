@@ -609,6 +609,7 @@ def campaign_comparison(store: Store, campaign_ident: str, manifest: dict[str, A
     #: baseline gets the same test as the candidate even though `choose_baseline` refuses such a run: a campaign record
     #: can hold a baseline chosen before that rule existed, and a side that was never verified was never resolved.
     unverified = []
+    from hub import manual
     for side in build_rules.SIDES:
         run = chosen.get(side) or {}
         verdict = str(run.get("build_verdict") or "")
@@ -619,6 +620,21 @@ def campaign_comparison(store: Store, campaign_ident: str, manifest: dict[str, A
                                "claim": build_rules.build_claim(verdict) if not measured_after else
                                         "the version this box reports now, read when the bundle was recovered, which "
                                         "does not say what the suite ran on"})
+    # The hand half of the same rule.  A session opened with the box's build unread - or on a side whose run never
+    # recorded a version - leaves verdicts whose attribution this hub never established, and the campaign's counts
+    # would otherwise read as release answers about a build nobody confirmed.
+    for side in build_rules.SIDES:
+        run = chosen.get(side) or {}
+        if not run.get("run_id"):
+            continue
+        unattributed = [str(record.get("session") or "")
+                        for record in manual.verdicts(store, str(run["host"]), str(run["run_id"])).values()
+                        if not record.get("build_read", True)]
+        if unattributed:
+            unverified.append({"side": side, "run_id": str(run["run_id"]), "verdict": "read from no box",
+                               "claim": f"the hand verdicts in session{'s' if len(unattributed) > 1 else ''} "
+                                        f"{', '.join(sorted(set(unattributed)))} were recorded without this hub "
+                                        "reading the build the box was on"})
     failures = chosen["failures"]
     state = words.campaign_status(result["rows"], running=running, side_missing=side_missing,
                                   collect_failed=bool(failures), build_unsettled=bool(unverified))

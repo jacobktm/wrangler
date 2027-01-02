@@ -29,6 +29,7 @@ from hub import render
 from hub import vocabulary as words
 from hub.theme import esc
 from hub.store import Store, host_allowed
+from hub import worker
 from hub.worker import process_job, push_dut_config, recover_run
 
 #: Where this hub's archive reads can be pointed at something other than the vendor: `hub.archives.GETTER`, which the
@@ -737,12 +738,29 @@ class Handler(BaseHTTPRequestHandler):
                                         '<div class=banner>No campaign with that id. <a href="/campaigns">Campaigns</a> '
                                         "lists what this hub holds.</div>").encode())
             return
+        asked = campaigns.sides(self.hub.store, campaign_ident).get((fields.get("side") or "").strip()) or {}
+        host = str(asked.get("host") or "")
+        live_build = None
+        if host and host_allowed(host):
+            user = str((self.hub.store.box(host) or {}).get("user") or "")
+            if not user:
+                for job in self.hub.store.jobs():
+                    if str(job.get("host") or "") == host and str(job.get("user") or ""):
+                        user = str(job["user"])
+                        break
+            if user:
+                live_build = worker.session_build(self.hub.store, host, str(record.get("suite") or ""), user=user)
+            else:
+                live_build = {"unreadable": f"this hub does not know a user for {host}, so it cannot ask that box "
+                                           "what build it is running"}
         outcome = sessions.start(self.hub.store, campaign_ident=campaign_ident,
                                  side=(fields.get("side") or "").strip(),
                                  manifest=render.manifest_for(self.hub.repo / "checklists",
                                                               str(record.get("suite") or "")),
                                  runner=self.hub.run_command,
-                                 target=self._capture_target_for(record, (fields.get("side") or "").strip()))
+                                 target=self._capture_target_for(record, (fields.get("side") or "").strip()),
+                                 live_build=live_build,
+                                 allow_unread_build=bool((fields.get("unknown_build") or "").strip()))
         if outcome.get("ok"):
             self._redirect(f"/sessions/{outcome['session']['id']}")
             return

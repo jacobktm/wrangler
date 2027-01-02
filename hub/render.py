@@ -988,10 +988,15 @@ def _manual_section(store: Store, ident: str, answer: dict[str, Any]) -> str:
         elif allowed.get("ok"):
             parts.append(f'<form method=post action="/campaigns/{esc(ident)}/manual" class=inline>'
                          f'<input type=hidden name=side value="{esc(side)}">'
+                         '<label class=checkbox><input type=checkbox name=unknown_build value=1> open it even if this '
+                         "hub cannot read the box's build</label>"
                          '<button type=submit>Start a manual session for this side</button></form>'
                          '<p class=note>The session is stored under this side\'s run, so every verdict it records '
                          'carries the same package version, box and checklist revision as the run\'s own verdicts. '
-                         'It counts when you end it.</p>')
+                         "Before it opens, the hub asks the box which build it is running now: if that is not the "
+                         "build this side measured, the session is refused, because the verdicts would be about a "
+                         "third build. The tick is for when the box will not answer at all - the verdicts then say on "
+                         "every page that no build was ever read under them. It counts when you end it.</p>")
         else:
             parts.append(f'<p class=note>{esc(str(allowed.get("reason") or ""))}.  '
                          f'Next: {esc(str(allowed.get("next") or ""))}</p>')
@@ -1070,6 +1075,21 @@ def session_page(store: Store, session_id: str, *, checklists: Path | None = Non
                         "This session is sealed: what it recorded is the "
                         f'{session.get("side")} side\'s answer, carried with that run\'s package version.'),
                        info=open_now))
+
+    # Attribution, stated where the verdicts are recorded rather than only in the comparison: a person deciding
+    # whether to trust a hand verdict should not have to visit another page to learn whether this hub ever read the
+    # build the box was on.
+    answered, measured_build = str(session.get("build_answer") or ""), str(session.get("run_version") or "")
+    if session.get("build_read", True):
+        from hub import builds as build_rules
+        subject = build_rules.subject_for(str(session.get("suite") or ""))
+        body.append(f'<p class=note>Build at session open: <span class=mono>{esc(answered or "not reported")}</span> '
+                    f'from the box ({esc(subject)}), which is the version this side\'s run measured.</p>')
+    else:
+        body.append('<div class=banner>This session was opened without reading the box\'s build, so its verdicts are '
+                    f'not attributed to one. The run on this side measured '
+                    f'<span class=mono>{esc(measured_build or "nothing")}</span>, and nothing here confirms the box '
+                    "was on it while these checks were made.</div>")
 
     manifest = manifest_for(checklists, str(session.get("suite") or ""))
     declared = {str(line["id"]): line for line in session.get("lines") or []}

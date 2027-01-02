@@ -56,6 +56,17 @@ CANDIDATE = {
     "added.network_wifi_switch": "passed",
 }
 
+#: The build each side measured, and the answer this fixture's boxes give when the hub asks what they are running.
+#: They match because a manual session is only meant to open on a box that is on the build its side measured;
+#: `tests/test_session_build_gate.py` pins what happens when they do not.
+BUILD_FOR_SIDE = {"baseline": "1.12.0~1798469446~24.04~081599f", "candidate": "1.12.0~1798900000~24.04~93fdf5e"}
+
+
+def box_on(side: str) -> dict:
+    """The box's own current-build answer, in `worker.session_build`'s shape."""
+    return {"command": "apt-cache policy cosmic-settings", "subject": SUITE,
+            "installed": BUILD_FOR_SIDE[side], "offered": []}
+
 EXPECTED = {
     words.PROVEN: 2, words.REGRESSION: 1, words.FIXED: 2, words.FAILING_BOTH: 2,
     words.CANDIDATE_ONLY: 1, words.BASELINE_ONLY: 1,
@@ -78,14 +89,13 @@ def build_store(tmp_path: pathlib.Path) -> Store:
     """A campaign with a baseline run, a candidate run, and one evidence folder per recorded id."""
     store = Store(pathlib.Path(tmp_path) / "store")
     campaign = campaigns.new_campaign(store, repo="pop-os/cosmic-settings", branch="pr-2378", suite=SUITE)
-    for host, run_id, verdicts, version, started in (
-            (HOST_A, "20261230T211807Z-baseaaaa", BASELINE, "1.12.0~1798469446~24.04~081599f",
-             "2026-12-30T21:18:07+0000"),
-            (HOST_B, "20261231T090000Z-candbbbb", CANDIDATE, "1.12.0~1798900000~24.04~93fdf5e",
-             "2026-12-31T09:00:00+0000")):
+    for side, host, run_id, verdicts, started in (
+            ("baseline", HOST_A, "20261230T211807Z-baseaaaa", BASELINE, "2026-12-30T21:18:07+0000"),
+            ("candidate", HOST_B, "20261231T090000Z-candbbbb", CANDIDATE, "2026-12-31T09:00:00+0000")):
+        version = BUILD_FOR_SIDE[side]
         store.save_run(host, run_id, {
             "host": host, "run_id": run_id, "suite": SUITE, "started": started, "run_status": "finished",
-            "build": {"side": "baseline" if host == HOST_A else "candidate", "verdict": "matched",
+            "build": {"side": side, "verdict": "matched",
                       "found": {SUITE: {"installed": version}}},
             "checklist": {"digest": CURRENT_DIGEST, "suites": {SUITE: {"items": 40, "added": 4}}},
         })
@@ -234,7 +244,8 @@ def test_a_hand_checked_line_exports_checked_and_links_the_sessions_behind_it(tm
     ident = campaigns.campaign_id("pop-os/cosmic-settings", "pr-2378")
     manifest = checklist.load_manifest(CHECKLISTS, SUITE)
     for side in ("baseline", "candidate"):
-        opened = sessions.start(store, campaign_ident=ident, side=side, manifest=manifest)
+        opened = sessions.start(store, campaign_ident=ident, side=side, manifest=manifest,
+                                live_build=box_on(side))
         assert opened["ok"], opened
         sessions.record(store, opened["session"]["id"], {"verdict:touchpad.click_behaviour": words.PASSED})
         assert sessions.seal(store, opened["session"]["id"])["ok"]

@@ -164,8 +164,14 @@ def recordable(store: Store, campaign_ident: str, side: str) -> dict[str, Any]:
 
 
 def start(store: Store, *, campaign_ident: str, side: str, manifest: dict[str, Any],
-          runner: Callable[..., dict[str, Any]] | None = None, target: str = "") -> dict[str, Any]:
+          runner: Callable[..., dict[str, Any]] | None = None, target: str = "",
+          live_build: dict[str, Any] | None = None, allow_unread_build: bool = False) -> dict[str, Any]:
     """Open a session for one side, fix the lines it answers, and start the captures those lines declare.
+
+    Before anything is opened, the box's own current build answer is compared with the build this side measured - see
+    the gate below, which is what makes section 5.4.3's "attribution identical to automated verdicts" true rather than
+    decorative.  `live_build` is that answer, from `worker.session_build`; passing nothing is a refusal rather than a
+    default, because a caller that forgot to ask would otherwise open sessions that look attributed.
 
     The lines are fixed at the moment the session opens, from the campaign's own checklist: a session that read the
     checklist afresh on every page load could gain or lose a checkbox halfway through, and a person part-way through
@@ -180,6 +186,42 @@ def start(store: Store, *, campaign_ident: str, side: str, manifest: dict[str, A
     if not allowed.get("ok"):
         return {"ok": False, "reason": allowed["reason"], "next": allowed.get("next", "")}
     measured = allowed["run"]
+    from hub import builds as build_rules
+
+    # What build the box is on **at the moment the session opens**, asked of the box rather than copied from the
+    # campaign's note about the run.  A run's build answer is established by its job - read before the suite was armed -
+    # and a hand verdict inherits that run's identity, so without this it would also inherit that run's build answer
+    # however old it is.  The lab's boxes move: a box-switch, a re-image or a hand `apt-get install` between the run and
+    # the session leaves hand verdicts filed under a build the box was never on, looking exactly like attributed ones.
+    if live_build is None:
+        return {"ok": False,
+                "reason": "the box's current build was never read, so a hand verdict here has no build under it",
+                "next": "the session route has to ask the box first; if it could not reach the box, the answer is to "
+                        "fix ssh and try again, or open the session knowingly unattributed"}
+    elif live_build.get("unreadable"):
+        if not allow_unread_build:
+            return {"ok": False, "reason": str(live_build["unreadable"]),
+                    "next": "open the session with the unattributed tick if you still want the verdicts filed here - "
+                            "they will say on every page that this hub never read the build they were made against"}
+    else:
+        wanted = str(measured.get("version") or "")
+        found = str(live_build.get("installed") or "")
+        if not wanted:
+            if not allow_unread_build:
+                return {"ok": False,
+                        "reason": f"the run on this side, `{measured.get('run_id')}`, never recorded a version for "
+                                  f"{live_build.get('subject') or 'its subject package'}, so there is nothing to "
+                                  "check a hand verdict against",
+                        "next": "collect a run on this side whose build answer was read, or open the session "
+                                "knowingly unattributed"}
+        elif found != wanted:
+            return {"ok": False,
+                    "reason": f"this box reports `{found or 'nothing installed'}`, and the "
+                              f"{build_rules.SIDE_LABEL.get(side, side)} run `{measured.get('run_id')}` "
+                              f"measured `{wanted}`",
+                    "next": "those are two builds: put the box back on the side you are checking, or start a run and "
+                            "a session for the build the box is actually on"}
+
     chosen, _keyless = lines(manifest)
     if not chosen:
         return {"ok": False, "reason": "this checklist declares no checkbox a person can record - no line carries a "
@@ -189,9 +231,19 @@ def start(store: Store, *, campaign_ident: str, side: str, manifest: dict[str, A
                "host": str(measured["host"]), "run_id": str(measured["run_id"]),
                "suite": str(measured.get("suite") or ""),
                "checklist_digest": str(measured.get("checklist_digest") or ""),
+               # What the box said it was running, at the moment this session opened, next to the version the side's
+               # run measured.  Kept in the session rather than read from the campaign later: the box moves, and a
+               # sealed session has to be able to say afterwards what build its verdicts were made against.
+               "build_answer": str(live_build.get("installed") or ""),
+               "run_version": str(measured.get("version") or ""),
+               "build_read": not (live_build.get("unreadable") or not measured.get("version")),
                "state": words.SESSION_OPEN, "started": _now(), "ended": "",
                "lines": chosen, "records": [], "captures": [],
                "events": [{"at": _now(), "text": "session opened"}]}
+    if not session["build_read"]:
+        session["events"].append(
+            {"at": _now(), "text": "opened with no build read from the box: the verdicts recorded here are not "
+                                   "attributed to a build, and every page that shows them says so"})
     store.save_session(session)
     captures = start_captures(store, str(session["id"]), runner=runner, target=target)
     campaign = store.campaign(campaign_ident)
@@ -484,7 +536,11 @@ def verdicts(store: Store, host: str, run_id: str) -> dict[str, dict[str, Any]]:
                 continue
             kept = {"verdict": words.verdict_of(entry.get("verdict")), "session": str(session["id"]),
                     "at": str(entry.get("at") or ""), "note": str(entry.get("note") or ""),
-                    "side": str(session.get("side") or ""), "evidence": []}
+                    "side": str(session.get("side") or ""),
+                    # False only when the session was opened with the unattributed tick, or on a side whose run never
+                    # recorded a version.  The verdict stays - a person did check the box, and losing that would be its
+                    # own kind of false - but it cannot be read as a claim about a build.
+                    "build_read": bool(session.get("build_read", True)), "evidence": []}
             for capture_entry in session.get("captures") or []:
                 if capture_entry.get("id") == entry.get("id") and capture_entry.get("file"):
                     kept["evidence"].append(f"manual/{session['id']}/{capture_entry['file']}")
