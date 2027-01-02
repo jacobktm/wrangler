@@ -606,7 +606,10 @@ def session_build(store: Store, host: str, suite: str, *, user: str = "system76"
     if evidence is None:
         raw, parsed = version_evidence(host, user, packages=packages, options=options)
     else:
-        raw, parsed = evidence
+        # A caller may hand us the box's answer as text alone - the hub's route does exactly that, because it dials
+        # through `Hub.run_command` so a pin can answer without a box - and we parse it here rather than asking the
+        # caller to know this parser.
+        raw, parsed = evidence[0], (evidence[1] if evidence[1] is not None else parse_apt_policy(evidence[0]))
     block = parsed.get(subject) if isinstance(parsed.get(subject), dict) else {}
     installed = str(block.get("installed") or "")
     answer = {"command": command, "subject": subject, "installed": installed,

@@ -19,6 +19,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 
 from hub import campaigns, render
@@ -263,6 +264,57 @@ class TestManualSessionsOverHttp:
 
     HAND_KEY = "touchpad.click_behaviour"
 
+    #: The build the campaign's baseline run measured, and the answer this fixture's box gives when the hub asks what
+    #: it is running.  A session may only open on a box that is on the build its side measured
+    #: (`tests/test_session_build_gate.py` pins the refusals); these pins are about the address bar - the form
+    #: reaching its handler and the receipt coming back - so their box answers the question with the matching version.
+    BASELINE_BUILD = "1.12.0~1798041764~26.04~93fdf5e"
+    CANDIDATE_BUILD = "1.12.0~1798900000~26.04~aabbccd"
+
+    @classmethod
+    def policy(cls, installed: str) -> str:
+        """One package's `apt-cache policy` block, in the shape `parse_apt_policy` reads from measured bytes."""
+        return ("cosmic-settings:\n"
+                f"  Installed: {installed}\n"
+                f"    Candidate: {installed}\n"
+                "    Version table:\n"
+                f" *** {installed} 1001\n"
+                "      1001 http://apt.pop-os.org/release resolute/main amd64 Packages\n"
+                "       100 /var/lib/dpkg/status\n")
+
+    class BoxAnswers:
+        """`Hub.run_command` for this class: it answers the version question and nothing else.
+
+        Registered rather than ssh'd because a pin that dialled a lab box would be a product test, and this project
+        does not run those on the workstation.
+        """
+
+        def __init__(self, installed: str) -> None:
+            self.installed = installed
+            self.asked: list[str] = []
+
+        def __call__(self, argv: list, **_kwargs) -> dict:
+            joined = " ".join(str(part) for part in argv)
+            self.asked.append(joined)
+            if "apt-cache policy" in joined:
+                return {"argv": list(argv), "rc": 0, "output": TestManualSessionsOverHttp.policy(self.installed)}
+            return {"argv": list(argv), "rc": 0, "output": ""}
+
+    @contextmanager
+    def served(self, side: str = "baseline"):
+        """The hub, with a box the hub knows how to dial and a box that answers the build question.
+
+        The box has to be in the registry: a hub that does not know a user for an address cannot ask it anything, and
+        the session gate then refuses as unattributable.  That refusal is real and pinned elsewhere; here it would
+        make these pins pass about nothing.
+        """
+        build = {"baseline": self.BASELINE_BUILD, "candidate": self.CANDIDATE_BUILD}[side]
+        with Served() as hub:
+            hub.store.save_box({"host": HOST_A, "user": "tester", "state": words.BOX_READY})
+            hub.hub.run_command = self.BoxAnswers(build)
+            yield hub
+
+
     @staticmethod
     def receipt(html: str) -> str:
         """The banner the hub answered with, for an assertion message worth reading.
@@ -274,13 +326,19 @@ class TestManualSessionsOverHttp:
         return html[place:place + 400] if place >= 0 else html[:400]
 
     def open_session(self, hub, side: str) -> str:
-        """Start a session through the campaign page's own form and return the session id."""
+        """Start a session through the campaign page's own form and return the session id.
+
+        The hub asks the box what it is running before a session opens, so this moves the fixture box onto the build
+        *that* side measured first.  A session opened on a box that is on another build is refused, and that refusal is
+        `tests/test_session_build_gate.py`'s subject; left in here it would hide the route these pins are about.
+        """
+        hub.hub.run_command.installed = {"baseline": self.BASELINE_BUILD, "candidate": self.CANDIDATE_BUILD}[side]
         _status, _html, url = hub.post(f"/campaigns/{hub.campaign}/manual", {"side": side})
         assert "/sessions/manual-" in url, url
         return url.split("/sessions/")[1]
 
     def test_the_campaign_page_asks_for_the_lines_the_checklist_declares(self):
-        with Served() as hub:
+        with self.served() as hub:
             _status, html = hub.get(f"/campaigns/{hub.campaign}")
             assert "Manual checkboxes (2)" in html, "the two hand lines the checklist's decisions file declares"
             assert "Start a manual session for this side" in html
@@ -288,14 +346,14 @@ class TestManualSessionsOverHttp:
             assert "libinput debug-events" in html, "and it says what gets captured for it"
 
     def test_a_side_with_no_run_is_told_on_the_page_rather_than_given_a_form(self):
-        with Served() as hub:
+        with self.served() as hub:
             fresh = campaigns.new_campaign(hub.store, repo="pop-os/cosmic-settings", branch="pr-9999", suite=SUITE)
             status, html, _url = hub.post(f"/campaigns/{fresh['id']}/manual", {"side": "candidate"})
             assert status == 400, "a refusal is an answer, and it belongs on the page that asked"
             assert "no run on that side yet" in html, html[:400]
 
     def test_starting_a_session_lands_on_that_session(self):
-        with Served() as hub:
+        with self.served() as hub:
             session_id = self.open_session(hub, "baseline")
             _status, html = hub.get(f"/sessions/{session_id}")
             assert "All click behavior settings work as expected." in html
@@ -304,21 +362,21 @@ class TestManualSessionsOverHttp:
             assert f'verdict:{self.HAND_KEY}' in html, "the form posts the field names the handler reads"
 
     def test_recording_a_row_comes_back_with_the_receipt_for_that_row(self):
-        with Served() as hub:
+        with self.served() as hub:
             session_id = self.open_session(hub, "baseline")
             _status, html, _url = hub.post(f"/sessions/{session_id}/record",
                                      {f"verdict:{self.HAND_KEY}": "passed", f"note:{self.HAND_KEY}": "it followed"})
             assert "recorded 1 line(s)" in html and "passed" in html, html[html.find("banner"):][:400]
 
     def test_a_refused_word_is_named_on_the_page_that_asked(self):
-        with Served() as hub:
+        with self.served() as hub:
             session_id = self.open_session(hub, "baseline")
             _status, html, _url = hub.post(f"/sessions/{session_id}/record", {f"verdict:{self.HAND_KEY}": "looks fine"})
             assert "refused" in html and "looks fine" in html
 
     def test_sealing_both_sides_makes_the_line_proven_on_the_campaign_page(self):
         """The criterion, stated as the criterion states it: completed on both sides, and the table says proven."""
-        with Served() as hub:
+        with self.served() as hub:
             for side in ("baseline", "candidate"):
                 session_id = self.open_session(hub, side)
                 hub.post(f"/sessions/{session_id}/record", {f"verdict:{self.HAND_KEY}": "passed"})
@@ -330,7 +388,7 @@ class TestManualSessionsOverHttp:
 
     def test_the_export_checks_the_same_line_the_table_marks(self):
         """Criterion 4's "exports as checked and proven", against the same campaign the page shows."""
-        with Served() as hub:
+        with self.served() as hub:
             for side in ("baseline", "candidate"):
                 session_id = self.open_session(hub, side)
                 hub.post(f"/sessions/{session_id}/record", {f"verdict:{self.HAND_KEY}": "passed"})
@@ -341,7 +399,7 @@ class TestManualSessionsOverHttp:
 
     def test_a_hand_verdict_reaches_its_evidence_in_one_click(self):
         """Criterion 6 for the new kind of verdict: the table cell links the session that made it."""
-        with Served() as hub:
+        with self.served() as hub:
             session_id = self.open_session(hub, "baseline")
             hub.post(f"/sessions/{session_id}/record", {f"verdict:{self.HAND_KEY}": "passed"})
             hub.post(f"/sessions/{session_id}/end", {})
@@ -349,7 +407,7 @@ class TestManualSessionsOverHttp:
             assert f'/sessions/{session_id}' in page, "the verdict links to the session it came from"
 
     def test_the_campaign_page_lists_its_sessions_with_their_state(self):
-        with Served() as hub:
+        with self.served() as hub:
             session_id = self.open_session(hub, "baseline")
             _status, html = hub.get(f"/campaigns/{hub.campaign}")
             assert session_id in html and words.SESSION_OPEN in html
@@ -365,13 +423,22 @@ class TestManualSessionsOverHttp:
         """
         asked: list[list[str]] = []
 
+        answers = self.BoxAnswers(self.BASELINE_BUILD)
+
         def fake(argv, **_kwargs):
+            """Capture output from the box, and a real answer to the build question.
+
+            Answering both is the point: the capture lines are what this pin follows, and without the version answer
+            the session would never open to start them.
+            """
+            joined = " ".join(str(part) for part in argv)
+            if "apt-cache policy" in joined:
+                return answers(argv)
             asked.append(list(argv))
             return {"argv": argv, "rc": 0, "output": "event9 - BUTTON_DOWN\nevent9 - BUTTON_UP\n"}
 
-        with Served() as hub:
+        with self.served() as hub:
             hub.hub.run_command = fake
-            hub.store.save_box({"host": HOST_A, "user": "tester", "state": words.BOX_READY})
             session_id = self.open_session(hub, "baseline")
             assert any("setsid nohup" in " ".join(argv) for argv in asked), \
                 "opening the session dialled the box and started the capture the line declares"
@@ -398,12 +465,21 @@ class TestManualSessionsOverHttp:
         That is this project's tooling, and the hub says so out loud - on the page, in the session's log, and in the
         campaign's - without letting it touch what the person actually observed.
         """
+        answers = self.BoxAnswers(self.BASELINE_BUILD)
+
         def fake(argv, **_kwargs):
+            """A box that answers the version question and refuses every capture.
+
+            The first half is not incidental: a session cannot open unless the hub can read the build, and a capture
+            the box refuses is the fact this pin is about.
+            """
+            joined = " ".join(str(part) for part in argv)
+            if "apt-cache policy" in joined:
+                return answers(argv)
             return {"argv": argv, "rc": 1, "output": "sudo: a password is required\n"}
 
-        with Served() as hub:
+        with self.served() as hub:
             hub.hub.run_command = fake
-            hub.store.save_box({"host": HOST_A, "user": "tester", "state": words.BOX_READY})
             session_id = self.open_session(hub, "baseline")
             _status, html = hub.get(f"/sessions/{session_id}")
             assert "did not start on tester@" in html, self.receipt(html)
@@ -427,7 +503,7 @@ class TestManualSessionsOverHttp:
         rendered actions rather than the source catches that class wherever it appears: an un-substituted brace or an
         id that belongs to somebody else both fail here, on the page a browser would have posted.
         """
-        with Served() as hub:
+        with self.served() as hub:
             session_id = self.open_session(hub, "baseline")
             _status, html = hub.get(f"/sessions/{session_id}")
             actions = [value for _quote, value in re.findall(r'action=("?)([^"\s>]+)\1', html)]
@@ -436,7 +512,7 @@ class TestManualSessionsOverHttp:
                 assert "{" not in action and session_id in action, f"a form posts to {action!r}"
 
     def test_an_unknown_session_address_says_so_rather_than_showing_an_empty_page(self):
-        with Served() as hub:
+        with self.served() as hub:
             assert hub.get_status("/sessions/manual-20310101T000000Z-nope") == 200
             _status, html = hub.get("/sessions/manual-20310101T000000Z-nope")
             assert "No manual session with that id" in html
@@ -993,7 +1069,9 @@ class TestPostingACampaign:
         """
         from hub import vocabulary as words
 
-        with Served() as hub:
+        # A session is opened over http here, so the hub has to be able to read the box's build first - the same
+        # served box the manual-session pins use, reached through that class rather than copied.
+        with TestManualSessionsOverHttp().served("baseline") as hub:
             _status, _html, url = hub.post(f"/campaigns/{hub.campaign}/manual", {"side": "baseline"})
             session_id = url.split("/sessions/")[1]
             hub.post(f"/sessions/{session_id}/record", {"verdict:touchpad.click_behaviour": "passed"})

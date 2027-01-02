@@ -777,7 +777,13 @@ class Handler(BaseHTTPRequestHandler):
                         user = str(job["user"])
                         break
             if user:
-                live_build = worker.session_build(self.hub.store, host, str(record.get("suite") or ""), user=user)
+                # Dialled through the hub's own seam, the one capture and box-adding use as well, so a pin that
+                # replaces `Hub.run_command` answers this question too and no ssh leaves the process.
+                argv = ["ssh", *worker.ssh_options(), f"{user}@{host}",
+                        worker.version_evidence_text(builds.packages_for(str(record.get("suite") or "")))]
+                evidence = str((self.hub.run_command(argv) or {}).get("output") or "")
+                live_build = worker.session_build(self.hub.store, host, str(record.get("suite") or ""),
+                                                  user=user, evidence=(evidence, None))
             else:
                 live_build = {"unreadable": f"this hub does not know a user for {host}, so it cannot ask that box "
                                            "what build it is running"}
