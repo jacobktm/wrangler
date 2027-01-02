@@ -613,6 +613,22 @@ reaching the mutating half:
   TheirCommands` now runs the script with `apt-manage`, `apt-get` and `sudo` replaced by recorder stubs on `PATH` and
   asserts the argv each would receive - and fails against the old script with the box's own message.
 
+The same evening found the same shape of bug in three files at once.  `apt_branch.sh`, `switch_build.sh` and
+`restart_effect.sh` each open their privileged work the same way - probe `sudo -n true`, and if that fails, take the
+passphrase from stdin - and then asked **how long the sudo array was**, comparing it to three, when `SUDO=(sudo -S -p
+'')` is four elements (`sudo`, `-S`, `-p`, the empty prompt).  In `apt_branch.sh` the branch that reads the passphrase
+never ran, so adding a staging branch answered `REFUSED: sudo needs a password and none arrived on stdin` to a command
+that had the passphrase on stdin.  In the other two the "needs a password" refusal was unreachable code, and the
+privileged call went out with an empty line piped at `sudo -S`.  `restart_effect.sh` had one more: in the passwordless
+branch it ran `systemctl restart <unit>` with no `sudo` at all, which is not a thing systemd allows for a system unit.
+All three now set a `NEEDS_PASSWORD` flag from the probe, consult that instead of counting, and send every privileged
+call through `"${SUDO[@]}"`.  `TestThePasswordLadderIsTheSameShapeInEveryBoxScript` pins the shape across the three
+files deliberately: the defect was in the copying, so the check is about the copies.  And `TestTheInstallLadderRuns`
+drives `switch_build.sh`'s install against recorder stubs for `apt-cache`, `apt-get` and `sudo`, asserting the argv apt
+receives, that the passphrase handed over on stdin is the one that authenticates, that a build this box cannot obtain
+is refused before anything changes (rc 12, and no apt call at all), and that an unauthenticated install stops with the
+designed sentence rather than reaching apt.
+
 ### What has to restart, and what proves it (wired 2026-12-29)
 
 Asked to make the hub aware of *"what programs need a reboot after install to be available and which don't"*.  It

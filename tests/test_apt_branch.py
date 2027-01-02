@@ -230,30 +230,87 @@ class TestThePrivilegedRungsActuallyRunTheirCommands:
     """
 
     @staticmethod
-    def stubs(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
-        bin_dir = root / "stub-bin"
-        bin_dir.mkdir()
-        calls = root / "calls.txt"
-        bodies = {
+    def bodies(sudo_asks: bool) -> dict[str, str]:
+        """The recorder stubs, and a `sudo` that either grants passwordless access or demands a passphrase."""
+        grant = ('if [[ "$1" == "-n" && "$2" == "true" ]]; then exit 0; fi\n'
+                 'args=("$@"); [[ "${args[0]}" == "-n" ]] && args=("${args[@]:1}")\n'
+                 'exec "${args[@]}"\n')
+        demand = ('if [[ "$1" == "-n" && "$2" == "true" ]]; then exit 1; fi\n'
+                  'if [[ "$1" == "-S" ]]; then\n'
+                  '  read -r PASSPHRASE\n'
+                  '  printf \'%s\\n\' "$PASSPHRASE" >> "$PASSPHRASE_FILE"\n'
+                  '  args=("$@")\n'
+                  '  if [[ "${args[1]}" == "-p" ]]; then args=("${args[@]:3}"); else args=("${args[@]:1}"); fi\n'
+                  '  exec "${args[@]}"\n'
+                  'fi\n'
+                  'exit 9\n')
+        return {
             "apt-manage": 'echo "apt-manage $*" >> "$GUI_TESTING_CALLS"\n'
                           'if [[ "$1" == "list" ]]; then echo popdev-testing-cosmic-settings-pr2333; fi\n'
                           'exit 0\n',
             "apt-get": 'echo "apt-get $*" >> "$GUI_TESTING_CALLS"\n'
                        'exit 0\n',
-            # The script probes `sudo -n true` to decide whether a passphrase is needed; the stub says yes so no
-            # password path is taken, then runs the command itself so the recorder below it sees the argv.
-            "sudo": 'if [[ "$1" == "-n" && "$2" == "true" ]]; then exit 0; fi\n'
-                    'args=("$@"); [[ "${args[0]}" == "-n" ]] && args=("${args[@]:1}")\n'
-                    'exec "${args[@]}"\n',
+            "sudo": grant if not sudo_asks else demand,
         }
-        for name, body in bodies.items():
+
+    def stubs(self, root: pathlib.Path, sudo_asks: bool = False) -> tuple[pathlib.Path, pathlib.Path]:
+        bin_dir = root / "stub-bin"
+        bin_dir.mkdir()
+        calls = root / "calls.txt"
+        for name, body in self.bodies(sudo_asks).items():
             path = bin_dir / name
             path.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
             path.chmod(0o755)
         return bin_dir, calls
 
-    def run(self, tmp_path, *args: str) -> tuple[subprocess.CompletedProcess, list[str]]:
-        bin_dir, calls = self.stubs(pathlib.Path(tmp_path))
+    def test_a_box_that_wants_a_passphrase_gets_the_one_on_stdin(self, tmp_path):
+        """The other half of the same class of bug: the ladder decided it needed no password, forever.
+
+        Measured on the 24.04 box, 2027-01-02, adding the campaign's staging branch:
+
+            CMD: apt-manage add -y popdev:testing-cosmic-settings-pr2333
+            REFUSED: sudo needs a password and none arrived on stdin
+            ADD-REFUSED popdev:testing-cosmic-settings-pr2333 (rc=13). Nothing else was changed.
+
+        The passphrase *was* on stdin.  `SUDO=(sudo -S -p \'\')` is four elements, and the guard read
+        `if [[ "${#SUDO[@]}" -eq 3 ]]`, so the line was never consumed and `PW` stayed empty on every box that asks.
+        """
+        root = pathlib.Path(tmp_path)
+        bin_dir, calls = self.stubs(root, sudo_asks=True)
+        passphrase_file = root / "passphrase.txt"
+        env = dict(os.environ, PATH=os.pathsep.join([str(bin_dir), os.environ["PATH"]]), ALLOW_DEV="1",
+                   GUI_TESTING_CALLS=str(calls), PASSPHRASE_FILE=str(passphrase_file),
+                   GUI_TESTING_SSH_PASSWORD="")
+        done = subprocess.run(["bash", str(ROOT / "scripts" / "apt_branch.sh"), "remove",
+                               "testing-cosmic-settings-pr2333"], env=env, input="the-lab-passphrase\n",
+                              capture_output=True, text=True, timeout=180)
+        assert "sudo needs a password" not in done.stderr, done.stderr[-300:]
+        used = passphrase_file.read_text(encoding="utf-8").splitlines() if passphrase_file.exists() else []
+        assert used and set(used) == {"the-lab-passphrase"}, \
+            f"the passphrase on stdin never reached the privileged call: {used}"
+        recorded = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+        assert "apt-manage remove -y popdev-testing-cosmic-settings-pr2333" in recorded, recorded
+        assert "the-lab-passphrase" not in done.stdout, \
+            "the passphrase must not be echoed into the transcript a person reads"
+
+    @staticmethod
+    def stubborn_sudo(root: pathlib.Path) -> pathlib.Path:
+        """A `sudo` that asks for a passphrase: `sudo -n true` fails, so the ladder has to use stdin."""
+        bin_dir = root / "stub-bin"
+        bin_dir.mkdir()
+        body = ('if [[ "$1" == "-n" && "$2" == "true" ]]; then exit 1; fi\n'
+                'if [[ "$1" == "-S" ]]; then read -r PASSPHRASE; printf "%s\\n" "$PASSPHRASE" >> "$PASSPHRASE_FILE";\n'
+                '  args=("$@"); shift; [[ "${args[1]}" == "-p" ]] && args=("${args[@]:3}") || args=("${args[@]:1}")\n'
+                '  exec "${args[@]}"\n'
+                'fi\n'
+                'exit 9\n')
+        path = bin_dir / "sudo"
+        path.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+        path.chmod(0o755)
+        return bin_dir
+
+    def run(self, tmp_path, *args: str, sudo_asks: bool = False) -> tuple[subprocess.CompletedProcess, list[str]]:
+        bin_dir, calls = self.stubs(pathlib.Path(tmp_path), sudo_asks=sudo_asks)
         env = dict(os.environ, PATH=os.pathsep.join([str(bin_dir), os.environ["PATH"]]),
                    ALLOW_DEV="1", GUI_TESTING_CALLS=str(calls))
         done = subprocess.run(["bash", str(ROOT / "scripts" / "apt_branch.sh"), *args], env=env, input="",

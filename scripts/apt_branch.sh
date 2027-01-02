@@ -101,9 +101,14 @@ have_apt_manage() { command -v apt-manage >/dev/null 2>&1; }
 # Root, the same ladder switch_build.sh uses: `sudo -n` first (the arm step may have armed a rule), password on
 # stdin otherwise - never on the command line, where it would sit in the process list for a whole install.
 SUDO=(sudo -S -p '')
-if sudo -n true 2>/dev/null; then SUDO=(sudo -n); fi
+NEEDS_PASSWORD=1
+if sudo -n true 2>/dev/null; then SUDO=(sudo -n); NEEDS_PASSWORD=0; fi
 PW=""
-if [[ "${#SUDO[@]}" -eq 3 ]]; then read -r PW || PW=""; PW="${PW:-${GUI_TESTING_SSH_PASSWORD:-}}"; fi
+# A flag, not a length test.  This used to read `if [[ "${#SUDO[@]}" -eq 3 ]]`, but `SUDO=(sudo -S -p '')` is **four**
+# elements - `sudo`, `-S`, `-p`, and the empty prompt - so the test never held, the passphrase was never read from
+# stdin, and every privileged rung on a box that needs one stopped with "sudo needs a password and none arrived on
+# stdin" (measured on the 24.04 lab box, 2027-01-02, adding a staging branch: `ADD-REFUSED … (rc=13)`).
+if [[ "$NEEDS_PASSWORD" == "1" ]]; then read -r PW || PW=""; PW="${PW:-${GUI_TESTING_SSH_PASSWORD:-}}"; fi
 
 as_root() {  # runs **its arguments** as the command, as root, printing exactly what it ran
   # The first argument used to be a label for the printed line, which meant every call site silently lost the first

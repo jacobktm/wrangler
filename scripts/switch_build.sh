@@ -138,17 +138,24 @@ fi
 # ---- rung 2: install.  Password on stdin (never the command line: it would sit in the process list for the
 # whole install), and `sudo -n` tried first because the arm step may have armed a whitelisted rule.
 SUDO=(sudo -S -p '')
-if sudo -n true 2>/dev/null; then SUDO=(sudo -n); fi
+NEEDS_PASSWORD=1
+if sudo -n true 2>/dev/null; then SUDO=(sudo -n); NEEDS_PASSWORD=0; fi
 read -r PW || PW=""
-if [[ ${#SUDO[@]} -eq 2 && -z "$PW" ]] && [[ "${GUI_TESTING_SSH_PASSWORD:-}" != "" ]]; then
+if [[ "$NEEDS_PASSWORD" == "0" && -z "$PW" ]] && [[ "${GUI_TESTING_SSH_PASSWORD:-}" != "" ]]; then
   PW="$GUI_TESTING_SSH_PASSWORD"
 fi
+# A flag, not an array-length test.  These guards used to read `[[ "${#SUDO[@]}" -eq 3 ]]`, and `SUDO=(sudo -S -p '')`
+# is **four** elements (`sudo`, `-S`, `-p`, the empty prompt), so on a box that asks for a passphrase the guard never
+# fired: the script skipped its own `NO-PASSWORD` sentence and piped an empty line into `sudo -S`, so a person got
+# "INSTALL-REFUSED … rc=1" and an incorrect-password complaint instead of the one line that says what to do.  Measured
+# on the 24.04 lab box, 2027-01-02, where the arm step's sudoers rule covers only the privileged helper, so `sudo -n
+# true` fails on this box by design and the passphrase path is the normal one.
 install_out=""
 if [[ -n "$DEB" ]]; then
   # One file, one install: a held `.deb` carries its own dependencies, and apt is deliberately not asked to
   # "resolve" a version it does not have.  Missing dependencies make dpkg exit non-zero, which is exit 13 here -
   # the hub records that as "the install was refused" rather than rebooting into a half-installed package.
-  if [[ "${#SUDO[@]}" -eq 3 && -z "$PW" ]]; then
+  if [[ "$NEEDS_PASSWORD" == "1" && -z "$PW" ]]; then
     echo "NO-PASSWORD: sudo needs a password and none arrived on stdin; nothing was installed" >&2
     exit 13
   fi
@@ -161,7 +168,7 @@ if [[ -n "$DEB" ]]; then
   fi
 else
   for spec in "${SPECS[@]}"; do
-    if [[ "${#SUDO[@]}" -eq 3 && -z "$PW" ]]; then
+    if [[ "$NEEDS_PASSWORD" == "1" && -z "$PW" ]]; then
       echo "NO-PASSWORD: sudo needs a password and none arrived on stdin; nothing was installed" >&2
       exit 13
     fi

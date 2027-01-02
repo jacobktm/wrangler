@@ -20,7 +20,11 @@ Everything classified here was read off the lab boxes on 2026-12-29, and the wit
 """
 from __future__ import annotations
 
+import pathlib
+
 from hub import restarts
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 #: Captured from `scripts/restart_effect.sh witness system76-power cosmic-settings` on 10.17.91.235, 2026-12-29.
 MEASURED_WITNESS = """WITNESS pkg=system76-power version=1.2.8~1797592678~26.04~03dd74e
@@ -136,3 +140,36 @@ WITNESS-OK
         for empty in (None, {}, {"packages": {}}):
             claim = restarts.witness_ok(empty, restart="service", installed_epoch=1798500000)
             assert claim["ok"] is False, empty
+
+
+class TestThePasswordLadderIsTheSameShapeInEveryBoxScript:
+    """One ladder, copied into three scripts, with one arithmetic mistake in the copy.
+
+    `apt_branch.sh`, `switch_build.sh` and `restart_effect.sh` each begin their privileged work the same way: probe
+    `sudo -n true`, and if that fails, take the passphrase from stdin.  All three then asked how long the sudo array
+    was, and all three compared it to three - while `SUDO=(sudo -S -p '')` is **four** elements (`sudo`, `-S`, `-p`,
+    and the empty prompt).  So the branch that reads the passphrase never ran: on 2027-01-02 the 24.04 box answered
+    `REFUSED: sudo needs a password and none arrived on stdin` to a command that had the passphrase on stdin, and the
+    other two scripts' "needs a password" refusals were unreachable code, their privileged calls receiving an empty
+    line.
+
+    This pin does not exercise a box.  It pins the shape: the probe sets a flag, and the flag - not the length of an
+    array - decides which branch runs.  It is deliberately across all three files, because the bug was in the copying.
+    """
+
+    SCRIPTS = ("apt_branch.sh", "switch_build.sh", "restart_effect.sh")
+
+    def test_the_ladder_asks_a_question_instead_of_counting_elements(self):
+        for name in self.SCRIPTS:
+            text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+            assert 'if sudo -n true 2>/dev/null; then SUDO=(sudo -n); NEEDS_PASSWORD=0; fi' in text, \
+                f"{name}: the probe has to record what it found, not just change an array"
+            assert "NEEDS_PASSWORD" in text, f"{name}: nothing consults the probe's answer"
+            assert '-eq 3' not in text.split("NEEDS_PASSWORD=1")[0], \
+                f"{name}: the ladder is back to counting elements of the sudo array"
+
+    def test_the_privileged_call_always_goes_through_sudo(self):
+        """`restart_effect.sh` used to run `systemctl restart` with no sudo at all in the passwordless branch."""
+        text = (ROOT / "scripts" / "restart_effect.sh").read_text(encoding="utf-8")
+        assert '"${SUDO[@]}" systemctl restart "$u"; rc=$?' in text, \
+            "a system unit restart as an unprivileged user is not a restart"

@@ -61,9 +61,15 @@ done
 [[ ${#PACKAGES[@]} -gt 0 ]] || { echo "usage: restart_effect.sh probe|witness|apply <package> [...] [--since <epoch>]" >&2; exit 2; }
 
 SUDO=(sudo -S -p '')
-if sudo -n true 2>/dev/null; then SUDO=(sudo -n); fi
+NEEDS_PASSWORD=1
+if sudo -n true 2>/dev/null; then SUDO=(sudo -n); NEEDS_PASSWORD=0; fi
 PW=""
-if [[ "${#SUDO[@]}" -eq 3 ]]; then read -r PW || PW=""; PW="${PW:-${GUI_TESTING_SSH_PASSWORD:-}}"; fi
+# A flag, not an array-length test.  `SUDO=(sudo -S -p '')` is four elements (`sudo`, `-S`, `-p`, the empty prompt),
+# so `-eq 3` was never true: on a box that asks for a passphrase the passphrase was never read from stdin, and the
+# script piped an empty line to `sudo -S`.  The same mistake sat in `apt_branch.sh` and `switch_build.sh`, which is
+# three copies of one ladder and one bug - measured on the 24.04 lab box, 2027-01-02, where the armed sudoers rule
+# covers only the privileged helper, so asking for the passphrase is the normal path here.
+if [[ "$NEEDS_PASSWORD" == "1" ]]; then read -r PW || PW=""; PW="${PW:-${GUI_TESTING_SSH_PASSWORD:-}}"; fi
 
 pkg_version() { dpkg-query -W -f='${Version}' "$1" 2>/dev/null; }
 
@@ -196,12 +202,19 @@ case "$SUB" in
         needs_more=1; continue
       fi
       for u in $units; do
-        if [[ "${#SUDO[@]}" -eq 3 && -z "$PW" ]]; then
+        if [[ "$NEEDS_PASSWORD" == "1" && -z "$PW" ]]; then
           echo "NO-PASSWORD: sudo needs a password and none arrived on stdin; nothing was restarted" >&2
           exit 25
         fi
         printf 'CMD restart %s: systemctl restart %s\n' "$pkg" "$u"
-        if [[ "${#SUDO[@]}" -eq 2 ]]; then systemctl restart "$u"; rc=$?; else printf '%s\n' "$PW" | "${SUDO[@]}" systemctl restart "$u"; rc=$?; fi
+        # The branch used to test the length of the sudo array, which is four in the `sudo -S -p ''` form and two in
+        # `sudo -n`: the "needs a password" refusal below was therefore unreachable, and a unit restart on a box that
+        # asks for a passphrase went out with an empty line piped at `sudo -S`.
+        if [[ "$NEEDS_PASSWORD" == "0" ]]; then
+          "${SUDO[@]}" systemctl restart "$u"; rc=$?
+        else
+          printf '%s\n' "$PW" | "${SUDO[@]}" systemctl restart "$u"; rc=${PIPESTATUS[1]}
+        fi
         if [[ $rc -ne 0 ]]; then
           printf 'RESTART-REFUSED pkg=%s unit=%s rc=%s\n' "$pkg" "$u" "$rc" >&2
           exit 25
