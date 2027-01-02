@@ -12,6 +12,14 @@ version of `scripts/check_network_names.py` did, and why that list was deleted o
 What it answers: how many matches, in which files, at which lines, and how long the matched value was.  It never
 prints the value, not even a prefix, and not a digest: a digest of a ten-character passphrase is guessable, so it is
 the same secret in a different font.
+
+And when it cannot answer, it says that instead of dressing the answer up as findings.  A name the repository would
+write anyway - this lab's `defaults.network.ssid`, measured 2027-01-02, is 8 characters and appears 149 times in 42
+files of its own checkout, in import lines and class names - produces a wall of matches that prove nothing and hides
+the one match that would.  Those values are reported once, as `COLLIDE`, with their count, and the exit status is 3:
+the sweep ran and was blind.  The exit statuses are 0 nothing matched, 1 something matched, 2 the sweep could not run,
+3 it ran but a value was unjudgeable - an ordinary-word name (`COLLIDE`) or a key shaped like one (`WEAK`).  A gate
+that reports "0 findings" for a name it cannot see is the failure mode this file exists to avoid.
 """
 from __future__ import annotations
 
@@ -26,6 +34,34 @@ DEFAULT_STORE = "/srv/hub-store/wrangler/config.json"
 SKIP = {".git", "__pycache__", ".venv", "node_modules", ".pytest_cache"}
 #: The fields worth sweeping: a name, a key, and the profile name a second key would be filed under.
 FIELDS = ("ssid", "psk", "profile", "other_ssid")
+
+#: Words a checkout of this project carries on purpose: the vendor and product names in import lines, handler class
+#: names, docstrings and page copy.  This is **not** the denylist that was deleted from
+#: `scripts/check_network_names.py` on 2026-12-30 - that list held the network's name and key, which is the thing a
+#: second copy of it would expose.  Nothing secret is listed here, and it is not a suppression list either: it is the
+#: vocabulary this repository is expected to write, and its only use is to notice when a network's name has been
+#: chosen from that vocabulary, which is measured on 2027-01-02 for this lab's hub:
+#: `defaults.network.ssid` is 8 characters, and the checkout carries 149 occurrences of that exact string in 42
+#: files, case-insensitively 945 standalone and 117 inside longer identifiers.  Every one of them is a vendor
+#: mention.  A name sweep cannot tell those from a leak, and saying so is the honest verdict.
+ORDINARY = ("system76", "pop-os", "pop", "cosmic")
+
+
+def indistinguishable(needle: str) -> str | None:
+    """The ordinary word this value cannot be told apart from, or None if it can.
+
+    Deliberately blunt - containment in either direction, ignoring case.  A network named `System76`, `system76-lab`
+    or `76` is each impossible to sweep for in a repository that writes `from handlers.system76_power import
+    System76Power` on purpose, and a rule that only caught exact equality would report 146 findings and call that
+    precision.
+    """
+    value = str(needle or "").strip().lower()
+    if len(value) < 2:
+        return None
+    for word in ORDINARY:
+        if value == word or word in value or value in word:
+            return word
+    return None
 
 
 def values(store: pathlib.Path) -> dict[str, str]:
@@ -81,6 +117,13 @@ def main(argv: list[str]) -> int:
 
     repo = pathlib.Path(args.repo)
     secrets = [n for n, v in needles.items() if "psk" in n]
+    #: Name needles this repository's own vocabulary swallows, with how often they match: reported once, not per line.
+    blind: dict[str, tuple[str, int, set[str]]] = {}
+    for name, needle in needles.items():
+        if name not in secrets:
+            word = indistinguishable(needle)
+            if word:
+                blind[name] = (word, 0, set())
     hits = 0
     for path in sorted(repo.rglob("*")):
         if not path.is_file() or SKIP.intersection(path.parts):
@@ -89,16 +132,47 @@ def main(argv: list[str]) -> int:
             text = path.read_text()
         except (UnicodeDecodeError, OSError):
             continue
-        for number, line in enumerate(text.splitlines(), 1):
-            for name, needle in needles.items():
-                if needle and needle in line:
+        for name, needle in needles.items():
+            if not needle:
+                continue
+            if name in blind:
+                count = text.count(needle)
+                if count:
+                    found = blind[name]
+                    blind[name] = (found[0], found[1] + count, found[2] | {str(path.relative_to(repo))})
+                continue
+            for number, line in enumerate(text.splitlines(), 1):
+                if needle in line:
                     kind = "key" if name in secrets else "name"
+                    # The excerpt has the value cut out of it.  Printing the matched line is how a sweep for a
+                    # passphrase ends up quoting the passphrase in the terminal, the transcript and any log of it:
+                    # the finding is the file and line, not another copy of the secret.
+                    excerpt = line.strip().replace(needle, "[value hidden]")[:100]
                     print(f"FIND  {path.relative_to(repo)}:{number}: the hub's {kind} from {name} "
-                          f"({len(needle)} chars) appears here: {line.strip()[:100]}")
+                          f"({len(needle)} chars) appears here: {excerpt}")
                     hits += 1
+    for name, (word, count, where) in sorted(blind.items()):
+        print(f"COLLIDE  {name} ({len(needles[name])} chars): this value cannot be told apart from the word "
+              f"{word!r}, which this repository carries on purpose - {count} occurrence(s) in {len(where)} file(s), "
+              "and none of them is evidence either way. A name sweep is blind to this network until the network is "
+              "named something this checkout would never write; that is a change to the network, not to the checkout.")
+    #: A key built out of an ordinary word is not a blind spot, it is a weak key: the vocabulary rule that excuses a
+    #: name says the opposite about a passphrase, because the same word that makes the name unsweepable makes the key
+    #: guessable.  Keys are still swept for line by line regardless.
+    weak = [name for name in secrets if indistinguishable(needles[name])]
+    for name in sorted(weak):
+        print(f"WEAK  {name} ({len(needles[name])} chars): this key is built out of {indistinguishable(needles[name])!r}, "
+              "a word this lab writes on purpose - which makes it the kind of passphrase a guesser tries first. The "
+              "value is not printed here, and nothing that reads this line has it.")
     print(f"\n{hits} match(es) across {len(needles)} value(s) the hub holds ({len(secrets)} of them keys)")
+    if blind:
+        print(f"{len(blind)} value(s) the sweep cannot judge at all, listed above as COLLIDE")
+    if weak:
+        print(f"{len(weak)} key(s) shaped like a word this repository carries, listed above as WEAK")
     print("values are not printed, and no digest of them is printed: a digest of a short key is the key")
-    return 1 if hits else 0
+    if hits:
+        return 1
+    return 3 if (blind or weak) else 0
 
 
 if __name__ == "__main__":
