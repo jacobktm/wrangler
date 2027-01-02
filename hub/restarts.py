@@ -158,12 +158,34 @@ RESTART_KEYS = ("PKG", "UNITS", "UNIT-STATE", "SELF-RESTART", "BOOT-LOADED", "RU
                 "REBOOT-NEEDED", "SESSION-OR-LAUNCH")
 
 
+def _fields(text: str) -> dict[str, str]:
+    """`pkg=foo started=1798849083 exe=/usr/bin/foo` into a mapping, with the script's trailing colons removed.
+
+    The witness prints `pkg=cosmic-settings:` with the colon glued to the value in one place, and a name that keeps
+    its colon does not match the name from the `WITNESS` line, which is the whole point of grouping by name.
+    """
+    return {part.split("=", 1)[0]: part.split("=", 1)[1].strip().rstrip(":")
+            for part in (text or "").split() if "=" in part}
+
+
+def _block(out: dict[str, Any], package: str) -> dict[str, Any]:
+    """The per-package record, created on first mention, so a package named by any line can be judged."""
+    return out["packages"].setdefault(
+        package, {"version": None, "units": [], "instances": [], "absent": False, "answered": False})
+
+
 def parse_witness(text: str) -> dict[str, Any]:
     """Read `restart_effect.sh witness` into the per-package facts the box gave.
 
     The script has already done the timestamp comparison and exits 21 or 23 when something is wrong; this reader
     exists so the hub can do it again from the same numbers rather than trusting an exit code alone, and so the job
     page can name the process that is stale instead of printing a blob.
+
+    The numbers stay attached to the package they came from, and an explicit absence is recorded as its own fact:
+    `NO-INSTANCE` means the box looked and found nothing of that package running, which is different from the box
+    not having answered about that package at all (`answered` stays false).  Conflating the two is what made a
+    freshly rebooted box fail its own re-check on 2027-01-02: the app's daemon had not started yet, the box said so,
+    and the hub read that sentence as a missing measurement.
     """
     out: dict[str, Any] = {"packages": {}, "stale": [], "in_effect": [], "ok": None, "note": ""}
     for line in (text or "").splitlines():
@@ -172,24 +194,40 @@ def parse_witness(text: str) -> dict[str, Any]:
             continue
         key, _, rest = stripped.partition(" ")
         if key == "WITNESS" and not stripped.startswith("WITNESS-OK"):
-            fields = dict(field.split("=", 1) for field in rest.split() if "=" in field)
-            package = (fields.get("pkg") or "").strip()
-            out["packages"][package] = {"version": (fields.get("version") or "").strip() or None,
-                                        "units": [], "instances": []}
+            fields = _fields(rest)
+            package = fields.get("pkg", "")
+            out["packages"][package] = {"version": fields.get("version") or None, "units": [], "instances": [],
+                                        "absent": False, "answered": False}
         elif key == "UNIT":
-            fields = dict(field.split("=", 1) for field in rest.split() if "=" in field)
-            package = (fields.get("pkg") or "").strip()
-            out["packages"].setdefault(package, {"version": None, "units": [], "instances": []})["units"].append(
-                {"unit": fields.get("unit"), "pid": fields.get("pid"), "started": fields.get("started")})
+            fields = _fields(rest)
+            block = _block(out, fields.get("pkg", ""))
+            block["answered"] = True
+            block["units"].append({"unit": fields.get("unit"), "pid": fields.get("pid"),
+                                   "started": fields.get("started")})
         elif key == "RUNNING":
-            fields = dict(field.split("=", 1) for field in rest.split() if "=" in field)
+            fields = _fields(rest)
             out.setdefault("running", []).append(fields)
         elif key == "STALE":
             out["stale"].append(rest.strip())
+            fields = _fields(rest)
+            block = _block(out, fields.get("pkg", ""))
+            block["answered"] = True
+            (block["units"] if fields.get("unit") else block["instances"]).append(
+                {"unit": fields.get("unit"), "pid": fields.get("pid"), "started": fields.get("started"),
+                 "exe": fields.get("exe")})
         elif key == "IN-EFFECT":
             out["in_effect"].append(rest.strip())
+            fields = _fields(rest)
+            block = _block(out, fields.get("pkg", ""))
+            block["answered"] = True
+            (block["units"] if fields.get("unit") else block["instances"]).append(
+                {"unit": fields.get("unit"), "pid": fields.get("pid"), "started": fields.get("started"),
+                 "exe": fields.get("exe")})
         elif key == "NO-INSTANCE":
             out.setdefault("no_instance", []).append(rest.strip())
+            block = _block(out, _fields(rest).get("pkg", ""))
+            block["absent"] = True
+            block["answered"] = True
         elif key == "WITNESS-OK":
             out["ok"] = True
         elif key in ("NOT-IN-EFFECT", "CANNOT-TELL"):
@@ -222,23 +260,52 @@ def witness_ok(witness: dict[str, Any] | None, *, restart: str, wanted_package: 
             problems.append(f"{wanted_package}: the box gave no installed version, so {wanted_version} is unverified")
         elif version != wanted_version:
             problems.append(f"{wanted_package}: the box reports {version} while the plan named {wanted_version}")
+    absent: list[str] = []
     for name, block in packages.items():
         if restart not in ("service", "session", "reboot") or not installed_epoch:
             break
+        # Judged by what kind of package this is, not by the plan's one verb: the plan is deliberately the maximum
+        # over the set, so a set containing a session-class package is restarted with a session even though the app
+        # the suite execs needs nothing to restart.  Measured on 2027-01-02: the plan said `session`, and this loop
+        # then asked every package in the witness - including `cosmic-settings`, whose whole class is "the next
+        # launch is the new binary" - for a running instance's start time.
+        kind = class_for(name).get("class") or restart
         started = [entry.get("started") for entry in (block.get("units") or [])]
         started += [entry.get("started") for entry in (block.get("instances") or [])]
         usable = [float(value) for value in started if str(value or "").strip() not in ("", "unknown", "none")]
-        if not usable:
-            problems.append(f"{name}: a {restart} is required and this box gave no start time for the running "
-                            "instance")
-        elif any(value < float(installed_epoch) for value in usable):
+        if any(value < float(installed_epoch) for value in usable):
             problems.append(f"{name}: a running instance predates the install, so it is the previous build's code")
+        elif usable:
+            continue  # the box's own numbers put the running instance after the install
+        elif kind in ("none", "launch"):
+            continue  # nothing has to be running: the suite execs the file that is on disk now
+        elif block.get("absent"):
+            # The box looked and found nothing of this package running.  For something the session starts, that means
+            # the old instance is gone and the next start is the installed build; for a service-class package it is
+            # a machine fault worth naming, because a unit that should be serving is not.
+            if kind == "service":
+                problems.append(f"{name}: this package's unit is not running on this box, so the installed build "
+                                "is not the running code yet and a service-class package that is down is a fault")
+            else:
+                absent.append(name)
+        elif not block.get("answered"):
+            problems.append(f"{name}: the witness named this package but never answered whether anything of it is "
+                            "running, so the running build is unverified")
+        else:
+            problems.append(f"{name}: a {restart} is required, this box said something of the package is running, "
+                            "and no start time came back for it")
     for entry in witness.get("stale") or []:
         problems.append(f"the box itself called this stale: {entry}")
     if witness.get("ok") is False:
         problems.append(witness.get("note") or "the box's witness script said the change is not in effect")
     if problems:
         return {"ok": False, "note": "; ".join(problem for problem in problems if problem)}
+    if absent:
+        # Said out loud rather than folded into "the box agrees": an accepted absence is a weaker claim than a
+        # timestamp, and the run page should show which kind of proof it got.
+        return {"ok": True, "note": "nothing of " + ", ".join(absent) + " was running on this box, so the next start "
+                                      "of it execs the installed build; that is not a timestamp, and a run that "
+                                      "starts the program is what proves it"}
     if restart in ("none", "launch"):
         return {"ok": True, "note": witness.get("note") or "nothing had to restart, and the box's installed version "
                                                           "is what was planned"}

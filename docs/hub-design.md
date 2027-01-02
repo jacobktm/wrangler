@@ -604,6 +604,13 @@ reaching the mutating half:
   commit it read, not the branch that build came from, so today the branch has to be registered by a person or by a
   job that declares the side by branch.  Whether a campaign should carry its branch and be allowed to register it is
   an open question, not a settled one.
+
+  Registering it by hand was then measured on 2027-01-02, with the fixed script: the box took the source, `apt-get
+  update` read the branch, and its own `apt-cache policy` answer put the candidate at pin 1002 over the release
+  archive's 1001.  The next campaign job installed it - 17.0 MB fetched, `dpkg` configured
+  `1.12.0~1798480931~24.04~1a796a7` at 00:18:02Z, the box's own re-read agreeing - and the staging branch turned out to
+  carry `cosmic-settings` only, which the build check recorded as it always does: the daemon's version printed as
+  context, not judged, because the campaign's claim is about the subject package.
 * **`as_root` in `apt_branch.sh` ate the first word of every command it ran.**  `as_root apt-manage add -y popdev:…`
   printed `CMD apt-manage: add -y …` and then executed `add` - `add: command not found`, rc 127 - and `apt-get update`,
   the install and the remove were broken identically, because the helper took its first argument as a label for the
@@ -663,6 +670,31 @@ login, so there was no desktop session to witness and `wait_for_session.sh` time
 records the box's session list as its own step, and says which situation this is - greeter (log in, or give the test
 user autologin), desktop-not-yet-up (wait, do not re-install), or nobody logged in at all - instead of going on to a
 witness that can only report the same fact as a missing start time.
+
+Arming the box is what answers that, and it was re-measured on 2027-01-02: after `scripts/arm_gui_session.sh` enabled
+autologin and linger, the same reboot's session step came back `READY: session usable` with
+`socket: wayland-1 (created 2027-01-01 17:18:37)` and `compositor: cosmic-comp pid 1646` - the box was back in a
+graphical session about 17 seconds after it was reachable again, with nobody at the machine.
+
+That same job - the first one ever to install a campaign build - found a defect in the witness judgement, and it is the
+same shape as the ones above.  The box had been rebooted 20 seconds earlier, so nothing of either package had started
+yet, and `restart_effect.sh` said so in as many words, twice, and exited 0:
+
+    WITNESS pkg=cosmic-settings version=1.12.0~1798480931~24.04~1a796a7
+      NO-INSTANCE pkg=cosmic-settings: nothing of this package is running on this box
+
+The hub's own reading of that witness answered "a session is required and this box gave no start time for the running
+instance", twice, and the job recorded `build switch failed` over an install that had worked.  Two mistakes in one
+loop: it asked **every** package in the witness for a start time, when the plan's restart verb is deliberately the
+maximum over the set - so `cosmic-settings`, whose entire class is "the next launch is the binary on disk", was being
+asked for a resident instance it is not supposed to have; and it read "the box looked and found nothing" as "the box
+never answered", the same conflation this project keeps apart everywhere else.  The script's own comment says an absent
+instance "leaves the claim to the plan that knows the package"; the judge that knew it ignored that.  `witness_ok` now
+judges each package by its own class, accepts an explicit absence for the classes where nothing has to be resident,
+still refuses it for a `service`-class unit that should be serving, still refuses a package the witness named but never
+answered about, and says in the note that an accepted absence "is not a timestamp".  The `IN-EFFECT` lines carry
+`started=` now, because the hub re-reads the witness in order to check numbers, and a line that states the conclusion
+without the number behind it hands over nothing to check.
 
 Both new scripts are held to the parsers that read them by `scripts/check_probe_protocol.py` (in `hooks/pre-commit`),
 which also flags the shell quoting that `bash -n` cannot see - an escaped apostrophe inside single quotes, or a

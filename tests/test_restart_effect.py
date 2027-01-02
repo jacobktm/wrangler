@@ -173,3 +173,125 @@ class TestThePasswordLadderIsTheSameShapeInEveryBoxScript:
         text = (ROOT / "scripts" / "restart_effect.sh").read_text(encoding="utf-8")
         assert '"${SUDO[@]}" systemctl restart "$u"; rc=$?' in text, \
             "a system unit restart as an unprivileged user is not a restart"
+
+
+class TestWhatTheHubMakesOfAnAbsentInstance:
+    """The re-check after a build switch, judged by what kind of package each one is.
+
+    Measured on the 24.04 lab box on 2027-01-02, in the first campaign job that got as far as installing anything
+    (`job-20270102T001734Z-cosmic-settings-candidate-1.12.0-1a796a7`):
+
+        WITNESS pkg=cosmic-settings version=1.12.0~1798480931~24.04~1a796a7
+          NO-INSTANCE pkg=cosmic-settings: nothing of this package is running on this box
+        WITNESS pkg=cosmic-settings-daemon version=1.12.0~1797612346~24.04~966416c
+          NO-INSTANCE pkg=cosmic-settings-daemon: nothing of this package is running on this box
+        WITNESS-OK the box's own answer agrees with what was installed
+
+    The box had been rebooted 20 seconds earlier (installed at 00:18:02Z, booted at 00:18:20Z, session ready at
+    00:18:37Z), so nothing of either package was running yet - and the box said so, in its own words, and exited 0.
+    The hub read that sentence as a failure: "a session is required and this box gave no start time for the running
+    instance", twice, and the job recorded `build switch failed` over an install that had worked.
+
+    Two mistakes in one loop.  It asked **every** package in the witness for a running instance's start time, when
+    the plan's restart verb is the maximum over the set and `cosmic-settings`'s whole class is "the next launch is
+    the new binary"; and it treated "the box looked and found nothing" the same as "the box never answered", which
+    this project keeps apart everywhere else.  `restart_effect.sh` says in its own comment that an absent instance
+    "leaves the claim to the plan that knows the package" - the judge that was supposed to know then ignored it.
+    """
+
+    #: Verbatim from the job record above: `build_switch.restart.witness_raw`.
+    LIVE_WITNESS = """WITNESS pkg=cosmic-settings version=1.12.0~1798480931~24.04~1a796a7
+  NO-INSTANCE pkg=cosmic-settings: nothing of this package is running on this box
+WITNESS pkg=cosmic-settings-daemon version=1.12.0~1797612346~24.04~966416c
+  NO-INSTANCE pkg=cosmic-settings-daemon: nothing of this package is running on this box
+WITNESS-OK the box's own answer agrees with what was installed
+"""
+
+    CANDIDATE = "1.12.0~1798480931~24.04~1a796a7"
+    INSTALLED_AT = 1798849083
+
+    def test_the_reader_keeps_an_absence_on_the_package_it_is_about(self):
+        parsed = restarts.parse_witness(self.LIVE_WITNESS)
+        assert parsed["ok"] is True, "the box's own witness passed; the hub is the layer that has to judge"
+        for name in ("cosmic-settings", "cosmic-settings-daemon"):
+            block = parsed["packages"][name]
+            assert block["absent"] is True and block["answered"] is True, block
+        assert parsed["packages"]["cosmic-settings"]["version"] == self.CANDIDATE
+
+    def test_a_package_the_witness_named_but_never_answered_about_is_not_absent(self):
+        """The difference between "nothing is running" and "nobody asked", kept in the record."""
+        parsed = restarts.parse_witness(f"WITNESS pkg=cosmic-settings-daemon version={self.CANDIDATE}\nWITNESS-OK\n")
+        block = parsed["packages"]["cosmic-settings-daemon"]
+        assert block["absent"] is False and block["answered"] is False, block
+
+    def test_the_rebooted_box_that_said_nothing_was_running_is_not_a_failure(self):
+        claim = restarts.witness_ok(restarts.parse_witness(self.LIVE_WITNESS), restart="session",
+                                    wanted_package="cosmic-settings", wanted_version=self.CANDIDATE,
+                                    installed_epoch=self.INSTALLED_AT)
+        assert claim["ok"] is True, \
+            f"a box that reported an absent instance is not a box that failed: {claim['note']}"
+
+    def test_the_hub_says_that_an_absence_is_weaker_proof_than_a_timestamp(self):
+        claim = restarts.witness_ok(restarts.parse_witness(self.LIVE_WITNESS), restart="session",
+                                    wanted_package="cosmic-settings", wanted_version=self.CANDIDATE,
+                                    installed_epoch=self.INSTALLED_AT)
+        assert "nothing of cosmic-settings-daemon was running" in claim["note"], claim
+        assert "not a timestamp" in claim["note"], \
+            "an accepted absence has to be shown as what it is, not folded into 'the box agrees'"
+        assert "cosmic-settings," not in claim["note"] and not claim["note"].endswith("cosmic-settings was running"), \
+            f"the app the suite execs needed no acceptance at all, so it does not belong in the list: {claim['note']}"
+
+    def test_the_version_claim_is_still_checked_when_the_instance_is_absent(self):
+        """Accepting an absence must not soften the one thing the run is a claim about."""
+        claim = restarts.witness_ok(restarts.parse_witness(self.LIVE_WITNESS), restart="session",
+                                    wanted_package="cosmic-settings", wanted_version="1.99.0~now~24.04~deadbee",
+                                    installed_epoch=self.INSTALLED_AT)
+        assert claim["ok"] is False and "the box reports 1.12.0" in claim["note"], claim
+
+    def test_a_package_the_witness_never_answered_about_still_refuses_the_claim(self):
+        claim = restarts.witness_ok(restarts.parse_witness(
+            f"WITNESS pkg=cosmic-settings-daemon version={self.CANDIDATE}\nWITNESS-OK\n"), restart="session",
+            wanted_package="cosmic-settings-daemon", wanted_version=self.CANDIDATE,
+            installed_epoch=self.INSTALLED_AT)
+        assert claim["ok"] is False and "never answered" in claim["note"], claim
+
+    def test_a_service_class_package_that_is_not_running_is_still_a_fault(self):
+        """For a unit that should be serving, "nothing is running" is a machine fault, not a timing detail."""
+        witness = (f"WITNESS pkg=system76-power version=1.2.8~1797592678~24.04~03dd74e\n"
+                   "  NO-INSTANCE pkg=system76-power: nothing of this package is running on this box\n"
+                   "WITNESS-OK\n")
+        claim = restarts.witness_ok(restarts.parse_witness(witness), restart="service",
+                                    wanted_package="system76-power",
+                                    wanted_version="1.2.8~1797592678~24.04~03dd74e",
+                                    installed_epoch=self.INSTALLED_AT)
+        assert claim["ok"] is False and "unit is not running" in claim["note"], claim
+
+    def test_an_instance_that_postdates_the_install_passes_on_the_boxs_own_numbers(self):
+        witness = (f"WITNESS pkg=cosmic-settings-daemon version={self.CANDIDATE}\n"
+                   f"  IN-EFFECT pkg=cosmic-settings-daemon pid=1738 started={self.INSTALLED_AT + 117} "
+                   "exe=/usr/bin/cosmic-settings-daemon the running instance started after the install\n"
+                   "WITNESS-OK\n")
+        claim = restarts.witness_ok(restarts.parse_witness(witness), restart="session",
+                                    wanted_package="cosmic-settings-daemon", wanted_version=self.CANDIDATE,
+                                    installed_epoch=self.INSTALLED_AT)
+        assert claim["ok"] is True, claim
+
+    def test_an_instance_older_than_the_install_refuses_the_claim_even_when_it_is_running(self):
+        witness = (f"WITNESS pkg=cosmic-settings-daemon version={self.CANDIDATE}\n"
+                   f"  IN-EFFECT pkg=cosmic-settings-daemon pid=999 started={self.INSTALLED_AT - 500} "
+                   "exe=/usr/bin/cosmic-settings-daemon\nWITNESS-OK\n")
+        claim = restarts.witness_ok(restarts.parse_witness(witness), restart="session",
+                                    wanted_package="cosmic-settings-daemon", wanted_version=self.CANDIDATE,
+                                    installed_epoch=self.INSTALLED_AT)
+        assert claim["ok"] is False and "predates the install" in claim["note"], claim
+
+    def test_the_witness_script_hands_over_numbers_not_just_a_conclusion(self):
+        """`IN-EFFECT` used to carry the claim and no timestamp, so the hub could not re-check it.
+
+        The hub's whole reason for reading the witness again is "to do it again from the same numbers rather than
+        trusting an exit code"; a line that says `started after the install` without saying when gives it nothing.
+        """
+        text = (ROOT / "scripts" / "restart_effect.sh").read_text(encoding="utf-8")
+        for line in text.splitlines():
+            if "IN-EFFECT" in line and "printf" in line:
+                assert "started=%s" in line, f"{line.strip()}: the conclusion without the number it came from"

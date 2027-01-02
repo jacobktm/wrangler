@@ -154,7 +154,8 @@ case "$SUB" in
             elif (( started < SINCE )); then
               printf '  STALE pkg=%s unit=%s started=%s before install-at=%s: the running unit is the previous build\n' \
                      "$pkg" "$u" "$started" "$SINCE"; bad=1
-            else printf '  IN-EFFECT pkg=%s unit=%s started after the install\n' "$pkg" "$u"; fi
+            else printf '  IN-EFFECT pkg=%s unit=%s pid=%s started=%s the running unit started after the install\n' \
+                       "$pkg" "$u" "$pid" "$started"; fi
           fi
         done
       else
@@ -165,7 +166,8 @@ case "$SUB" in
             elif (( started < SINCE )); then
               printf '  STALE pkg=%s pid=%s started=%s before install-at=%s: this process is the previous build\n' \
                      "$pkg" "$pid" "$started" "$SINCE"; bad=1
-            else printf '  IN-EFFECT pkg=%s pid=%s exe=%s started after the install\n' "$pkg" "$pid" "$path"; fi
+            else printf '  IN-EFFECT pkg=%s pid=%s started=%s exe=%s the running instance started after the install\n' \
+                       "$pkg" "$pid" "$started" "$path"; fi
           done <<< "$instances"
         elif [[ -z "$instances" ]]; then
           # No running instance is not automatically fine: it is fine for something the suite launches (cosmic-settings)
